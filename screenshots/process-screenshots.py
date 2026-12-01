@@ -7,7 +7,8 @@ from PIL import Image, ImageCms, ImageDraw
 WIDTH = 1676                     # every output is 1676 px wide: GitHub's widest README image (838 CSS px) at 2x
 CANVAS_CSS = (838, 673)          # README file = 1676 x 1346 at 2x
 WIN_CSS = (24, 12, 790, 617)     # README window left, top, width, height in CSS px
-RADIUS_CSS = 13                  # macOS window corner at the README window's size
+RADIUS_CSS = 13                  # macOS window corner: a 17 pt circle (34 px in a 2x capture), measured, at the README window's size
+RING = 3                         # outer corner ring, in px at 1676 wide, that macOS's shadow darkens in the capture
 SCALE = 2
 README_BUTTONS = (64, 37, 166, 68)  # window buttons in the README image, with margin
 HELP_BUTTONS = (16, 12, 126, 48)    # window buttons in the help image, with margin
@@ -56,6 +57,28 @@ def rounded_mask(size, radius):
     return big.resize(size, Image.LANCZOS)
 
 
+def clean_corners(rgb, radius):
+    """Repaint the outer ring of each corner with the edge's own color from just past the curve.
+
+    The capture's shadow darkens the window's outermost pixels where its edge starts to curve; the rounded
+    mask keeps them, and they show as two short dark ticks per corner. Each ring pixel takes the pixel at the
+    same depth from its nearer edge, a few px past the curve."""
+    w, h = rgb.size
+    px = rgb.load()
+    reach = radius + 6
+    for flip_x in (False, True):
+        for flip_y in (False, True):
+            for y in range(radius):
+                for x in range(radius):
+                    d = ((radius - x) ** 2 + (radius - y) ** 2) ** 0.5
+                    if d <= radius - RING:
+                        continue
+                    sx, sy = (reach, y) if y <= x else (x, reach)
+                    tx, ty = (w - 1 - x if flip_x else x), (h - 1 - y if flip_y else y)
+                    fx, fy = (w - 1 - sx if flip_x else sx), (h - 1 - sy if flip_y else sy)
+                    px[tx, ty] = px[fx, fy]
+
+
 def compress(im, buttons, out, tmp):
     """pngquant at 80%, with the window buttons weighted so the palette keeps their colors."""
     w, h = im.size
@@ -99,9 +122,11 @@ def main(src_dir, out_dir):
             if icc:
                 rgb = ImageCms.profileToProfile(rgb, ImageCms.ImageCmsProfile(io.BytesIO(icc)), SRGB,
                                                 renderingIntent=ImageCms.Intent.PERCEPTUAL)
-            # 2. Help: the window alone, corners rounded, which removes the sliver of macOS shadow left in each
+            help_radius = round(RADIUS_CSS * SCALE * WIDTH / w)
+            clean_corners(rgb, help_radius)
+            # 2. Help: the window alone, corners rounded, which removes the sliver of macOS shadow left outside each
             plain = rgb.convert('RGBA')
-            plain.putalpha(rounded_mask(plain.size, round(RADIUS_CSS * SCALE * WIDTH / w)))
+            plain.putalpha(rounded_mask(plain.size, help_radius))
             compress(plain, HELP_BUTTONS, f'{out_dir}/help/{name}.png', tmp)
             # 3. README: the window at 1580 px, shadow under and edge over
             shot = rgb.resize((w, h), Image.LANCZOS).convert('RGBA')

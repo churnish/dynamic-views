@@ -29,7 +29,7 @@ Both start the same way: crop to the window's opaque area, resize to 1676 px wid
 Why each step exists:
 
 - **sRGB conversion**: macOS saves captures with the display's profile (`Color LCD`). Without converting, browsers read the raw values as sRGB and the screenshot looks washed out.
-- **Rounded corners**: the crop keeps a sliver of macOS's window shadow in each corner, outside the rounded window. Rounding the corners removes it.
+- **Rounded corners**: the crop keeps a sliver of macOS's window shadow in each corner, outside the rounded window. Rounding the corners at the window's own radius, a 17 pt circle measured from a capture, removes it. The shadow also darkens the window's outermost pixels where the edge starts to curve, which would show as two short dark ticks per corner, so the script repaints that 3 px ring with the edge's color from just past the curve.
 - **Lanczos resizing in Pillow, not in Chromium**: Chromium's resampling blurs text noticeably at this scale.
 - **Shadow drawn by Chromium**: the shadow and edge are Help's exact CSS (`publish.css`, `span.image-embed[src$="#interface"]`), rendered by headless Chromium on a transparent page and composited under and over the screenshot. Shadow is painted only outside the window, as CSS does. Radius 13 CSS px matches the macOS window corner at this size.
 - **Weighted window buttons**: lossy PNG keeps 256 colors, and in photo-heavy shots the photos take nearly all of them, turning the red, yellow and green window buttons dull. The script appends six rows of copies of the buttons below the image before compressing, so the palette keeps their colors, then crops the strip off.
