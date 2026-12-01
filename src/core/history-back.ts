@@ -1,7 +1,7 @@
 /**
  * Lets a back press close the image viewer, as it closes the native image viewer.
  *
- * Obsidian's history stack is module-private, so the only way onto it is an object Obsidian pushes itself: `PopoverSuggest.open` and `close` push and pop on `activeWindow`'s stack, and `onHistoryBack` is the public `HistoryHandler` hook a back press calls on the top entry.
+ * No API reaches Obsidian's history stack, so the only way onto it is an object Obsidian pushes itself: an open `PopoverSuggest` sits on `activeWindow`'s stack until it closes (observed: a back press while one is open calls its `onHistoryBack`, the public `HistoryHandler` hook, and goes no further).
  *
  * The entry is pinned to the MAIN window's stack. Every back feeder reachable while the image viewer is open reads that stack — Android's back gesture, the main window's mouse buttons, Electron's `swipe` and `app-command`, and a leaf popout's `history.back` and `mousedown`, which the popout forwards to the main window (measured). Native pushes on `activeWindow` instead, so its image viewer ignores back in a focused popout; this is a deliberate improvement.
  */
@@ -30,7 +30,7 @@ class HistoryBackEntry extends PopoverSuggest<never> implements HistoryHandler {
     this.onBack();
   }
 
-  // PopoverSuggest's internal DOM hooks (undocumented API): `open()` calls `attachDom()` and `close()` calls `detachDom()`. Overridden so `open` does not append an empty `.suggestion-container` to the body.
+  // Undocumented `PopoverSuggest` methods, listed on its prototype in the DevTools console. Overriding both keeps `open()` from appending an empty `.suggestion-container` to the body (observed) while the entry still lands on the stack.
   attachDom(): void {
     // Nothing to draw
   }

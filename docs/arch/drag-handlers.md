@@ -1,6 +1,6 @@
 ---
 title: Drag handlers
-description: Drag handler factory system, platform quirks, hover suppression strategy, the WebKit card drag fade, and dataset freshness pattern for stale closures.
+description: Drag handler factory system, platform quirks, hover suppression strategy, the WebKit card drag fade, dataset freshness pattern for stale closures, and the drop tint over a view.
 author: 🤖 Generated with Claude Code
 updated: 2026-12-02
 ---
@@ -49,7 +49,7 @@ WebKit native touch drags only partly follow the HTML5 DnD API. Whether `dragend
 
 `dragstart` **does** fire for the URL button. Measured on iPadOS, the sequence is `touchstart` → `touchcancel` at ~165ms (the system drag taking the gesture over) → `dragstart` at ~321ms. What never fires for a drag gesture is `touchend`.
 
-**`onTouchStart` fallback**: Registers a document-level `drop` listener that runs the same `cleanup` function as `onDragEnd`. `cleanup` sets `cleanedUp`, so when both `drop` and `dragend` arrive the second call is a no-op. A `touchend` listener (also `{ once: true }`) removes the `drop` listener if the touch ends without initiating a drag — safe precisely because `touchend` is absent once a drag starts.
+**`onTouchStart` fallback**: Registers a once-only document-level `drop` listener that runs the same `cleanup` function as `onDragEnd`. It listens in the capture phase, so a drop target that stops the event's propagation cannot hide it, and every removal passes `capture: true` as well, since `removeEventListener` matches on it. `cleanup` sets `cleanedUp`, so when both `drop` and `dragend` arrive the second call is a no-op. A `touchend` listener (also `{ once: true }`) removes the `drop` listener if the touch ends without initiating a drag — safe precisely because `touchend` is absent once a drag starts.
 
 **Long-press context menu (`Platform.isIosApp` only)**: `onDragStart` additionally calls `app.dragManager.onDragStart()`. WebKit dispatches no `contextmenu` for a touch long press; Obsidian's `DragManager.onDragEnd` synthesizes one when a *registered* drag ends without having moved more than 5px, so registering here is what makes the card menu reachable from the URL button (#430). Gated to WebKit: on desktop the registration would replace the native two-line link drag ghost that the handler's `DataTransfer` setup exists to produce.
 
@@ -62,7 +62,8 @@ WebKit native touch drags only partly follow the HTML5 DnD API. Whether `dragend
 WebKit fades a drag source's text but not its backgrounds or pictures (see [WebKit drag source fade](#webkit-drag-source-fade)). A dragged card would otherwise show faded text beside full-strength image area backgrounds, so the plugin fades those backgrounds to match.
 
 - **Class on**: `createCardDragHandler` adds `dynamic-views-drag-source` (`DRAG_SOURCE_CLASS` in `drag.ts`) to the card on `dragstart`, only when `Platform.isIosApp` is true and the drag source is the card itself. The same handler on the title link, draggable when the view opens files on the title, adds nothing: WebKit fades only the link's text there.
-- **Class off**: a once-only `dragend` listener on the card removes it. This rests on `dragend` reaching the card in Obsidian's WKWebView, which is unchecked — see [`dragend` on WebKit touch drags](#dragend-on-webkit-touch-drags).
+- **Class off**: `clearDragSourceOnDragEnd()` removes it on whichever arrives first of a `dragend` on the card and a `drop` in the card's own document (`card.ownerDocument`, popout-safe), then removes both listeners, so the later signal runs nothing. `dragend` alone would do where it fires, but whether it reaches the card in Obsidian's WKWebView is unchecked (see [`dragend` on WebKit touch drags](#dragend-on-webkit-touch-drags)), so the `drop` stands in, as it does for the URL button. Like the URL button's, the `drop` listener is in the capture phase, so a drop target that stops the event's propagation cannot hide it.
+- **Neither arrives**: a drag that ends with no drop and no `dragend` leaves the class, and its listeners, until the next `drop` anywhere in the document. A later drag of the same card adds its own pair, and both pairs clear on that drag's end.
 - **Stylesheet**: `card/_cover-placeholders.scss` sets `--dynamic-views-image-background-alpha: 0.25` on `.dynamic-views .card.dynamic-views-drag-source`.
 - **What fades**: every `--dynamic-views-image-background-dimmed` definition reads that alpha (default `1`) — the resting ones in `_grid-masonry-shared.scss` and the hover ones in `_hover-and-touch.scss`. The cover, thumbnail, poster, backdrop and cover placeholder backgrounds all read the dimmed color, so they fade with the text.
 - **What does not**: the card's own background, its borders and its `<img>` pictures stay as WebKit paints them, at full strength.
@@ -83,7 +84,7 @@ WebKit fades a drag source's text but not its backgrounds or pictures (see [WebK
 **Observed**: 2026-12-02, iOS 27.2.
 
 - **Fires in Mobile Safari**: measured in Mobile Safari in the iOS Simulator, `dragend` fired on the drag source after a drop, and after a press that lifted the source and was then released without a drop.
-- **Unchecked in Obsidian**: not measured in Obsidian's WKWebView, nor on an `<a>` drag source such as the URL button. The URL button therefore keeps its `drop` fallback, while the card drag fade removes its class on `dragend` alone, with no fallback.
+- **Unchecked in Obsidian**: not measured in Obsidian's WKWebView, nor on an `<a>` drag source such as the URL button. The URL button and the card drag fade therefore both clean up on a `drop` as well, whichever of the two arrives first.
 - **No `touchend` either way**: a drag gesture ends its touch with `touchcancel`, never `touchend` (measured on iPadOS, see [WebKit touch handling](#webkit-touch-handling)), so the `drop` fallback's `touchend` disarm holds whether or not `dragend` fires.
 
 ### Chromium drag source resolution
@@ -105,3 +106,14 @@ macOS calls `sourceOperationMaskForDraggingContext:` BEFORE Chromium dispatches 
 ## Drag ghost
 
 URL button uses the native `<a href>` ghost (Chromium renders a 2-line ghost: title + URL). A hidden `<span class="dynamic-views-drag-text">` provides `textContent` for the ghost. Uses sr-only pattern (`clip: rect(0,0,0,0)`, `position: absolute`, 1×1px) — NOT `display:none`/`visibility:hidden` which exclude from ghost capture. The ghost text is refreshed on re-render via `dragText.textContent = card.urlValue`.
+
+## Drop tint
+
+**Observed**: 2026-12-02, Obsidian 1.15.1, Electron 43.
+
+While a note is dragged over a Bases view, Obsidian's drag manager gives the view's `.bases-view` the `is-being-dragged-over` class, and `app.css` paints an accent tint on its `::after` (`position: absolute; inset: 0`) while making the view `position: relative`.
+
+- **The tint scrolls away**: `.bases-view` is the scroll container, so a tint positioned against it pins to the top of the content. Measured on a standalone Grid 782px tall: at `scrollTop` 0 the tint matched the pane, at 1500 it sat 1500px above it. Native Cards does the same.
+- **Re-anchored off the scroller** (`_grid-masonry-shared.scss`): for this plugin's views the drop class leaves `.bases-view` static, so the tint resolves against the nearest positioned ancestor — the embed wrapper (made `relative` under the `dynamic-views-embed` marker) or a standalone base's `.workspace-leaf-content`. It keeps `app.css`'s own color and alpha.
+- **Offset by the chrome**: both ancestors also span the chrome above the scroller (toolbar, search row, error row, and a standalone leaf's view header). `measureDropTintTop()` writes the scroller's `offsetTop` as `--dynamic-views-drop-top` on each `dragenter`, before the drag manager's own listener adds the class (see [css-variable-wrapping.md](../patterns/css-variable-wrapping.md)).
+- **Where the scroller stays the containing block**: a `transform` or paint containment on `.bases-view` makes it the tint's containing block whatever its `position`. Android Grid's `contain: paint` is lifted for the drag. The iOS full screen lift's `transform` cannot be, so the re-anchoring rules skip `.dynamic-views-full-screen-lift` and the tint there scrolls as in native views.

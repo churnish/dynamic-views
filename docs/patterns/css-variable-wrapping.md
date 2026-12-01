@@ -2,7 +2,7 @@
 title: CSS variable wrapping
 description: Plugin-namespaced CSS variable wrappers, variable catalog, JS-set variables, resolution semantics, and default-class selector techniques.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # CSS variable wrapping
 
@@ -113,7 +113,7 @@ The compact breakpoint, the date/time/datetime formats and the list separator ar
 
 A few variables are set on individual elements rather than the container:
 
-- `--dynamic-views-embed-chrome` — set on the `.bases-embed` wrapper of an embedded view by `measureEmbedChrome()` (`shared-renderer.ts`): the height of the toolbar, search row and error row above the scroller, which the drop tint's `top` reads (`_grid-masonry-shared.scss`). Measured on each `dragenter` the view's `.bases-view` receives, through a capture listener (`bindEmbedChromeMeasure()` in `card-view-shared.ts`) that runs before the bubbling one Obsidian's drag manager adds `is-being-dragged-over` from, so the two rect reads never force the restyle and relayout that class sets off. Not measured per render, where the reads come after Bases has refreshed the embed and can force a layout of the hosting note on every update. Removed by `clearViewContainerStyles()`.
+- `--dynamic-views-drop-top` — set on the `.bases-view` scroller, embedded or standalone, by `measureDropTintTop()` (`shared-renderer.ts`): the scroller's `offsetTop` within the ancestor the drop tint is painted against (see [drag-handlers.md](../arch/drag-handlers.md#drop-tint)), which the tint's `top` reads (`_grid-masonry-shared.scss`). Measured on each `dragenter` the scroller receives, through a capture listener (`bindDropTintMeasure()` in `card-view-shared.ts`) that runs before the bubbling one Obsidian's drag manager adds `is-being-dragged-over` from, so the read never forces the restyle and relayout that class sets off. Not measured per render, where the read comes after Bases has refreshed the view and, in an embed, can force a layout of the hosting note on every update. Removed by `clearViewContainerStyles()`.
 - `--hover-scale-x`, `--hover-scale-y` — set per-card in `grid-view.ts` and `masonry-view.ts` for hover enlarge transforms. Written only where the enlarge rule can read them — skipped when the body carries `is-mobile` and for a base in a note (embedded or code block), both of which the rule is scoped out of (`cardReadsHoverScale` in `src/core/hover-and-touch.ts`).
 
 These are exempt from the wrapping convention because they are scoped to individual DOM elements, not inherited from `body`.

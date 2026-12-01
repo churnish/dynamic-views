@@ -6,17 +6,17 @@
 
 import { roleElements } from './multi-image/frame-state';
 import { isSlidingIn } from './multi-image/steps';
+import { VIEWER_CURVE_CSS } from './viewer-gestures/tuning';
 
 /**
- * Open/close animation timing — native's own for the same transition (Obsidian 1.14.2), on the easing the gesture backend's constants evaluate. Native runs it on every platform and does not consult `prefers-reduced-motion`; both are deliberate here too.
+ * Open/close animation timing — native's for the same transition (measured, Obsidian 1.15.1), on the curve the gestures run on (`viewer-gestures/tuning.ts`). Native runs it on every platform and does not consult `prefers-reduced-motion`; both are deliberate here too.
  */
 const VIEWER_ANIM_DURATION_MS = 200;
-const VIEWER_ANIM_EASING = 'cubic-bezier(0.4, 0, 0.22, 1)';
 
 /** The one timing every open and close animation runs on. `fill: 'none'`, never `'forwards'`: a forwards fill outranks inline style permanently, which would override every transform the gesture backend writes for the rest of the image viewer's life. */
 export const VIEWER_ANIM_TIMING: KeyframeAnimationOptions = {
   duration: VIEWER_ANIM_DURATION_MS,
-  easing: VIEWER_ANIM_EASING,
+  easing: VIEWER_CURVE_CSS,
   fill: 'none',
 };
 

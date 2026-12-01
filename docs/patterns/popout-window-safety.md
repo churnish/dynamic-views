@@ -2,7 +2,7 @@
 title: Popout window safety
 description: When and why to use getOwnerWindow(el) instead of bare window/document — covers cross-window pitfalls in Electron popout windows, the safe exceptions, and passing every open document to work that has no element to derive from.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # Popout window safety
 
@@ -69,6 +69,8 @@ getOwnerWindow(wrapper).getComputedStyle(wrapper).fontSize;
 | `src/core/` | `color-scale-probe.ts`, `context-menu.ts`, `embed-scroll-fade.ts`, `emoji-glyph.ts`, `hover-and-touch.ts`, `icon-alignment.ts`, `image-loader.ts`, `image-viewer-gestures.ts`, `image-viewer.ts`, `keyboard-nav/card-reveal.ts`, `keyboard-nav/focus-state.ts`, `multi-image/steps.ts`, `poster.ts`, `scroll-gradient.ts`, `scroll-preservation.ts`, `text-preview-dom.ts`, `truncation-cut.ts` |
 | `src/utils/` | `card-spacing.ts` |
 | `src/` | `plugin-settings.ts` |
+
+The image viewer's gesture modules in `viewer-gestures/` are not among them either: `image-viewer-gestures.ts` derives the clone's window once and passes it to the image stage, the frame tween and the exits, which schedule and cancel every gesture frame on it.
 
 `multi-image/preload.ts` is not among them, though its preload workers need the card's window: `shared-renderer.ts` derives it with `getOwnerWindow(cardEl)` and passes it into `createPreloadState()`, which builds every worker `Image` on it.
 
@@ -151,6 +153,8 @@ This makes them a drop-in replacement for `ownerDocument.createElement` only whe
 - The append is conditional — `createDiv()` would leave empty elements in the DOM.
 
 `doc.win.createDiv()` — the form the lint rule suggests — does **not** typecheck. `Window` carries no such method.
+
+A binding typed `OwnerWindow` does typecheck: `win.createDiv(cls)` calls that window's own global `createDiv`, which builds a detached element in that window's document (see `odkb/electron-popout-quirks.md`), ready to insert with `before` or `after`. The image viewer's swipe slide wrapper is built this way (`viewer-gestures/exits.ts`).
 
 ## Common mistakes
 

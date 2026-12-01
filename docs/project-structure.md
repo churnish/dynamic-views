@@ -21,7 +21,7 @@ dynamic-views/
 │   │   ├── graph-neighbors/          # Local Quartz component plugin: marks pages with no links to or from other pages, whose graph the stylesheet hides
 │   │   ├── explorer-menu-width/      # Local Quartz component plugin: closes the phone menu on narrowing to phone width and shows the page list on widening, which Quartz decides only at page load
 │   │   ├── explorer-folds/           # Local Quartz component plugin: opens only the folder holding the current page and folds the rest, as Obsidian Help's sidebar does (Quartz cannot find a page's folder through its permalink), keeping the page list's place across page changes and the current page's row in view
-│   │   ├── graph-look/               # Local Quartz component plugin: draws the local graph (in the sidebar or enlarged) and the global graph as Obsidian Help draws its own (sizes, colors, label font, hover highlighting, eased fades, the global graph's layout, recoloring on a theme change instead of redrawing), hooked into Quartz's graph by prepare-quartz.sh
+│   │   ├── graph-look/               # Local Quartz component plugin: draws the local graph (in the sidebar or enlarged) and the global graph as Obsidian Help draws its own (sizes, colors, label font, hover highlighting, eased fades, the global graph's layout, recoloring on a theme change instead of redrawing), hooked into Quartz's graph by patch-quartz.sh
 │   │   ├── graph-resize/             # Local Quartz component plugin: resizes the local graph, or the open global or enlarged local graph, with its box, keeping the layout, as when the window is resized
 │   │   ├── heading-link-copy/        # Local Quartz component plugin: a heading's link button copies its link instead of scrolling to it
 │   │   ├── image-viewer/             # Local Quartz component plugin: Obsidian Help's image viewer for pictures in the page text (grows out of the picture, steps through the page's pictures, zoom, pan, touch gestures), its styles in the component's own CSS
@@ -33,16 +33,17 @@ dynamic-views/
 │   │   ├── search-dropdown/          # Local Quartz component plugin: closes the search results card on a click outside it, and gives each result Obsidian Help's excerpts (up to three around the matched words) and folder
 │   │   └── task-items/               # Local Quartz transformer plugin: removes the space between a task's checkbox and its text, as on Obsidian Help
 │   ├── custom.css                    # Styles matching Obsidian Help's look, copied over Quartz's custom.scss
-│   ├── icon.svg                      # The browser tab's icon (Lucide database-zap in the site name's color, switching with the browser's light or dark theme), copied into Quartz's static/ and drawn into its icon.png by prepare-quartz.sh
-│   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: copies custom.css in, rewrites plugin strings, hooks the graph into graph-look, adds the local graph's Expand button, draws the tab icon
+│   ├── icon.svg                      # The browser tab's icon (Lucide database-zap in the site name's color, switching with the browser's light or dark theme), copied into Quartz's static/ and drawn into its icon.png by patch-quartz.sh
+│   ├── patch-quartz.sh               # Applies the site to an untouched Quartz checkout: copies custom.css in, rewrites plugin strings, hooks the graph into graph-look, adds the local graph's Expand button, draws the tab icon; every rewrite must find its text exactly once
+│   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: installs the local plugins' extra packages (refractor, remark-math), restores the checkout's untouched files, then runs patch-quartz.sh
 │   ├── publish-theme.md              # Log of how the site recreates Obsidian Help's Publish look on Quartz: every change to Quartz's defaults and what it looks like now (developer file, not published)
-│   └── quartz.config.yaml            # Quartz site settings
+│   ├── quartz.config.yaml            # Quartz site settings
+│   └── tests/                        # The site's tests (node:test, `npm run test:help`, help.yml): one file per local plugin, support.js (the shared harness: plugin and Quartz package imports, jsdom windows, scratch Quartz copies), quartz.test.js (patch-quartz.sh on the pinned release, then a full build checked page by page)
 ├── screenshots/                      # README screenshots
 │   ├── process-screenshots.py        # Crops, resizes and compresses screenshots for the README (with Obsidian Help's shadow baked in) and the help pages
 │   └── README.md                     # How the screenshots are captured and processed
 ├── src/
 │   ├── bases/                        # Bases backend (Obsidian native API)
-│   │   ├── base-file.ts              # `.base` file a view config is saved into + the shared uninitialized-view predicate both the render path and the settings schema read
 │   │   ├── batch-slicing.ts          # Pure per-group range computation for the masonry infinite-scroll append window
 │   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse and expand (the views draw and evict the cards through two hooks), full screen, template toggle, end indicator, ephemeral scroll intake, popout document change, config repair, group fold load, new-view template overrides, embed-context record, the replay of an update that waited (consumePendingDataUpdate) and of a render the hidden pane skipped (replayHiddenRender), keyboard navigation wiring both views share (hover-to-start, container focus, virtual rects, cull exemption, delete and redraw focus restores)
 │   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, the drawn fold set comparison, entry diffing, the render-path decision (chooseRenderPath), custom classes, config rechecks
@@ -55,10 +56,10 @@ dynamic-views/
 │   │   ├── shared-renderer.ts        # Shared card rendering (deduplicates grid/masonry)
 │   │   ├── stale-views.ts            # Rebuilds card views a previous module load created, on the first plugin reload after
 │   │   ├── utils.ts                  # Context menus, toolbar, property management
-│   │   ├── view-config-repair.ts     # `planViewConfigRepair()` — pure `.base` view config repair-patch computation: retired-marker mapping, template gap-fill, title seeding, key/type/enum cleanup, `embeddedHeight` normalization
-│   │   └── view-context.ts           # Per-config record of whether a view last rendered in an embed, and which layout (Grid or Masonry) it last rendered as — the settings schema cannot see either for itself, and the latter lets a layout switch carry `minimumColumns` over
+│   │   └── view-config-repair.ts     # `planViewConfigRepair()` — pure `.base` view config repair-patch computation: retired-marker mapping, template gap-fill, title seeding, key/type/enum cleanup, `embeddedHeight` normalization
 │   │
 │   ├── core/                         # Core logic (shared across views)
+│   │   ├── base-file.ts              # `.base` file a view config is saved into + the shared uninitialized-view predicate both the render path and the settings schema read
 │   │   ├── card-data.ts              # CardData + CardHandle type definitions
 │   │   ├── color-scale-probe.ts      # Reads both themes off hidden probes; publishes the --color-base-* rungs the over-image text colors and the veil title icon ladders read, and both themes' hue colors and accent for the veil preset palettes
 │   │   ├── constants.ts              # Infinite scroll, throttling, batch size constants
@@ -81,7 +82,7 @@ dynamic-views/
 │   │   ├── image-extraction.ts       # Image embed extraction from file content (wikilinks, Markdown, cardlink)
 │   │   ├── image-loader.ts           # Image load/error handlers, aspect ratio caching (external ratios in memory only) + fallbacks, the park decision for an unproven external picture and its proof
 │   │   ├── image-viewer.ts           # Image viewer trigger, clone build, input binding, the open's wiring and session registration, the three-stage close, public entry points
-│   │   ├── image-viewer-gestures.ts  # Image viewer's single gesture backend: wheel/pointer/touch routed by pointer type, not platform
+│   │   ├── image-viewer-gestures.ts  # Image viewer gestures: assembles viewer-gestures/ behind setupImageViewerGestures, with the controls (zoom reset, key step, close state) and teardown
 │   │   ├── image-viewer-keys.ts      # Image viewer's catch-all keymap Scope (hotkeys first, arrows, Escape, Space release, =/-) and its Space release listener
 │   │   ├── image-viewer-navigator.ts # Image viewer navigation: arrow and swipe steps, the open's own frame claim, navigation errors, the YouTube full-resolution upgrade
 │   │   ├── image-viewer-open.ts      # Image viewer open animation: download wait, mobile settle, the FLIP grow, the bail and a step's cancel
@@ -125,9 +126,22 @@ dynamic-views/
 │   │   ├── truncation-cut.ts         # Which link a truncated property value's ellipsis cuts, read from layout and written as the class the stylesheet colors the ellipsis by
 │   │   ├── user-scroll-intent.ts     # Watches an element for the first genuine user scroll input (wheel, touch, pointer, unconsumed scroll key), once
 │   │   ├── view-colors.ts            # Per-view color settings: preset class swap + custom color write
+│   │   ├── view-context.ts           # Per-config record of whether a view last rendered in an embed, and which layout (Grid or Masonry) it last rendered as — the settings schema cannot see either for itself, and the latter lets a layout switch carry `minimumColumns` over
 │   │   ├── view-validation.ts        # ViewDefaults validation + cleanup
 │   │   ├── viewer-dismissal.ts       # The marks an image viewer leaves on its card: the viewer-active class while it is open, and the flag a closing one leaves, so hover-and-touch and keyboard-nav read the dismissal's own input as such
-│   │   ├── viewer-navigation.ts      # Pure deciders for image viewer gestures: swipe arm and commit, exit duration, key zoom step
+│   │   ├── viewer-gestures/          # The image viewer's gesture modules, input routed by pointer type, not platform
+│   │   │   ├── drag-intent.ts        # Pure: what a one-finger drag means (swipe, dismiss, held), the swipe and drag-down commit tests, the chrome fades
+│   │   │   ├── exits.ts              # Animated hand-offs: double-click and double-tap zoom, spring-backs, the swipe slide, the drag-down and pinch-to-close exits
+│   │   │   ├── finger-tracker.ts     # Pure: a touch gesture's two fingers across events by identifier, the second promoted when the first lifts
+│   │   │   ├── frame-tween.ts        # Single-slot tween on the clone's animation frames over the viewer curve: play, finish now, drop
+│   │   │   ├── image-stage.ts        # The image's pose (zoom, pan, swipe and drag-down offsets), chrome fade, exit latch, the coalesced transform write, pan velocity and the coast
+│   │   │   ├── input-census.ts       # Capture-phase count of every contact on the clone: touches down and last lift, pen pointers, Chromium's pen touches
+│   │   │   ├── motion.ts             # Pure: release velocity average, coast frames and thresholds, exit duration, the viewer curve
+│   │   │   ├── pointer-route.ts      # Wheel zoom and pan, double-click zoom, mouse, trackpad and pen drag pan
+│   │   │   ├── tap-pairs.ts          # Pure: pairs released taps into a double-tap
+│   │   │   ├── touch-route.ts        # Finger touches: pan, pinch, swipe, drag-down dismiss, pinch-to-close, double-tap
+│   │   │   ├── tuning.ts             # Every measured gesture constant, and the viewer curve the open and close animations share
+│   │   │   └── zoom-math.ts          # Pure: zoom clamp, wheel step, focal and pinch pan, double-tap target, key step, pan bounds
 │   │   ├── virtual-scroll.ts         # Virtual scrolling: VirtualItem, syncVisibleItems
 │   │   ├── visual-value.ts           # The resolver the Icon property and the image property share: the value's function first (icon(), image(), html(), link), then color, Lucide icon, image reference, emoji or symbol, or any text that is not a link or URL; plus each text's lead glyph
 │   │   ├── youtube-preview.ts        # YouTube video ID extraction (forward + reverse), WebP rung ladder (build, recognize, next rung), target-width rung selection, stand-in check, missing-rung memo, the image viewer's thumbnail validation
@@ -205,7 +219,6 @@ dynamic-views/
 │   ├── __mocks__/
 │   │   └── obsidian.ts
 │   ├── bases/
-│   │   ├── base-file.test.ts
 │   │   ├── batch-slicing.test.ts
 │   │   ├── card-keyboard.test.ts
 │   │   ├── card-view-shared.test.ts
@@ -226,6 +239,7 @@ dynamic-views/
 │   │   ├── mount-roundtrip.test.ts
 │   │   ├── property-color-fallback.test.ts
 │   │   ├── proportional-layout.test.ts
+│   │   ├── reclamp-resized-text-previews.test.ts
 │   │   ├── render-path-choice.test.ts
 │   │   ├── scroll-pin.test.ts
 │   │   ├── shared-renderer.test.ts
@@ -236,6 +250,7 @@ dynamic-views/
 │   │   ├── view-config-repair.test.ts
 │   │   └── view-load-subscriptions.test.ts
 │   ├── core/
+│   │   ├── base-file.test.ts
 │   │   ├── color-scale-probe.test.ts
 │   │   ├── constants.test.ts
 │   │   ├── content-loader.test.ts
@@ -305,7 +320,12 @@ dynamic-views/
 │   │   ├── truncation-cut.test.ts
 │   │   ├── user-scroll-intent.test.ts
 │   │   ├── viewer-dismissal.test.ts
-│   │   ├── viewer-navigation.test.ts
+│   │   ├── viewer-gestures/
+│   │   │   ├── drag-intent.test.ts
+│   │   │   ├── finger-tracker.test.ts
+│   │   │   ├── motion.test.ts
+│   │   │   ├── tap-pairs.test.ts
+│   │   │   └── zoom-math.test.ts
 │   │   ├── view-colors.test.ts
 │   │   ├── view-validation.test.ts
 │   │   ├── virtual-scroll.test.ts

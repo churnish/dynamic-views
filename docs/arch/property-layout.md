@@ -2,7 +2,7 @@
 title: Property layout system
 description: Property pairing, the CSS-only paired layout, placement above and below the title and the text preview, compact stacking, truncated values, the property name cap, the URL button's room beside a pair, and scroll gradients inside cards for both views.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # Property layout system
 
@@ -171,7 +171,8 @@ The card's first visible element reserves room beside the URL button (see [card-
 ### Who writes `.compact-mode`
 
 - **`syncResponsiveClasses(cards, breakpoint, hiddenReadable?)`**: Read-then-write across a batch (`syncCompactAndStackClasses()`): every card width and thumbnail width is read before any class is written. It skips content-hidden cards unless `hiddenReadable` is set by a Masonry pass that has just turned measuring on, and returns the cards whose classes changed.
-- **The card size observer** (`handleCardResize()`): Writes compact mode on every width delivery. A content-hidden card is written from the entry's border-box width, rounded like `offsetWidth`, with no layout read. A hidden card whose thumbnail was never read gets its compact class written but its thumbnail stacking deferred and recorded (`markStaleResponsiveClasses()`), for a later pass or the view's reveal to finish.
+- **The card size observer** (`handleCardResize()`): Writes compact mode on every width delivery. A content-hidden card is written from the entry's border-box width, rounded like `offsetWidth`, with no layout read. A hidden card whose thumbnail was never read gets its compact class written but its thumbnail stacking deferred and recorded (`markStaleResponsiveClasses()`), for a later pass or the view's reveal to finish. Cards whose thumbnail stacked or unstacked in a delivery (`writeResponsiveClasses()` returns true) get one `initializeTextPreviewClampForCards()` batch after the writes, since a stack change gives the text preview a new width. The class alone stacks the box in both views — the thumbnail-position flex rules in `_masonry-view.scss` and `card/_previews.scss` exclude `.thumbnail-stack` cards, which they would otherwise outrank — so where `syncResponsiveClasses()` wrote the class first, the move that follows here is what re-clamps the text. The clamp records a content-hidden card for its reveal.
+- **Text preview clamp after a resize**: a width change that keeps stacking moves line breaks too, and the observer re-clamps only on a stack change, so each view runs `reclampResizedTextPreviews()` (`SharedCardRenderer`) once a resize settles, not per delivery — Masonry in its resize correction timer, after `syncResponsiveClasses()` and ahead of the at-rest correction, which then measures and positions the new heights, and Grid in a timer of its own (`scheduleResizeReclamp()`, see [grid-layout.md](grid-layout.md)), after which its card observer remeasures the rows. It re-clamps only cards whose width differs from the one their paragraphs were last measured at (`getTextPreviewClampWidth()`, recorded by `measureParagraphClamp()` in every clamp pass, the poster clip's included): a visible card's `offsetWidth` is read, a content-hidden card's last observer delivery is compared instead, and clippable poster cards are left to the poster clip.
 
 ### Behavior
 

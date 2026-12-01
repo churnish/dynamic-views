@@ -83,13 +83,13 @@ export function canPointerSwipe(e: PointerEvent, mobile: boolean): boolean {
   return isTouchPointer(e);
 }
 
-/** How long after the last touch lifts a mouse event still counts as synthesized from it — the window native's image viewer shows. */
+/** How long after the last touch lifts a mouse event still counts as synthesized from it. Measured on the native image viewer on Android: a `dblclick` 381ms after a tap's `touchend` is ignored, one 422ms after zooms. */
 const TOUCH_SYNTHESIS_WINDOW_MS = 400;
 
 /**
- * Whether a mouse event was synthesized from touch rather than made by a mouse, from the touches still down and the time since the last one lifted — as native's image viewer tells a plain `MouseEvent` apart, so the image viewer's double-click leaves a double-tap to the touch path that already handled it, as native's does.
+ * Whether a mouse event was synthesized from touch rather than made by a mouse, from the touches still down and the time since the last one lifted, so the image viewer's double-click leaves a double-tap to the touch path that already handled it.
  *
- * No `PointerEvent` test: `dblclick` is a plain `MouseEvent` in both Chromium and WebKit (measured), so one would be unreachable. Native also ignores a mouse event within 100ms of an iOS scroll, which is moot for the image viewer: nothing scrolls under the full-window clone.
+ * No `PointerEvent` test: `dblclick` is a plain `MouseEvent` in both Chromium and WebKit (measured), so one would be unreachable.
  */
 export function isTouchSynthesizedMouseEvent(
   touchesDown: number,

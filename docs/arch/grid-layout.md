@@ -2,7 +2,7 @@
 title: Grid layout system
 description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, committed-row lock mount ordering, the scroll pin that holds the view still while rows resize, and group folds racing the loads in progress.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # Grid layout system
 
@@ -281,7 +281,9 @@ Calls `getBatchSize(settings)` — returns `columns × ROWS_PER_COLUMN`, capped 
 - Phase 3: `recomputeYPositions()`, update placeholder heights, refresh `cachedGroupOffsets`, cull items outside viewport.
 - After Phase 3 completes and `isLayoutBusy` is released, `syncVirtualScroll()` runs to reapply content-hidden tiers at the new positions.
 
-`isLayoutBusy` guard prevents concurrent operations. Resize without column count change runs `syncResponsiveClasses`, `initializeScrollGradients`, and `setHoverScaleForCards` in a RAF (card widths may change within the same column count). No CSS variable update or height measurement needed.
+`isLayoutBusy` guard prevents concurrent operations. Resize without column count change runs `syncResponsiveClasses` and `initializeScrollGradients` in a RAF (card widths may change within the same column count). No CSS variable update or height measurement needed.
+
+**Text preview re-clamp** (`scheduleResizeReclamp()`): every visible width change (against `lastNonZeroObservedWidth`, so a tab return at its old width arms nothing) re-arms a `GRID_RESIZE_RECLAMP_MS` (200ms) timer, which runs `reclampResizedTextPreviews()` (`SharedCardRenderer`) over the mounted cards whose width moved since their paragraphs were last measured. The card size observer re-clamps only on a stack change, and a width change that keeps stacking moves line breaks too. A timer of its own, because neither `updateColumns()` path runs once per resize: the same-count pass runs once per width change a drag delivers (48 runs over a 950ms, 48-step popout drag, two to three frames apart), and the column-change pass runs at each column count a drag crosses. Cards with no clamp yet, such as a mount awaiting its remeasure, are skipped, and the card observer remeasures the rows a re-clamp resizes. See [property-layout.md](property-layout.md#who-writes-compact-mode).
 
 ### 6. Virtual scrolling
 
@@ -680,11 +682,13 @@ Title truncation is CSS-only (`-webkit-line-clamp` for both multi-line and singl
 | Initial render (full render path)        | All 4          | Container. Then: create VirtualItems, measure positions, setup card ResizeObserver.                              |
 | Batch append (`appendBatch`)             | All 4          | `*ForCards` — new cards only. Create VirtualItems, cull if scrolled.                                            |
 | Group expand (`expandGroup`)             | All 4          | Container — scoped to group. Create VirtualItems, cull if scrolled.                                             |
-| Resize (`updateColumns`)                 | 1, 2, 4       | Container (synchronously after the column CSS variable update). Full remount-and-cull on column change. Deferred 2, 3 via `scheduleMountRemeasure` for newly mounted cards. |
+| Resize (`updateColumns`)                 | 1, 2          | Container (synchronously after the column CSS variable update). Full remount-and-cull on column change. Deferred 2, 3 via `scheduleMountRemeasure` for newly mounted cards. |
+| Resize settle (`scheduleResizeReclamp()`) | 3             | `reclampResizedTextPreviews()` over the mounted cards whose width moved since their clamp, `GRID_RESIZE_RECLAMP_MS` after the last width change. |
 | Property reorder (`updatePropertyOrder`) | 2 only         | Container — properties updated only; title and subtitle are left untouched. |
 | Content update (`updateCardsInPlace`)    | 2 + 3          | 3: `*ForCards`, batched once after the loop, before the poster clip. 2: `*ForCards`, last. Image-change replacement: immediate 1, 4 + deferred 2, 3 via `scheduleMountRemeasure`. |
 | `onDataUpdated` CSS fast-path            | 3 only         | Container — re-measures clamps after CSS variable change.                                                        |
 | Picture unpark (`runUnparkPass()`)       | 1, 3, 2        | `*ForCards` over the cards whose parked picture returned, a frame after proof: structural resync, then 1 as a per-card `writeResponsiveClasses()` from one batch of reads, 3, the poster clip, 2, then one `scheduleRowEqualize()` through `updateLayoutRef`. See [image-loading.md](image-loading.md#unpark-pass-rununparkpass). |
+| Card size observer (`handleCardResize()`, both views) | 1, 3       | 1 as a per-card `writeResponsiveClasses()` from one batch of reads. 3: `*ForCards` over the cards whose thumbnail stacked or unstacked, after every write and before the poster clip. See [property-layout.md](property-layout.md#who-writes-compact-mode). |
 
 The per-card sequence in `updateCardContent` ([shared-renderer.ts](../../src/bases/shared-renderer.ts)):
 
@@ -720,16 +724,18 @@ Guards 3 and 4 are the wait rule: `consumePendingDataUpdate()` (`CardViewShared`
 
 ### Popout lifecycle
 
-`handleDocumentChange` calls `teardownObservers()` — cancels all pending RAFs (`virtualScrollRafId`, `cardResizeRafId`, `resizeRafId`), clears `mountRemeasureTimeout`, disconnects `resizeObserver` and `cardResizeObserver`, and nullifies `observerWindow`. RAFs are canceled BEFORE nullifying `observerWindow` because RAF IDs are per-window (see `electron-popout-quirks.md`). After teardown, `invalidateRender()` forces `processDataUpdate` past its hash-based early return. `setupCardResizeObserver` sets `observerWindow` before creating the new observer — ensures RAF callbacks target the correct window even if the observer fires before `setupGridLayout` runs. CSS Grid auto-reflows without JS, so grid views survive popout moves even without observer recreation — but observers are still needed for virtual scroll and card resize detection.
+`handleDocumentChange` calls `teardownObservers()` — cancels all pending RAFs (`virtualScrollRafId`, `cardResizeRafId`, `resizeRafId`), clears `mountRemeasureTimeout` and `resizeReclampTimeout`, disconnects `resizeObserver` and `cardResizeObserver`, and nullifies `observerWindow`. RAFs are canceled BEFORE nullifying `observerWindow` because RAF IDs are per-window (see `electron-popout-quirks.md`). After teardown, `invalidateRender()` forces `processDataUpdate` past its hash-based early return. `setupCardResizeObserver` sets `observerWindow` before creating the new observer — ensures RAF callbacks target the correct window even if the observer fires before `setupGridLayout` runs. CSS Grid auto-reflows without JS, so grid views survive popout moves even without observer recreation — but observers are still needed for virtual scroll and card resize detection.
 
 ## Throttle and debounce patterns
 
 ### Resize debounce
 
 - **Pattern**: Double-RAF debounce (cancel-and-reschedule).
-- **Behavior**: Each ResizeObserver callback cancels any pending RAF and schedules `rAF → rAF → updateColumns()`. At most one column recalculation per two frames. Only the scheduling is deferred — once `updateColumns()` runs, the column change and its full remount-and-cull complete in that one synchronous task.
+- **Behavior**: Each ResizeObserver callback for a width change that keeps the column count cancels any pending RAF and schedules `rAF → rAF → updateColumns()`, which finds the count unchanged and runs the same-count pass (`syncResponsiveClasses()` and `initializeScrollGradients()` over every card in the feed) in one more RAF. A width change that changes the count runs `updateColumns()` at once instead — see [Resize](#5-resize). Only the scheduling is deferred — once `updateColumns()` runs, the column change and its full remount-and-cull complete in that one synchronous task.
+- **At most one same-count pass per two frames**: the second RAF runs only when no width change arrived in the frame between, so a pass needs a frame with no width change after the one that scheduled it, and widths arriving every frame would hold it off until the drag stops.
+- **No coalescing in practice**: measured on a 120Hz display (8.3ms frames, Obsidian 1.15.1), a popout resized through `BrowserWindow.setBounds` delivered a new width at most every second frame — 50 widths from 96 steps issued once per frame — so the debounce coalesced nothing. The same-count pass ran once per width change, two to three frames apart: 48 passes over a 48-step drag of 80 mounted cards in 950ms, then none after the last width. Each pass took 0.2–0.5ms of script.
 - **Tab switch bypass**: When width transitions 0→positive, skip debounce for immediate column calculation.
-- **Cost**: Negligible — only updates a CSS variable. CSS Grid handles repositioning.
+- **Cost**: a column change runs the full remount-and-cull above. The same-count pass reads every card's width for its responsive classes and rescans every property for gradients.
 
 ### Scroll throttle
 

@@ -19,9 +19,9 @@ The settings resolution pipeline merges static defaults, template overrides, and
 | `src/persistence.ts`            | `PersistenceManager` — sparse storage, sanitization, template CRUD                                      |
 | `src/core/settings-schema.ts` | `readBasesSettings()`, `extractBasesTemplate()`, `getBasesViewOptions()` schema builder                            |
 | `src/core/view-validation.ts` | `VALID_VIEW_VALUES`, `VIEW_DEFAULTS_TYPES` — shared validation constants for YAML cleanup, template cleanup, and runtime enum validation |
-| `src/bases/base-file.ts`        | `isUninitializedViewRecord()` / `isUninitializedViewConfig()` — the single new-view predicate, and the `.base` file lookup its fileless guard reads; `newViewOverridesFor()` — the overrides an uninitialized view renders with, shared by the settings menu and the render path |
+| `src/core/base-file.ts`         | `isUninitializedViewRecord()` / `isUninitializedViewConfig()` — the single new-view predicate, and the `.base` file lookup its fileless guard reads; `newViewOverridesFor()` — the overrides an uninitialized view renders with, shared by the settings menu and the render path |
 | `src/bases/view-config-repair.ts` | `planViewConfigRepair()` — pure repair-patch computation: retired-marker mapping, template gap-fill, title seeding, `minimumColumns` carry-over, retired-key/type/enum/sparse cleanup, `embeddedHeight` normalization; the `RETIRED_VIEW_KEYS` denylist |
-| `src/bases/view-context.ts`     | `recordConfigKind()` / `lastRenderedKind()` — the layout a config last rendered as, read to carry `minimumColumns` across a layout switch |
+| `src/core/view-context.ts`      | `recordConfigKind()` / `lastRenderedKind()` — the layout a config last rendered as, read to carry `minimumColumns` across a layout switch |
 | `src/bases/card-view-shared.ts` | `repairConfig()` — applies the repair patch to a config object, once per config, on its first visible render; `readCurrentSettings()` — the render path's settings read |
 
 ## Core data structures

@@ -414,6 +414,8 @@ function buildViewerClone(embedEl: HTMLElement): ViewerElements | null {
   // Clone the embed element for viewing (original stays on card)
   const cloneEl = embedEl.cloneNode(true) as HTMLElement;
   cloneEl.classList.add('is-zoomed');
+  // Obsidian stamps `mobile-tap` on the pressed card element and clears it from that element alone, so a clone taken mid-press would keep it for good
+  cloneEl.classList.remove('mobile-tap');
   // The dim gets its own element so the open and close animations can fade it independently of the image they transform. Appended rather than prepended: its `z-index: -1` decides the paint order inside the clone's own stacking context, so DOM order is irrelevant.
   const backdropEl = cloneEl.createDiv(VIEWER_BACKDROP_CLASS);
   backdropEl.classList.add(VIEWER_HIDDEN_CLASS);

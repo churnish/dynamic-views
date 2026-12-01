@@ -2,7 +2,7 @@
 title: Image navigation
 description: Multi-image covers and thumbnails — Slide and Scrub navigation, gesture detection, animation, the per-element frame record and its YouTube start rung, native frame preloading with its HTTP status probe and the reasons behind its scheduling, failed image recovery and the reserve that refills a failed slot, and visibility reset.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # Image navigation
 
@@ -14,7 +14,7 @@ Multi-image navigation steps through a card cover's or thumbnail's images in Gri
 
 ### Relationship to the image viewer
 
-The image viewer has its own navigation over the same image sets — arrow keys and swipes, both on every platform, the latter through the touch route of the merged gesture backend rather than a mobile-only one — see [Navigation](image-viewer.md#navigation). Two boundaries matter:
+The image viewer has its own navigation over the same image sets — arrow keys and swipes, both on every platform, the latter through the gesture backend's touch route, which routes by pointer type rather than by platform — see [Navigation](image-viewer.md#navigation). Two boundaries matter:
 
 - **Indices are independent.** The image viewer tracks its own index; stepping in the image viewer never advances the card's navigator, and closing the image viewer leaves the card where it was.
 - **The image viewer holds a snapshot, not the card's live array.** `setViewerImageSet()` registers the card's live `PreloadState` at render time; the copy of its `imageUrls` is taken later, in `openImageViewer`, so the in-place splices this document's failed image handling performs cannot shift the image viewer's indices mid-session.

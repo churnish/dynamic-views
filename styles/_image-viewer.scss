@@ -284,7 +284,7 @@ body:not(.is-mobile) .dynamic-views-image-embed.is-zoomed img {
   user-select: none;
 }
 
-/* Open-hand cursor only once zoomed in, matching native's `.lightbox.is-zoomed .media-wrapper img`. `.is-pannable` is added by JS from the gesture backend's scale; at 1x the img inherits `cursor: default` from the overlay, so 1x never advertises a pan that cannot happen. */
+/* Open-hand cursor only once zoomed in, matching native's `.lightbox.is-zoomed .media-wrapper img`. `.is-pannable` is toggled by the image stage from its zoom; at 1x the img inherits `cursor: default` from the overlay, so 1x never advertises a pan that cannot happen. */
 .dynamic-views-image-embed.is-zoomed.is-pannable img {
   cursor: grab;
 }

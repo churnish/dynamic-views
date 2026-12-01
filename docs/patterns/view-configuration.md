@@ -181,7 +181,7 @@ Shadows apply in standalone `.base` files only — an embed's `overflow: hidden`
 | `viewCustomBackgroundColor` | `string` | `''` | `''` | — | Shown only when `viewBackgroundColor` is `custom` |
 | `cssClasses` | `string` | `''` | `''` | — | Comma-separated CSS classes |
 
-The card gap is a desktop and tablet setting only. Phone uses a fixed 6px gap (`PHONE_CARD_GAP` in `src/core/constants.ts`), and the slider is hidden there — a phone pane is too narrow for the gap to be worth tuning. `cardGap` still persists in the `.base` YAML on every platform, so a phone editing a synced view leaves the desktop value alone.
+The card gap is a desktop and tablet setting only. Phone uses a fixed 6px gap (`PHONE_CARD_GAP` in `src/utils/card-spacing.ts`), and the slider is hidden there — a phone pane is too narrow for the gap to be worth tuning. `cardGap` still persists in the `.base` YAML on every platform, so a phone editing a synced view leaves the desktop value alone.
 
 ## CSS-only settings
 
