@@ -33,7 +33,8 @@ See [docs/patterns/popout-window-safety.md](docs/patterns/popout-window-safety.m
 |---|---|
 | **@docs/overview.md** | First time working on this codebase, or need a high-level understanding of the plugin architecture and systems. |
 | **@docs/principles.md** | Making trade-off decisions — what the plugin prioritizes and why. |
-| **@docs/project-structure.md**, **@docs/README.md** | Reading or editing any file in the codebase. ALWAYS update both when adding, removing, or renaming source, test, or doc files. |
+| **[docs/README.md](docs/README.md)** | Starting work on any system: it lists every arch, pattern and dev doc with its read-before trigger, and none of them loads on its own. ALWAYS update it when adding, removing, or renaming a doc. |
+| **[project-structure.md](docs/project-structure.md)** | Finding the file that owns a module, style or test, before searching the tree for it. ALWAYS update it when adding, removing, or renaming a source, test, or doc file. |
 | **[view-navigation.md](docs/patterns/view-navigation.md)** | Probing, querying, or targeting Dynamic Views elements via CDP, WebKit Inspector, or DOM queries — correct selectors, DOM hierarchy, and platform-specific probing patterns. |
 | **[view-configuration.md](docs/patterns/view-configuration.md)** | Configuring per-view settings for Bases — setting keys, defaults, ranges, templates, and workflows. |
 | **@docs/obsidian-guidelines/additional.md** | Working on plugin code, submissions, or review compliance. |
