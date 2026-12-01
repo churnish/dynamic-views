@@ -134,7 +134,7 @@ function installGraphLook() {
   }
 
   // Called by Quartz's renderer once per graph it draws, local or global, with its page nodes ({ simulationData, gfx, label }), its simulation's links ({ source, target }), the zoomed stage layer they sit in, its label maker and its frame request. Returns the function Quartz calls in place of its own on each frame it renders, which answers whether the eased fades need another frame, or null to keep Quartz's own drawing.
-  function attach({ container, nodes, links, layer, label, current, width, height, simulation, frame, state }) {
+  function attach({ container, nodes, links, layer, label, current, simulation, frame, state }) {
     // The local graph enlarged by its Expand button is drawn in the global graph's box, which help/prepare-quartz.sh marks help-graph-local while it shows the local graph; it is drawn as the local graph is, as on Help
     const local = container.classList.contains('graph-container') || container.classList.contains('help-graph-local');
     const global = !local && container.classList.contains('global-graph-container');
@@ -199,6 +199,19 @@ function installGraphLook() {
     nodes[0].gfx.parent.addChild(ring);
     // Quartz removes a graph's canvas when it tears the graph down (navigating, closing the global graph, a redraw), which keeps no stage objects alive to ask
     const canvas = container.querySelector('canvas');
+    // The cursor while dragging, as on Help: a drag that starts on a page keeps Quartz's pointer, which the page's dot alone would lose once it trails the pointer, and dragging the background to pan shows a closed hand. Pixi reports the cursor it chose on the canvas's style, pointer over a page; the class lives until the button is released anywhere. Touch has no cursor.
+    canvas?.addEventListener('pointerdown', (event) => {
+      if (event.pointerType === 'touch' || event.button !== 0) return;
+      const dragClass = canvas.style.cursor === 'pointer' ? 'help-graph-dragging-page' : 'help-graph-panning';
+      container.classList.add(dragClass);
+      const release = () => {
+        container.classList.remove(dragClass);
+        window.removeEventListener('pointerup', release);
+        window.removeEventListener('pointercancel', release);
+      };
+      window.addEventListener('pointerup', release);
+      window.addEventListener('pointercancel', release);
+    });
     drawnGraphs.add({
       isTornDown: () => !canvas?.isConnected,
       retint() {
@@ -210,7 +223,8 @@ function installGraphLook() {
 
     return function drawFrame() {
       easing = false;
-      const { hover, active, zoom } = state();
+      // The canvas size is read each frame: a resize changes it without redrawing the graph
+      const { hover, active, zoom, width, height } = state();
       const growth = Math.sqrt(zoom);
       // Labels show fully from the default zoom in, and fade out as the graph is zoomed out to half size
       const labelAlpha = Math.min(1, Math.max(0, Math.log2(zoom) + 1));

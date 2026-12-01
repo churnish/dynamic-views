@@ -29,7 +29,7 @@ To color the area behind the cards, refer to [[View appearance#Set a background 
 
 **Border color** and **Shadow color** appear only when cards have a border or a shadow. See [[Card appearance]].
 
-While Obsidian uses a light [color scheme](https://obsidian.md/help/appearance#Color+scheme), a title, icon, subtitle, text preview, property name, or property value color set to a color from your theme, such as **Accent** or **Red**, shows that color's dark color scheme shade on a [[Image formats/Poster|poster]] or [[Image formats/Backdrop|backdrop]] with **Tint** set to **Dark**.
+While Obsidian uses a light [color scheme](https://obsidian.md/help/appearance#Color+scheme), a title, icon, subtitle, text preview, property name, or property value color set to a color from your theme, such as **Accent** or **Red**, shows that color's dark color scheme shade on a [[Image formats/Poster|poster]] or [[Image formats/Backdrop|backdrop]] with **Tint** set to **Dark**. While Obsidian uses a dark color scheme, it shows the light color scheme shade on a poster or backdrop with **Tint** set to **Light**.
 
 ## Use a custom color
 

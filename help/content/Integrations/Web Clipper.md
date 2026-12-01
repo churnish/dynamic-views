@@ -20,7 +20,7 @@ To show the favicon in a property row or the subtitle instead, add a [formula](h
 
 For other page details you can save, refer to [Variables](https://obsidian.md/help/web-clipper/variables).
 
-> [!tip] To open clipped pages inside Obsidian, next to the base, see [[Web viewer]].
+> [!tip] To open clipped pages inside Obsidian, next to the base, use [[Web viewer]].
 
 ## Show the page's images
 

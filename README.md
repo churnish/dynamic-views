@@ -12,9 +12,9 @@
 - Wrap long titles
 - Scroll long properties sideways
 - Display note images as thumbnails, covers, posters, or backdrops
-- Slide through images
+- Flip through images
 - View images in full screen
-- Display icons from a property
+- Display note icons
 - Set card and text color
 - Hide menus when scrolling on a phone
 
@@ -24,9 +24,9 @@
 - Display properties stacked or side by side
 - Navigate with keyboard
 - Configure default settings for new views
-- Select card text
 - Toggle checkbox properties
 - Open URLs from a card button
+- Select card text
 - **Open random file from base** and **Shuffle base** ribbon buttons
 - Apply CSS snippets to individual views
 
@@ -36,29 +36,27 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 
 - Show [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) or [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images
 - Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator), and show its note icons and colors
-- Show icons, covers and banners from [Pretty Properties](https://community.obsidian.md/plugins/pretty-properties)
+- Show note icons set in [Pretty Properties](https://community.obsidian.md/plugins/pretty-properties)
 - Display rich previews of notes clipped with [Web Clipper](https://obsidian.md/clipper)
 - Open web links from cards in [Web viewer](https://obsidian.md/help/plugins/web-viewer), next to the base
 - Show YouTube thumbnails
 
 ## Perfect for
 
-- Mood boards
+- Bookmarks
 - Media libraries
 - Image galleries
+- Mood boards
 - Everyday notes
 
 ## Support
 
-- Guides and tips
+- [Help site](https://churnish.github.io/dynamic-views/)
 - [Discussions](https://github.com/churnish/dynamic-views/discussions)
 - [Request features or report bugs](https://github.com/churnish/dynamic-views/issues)
 - [Contribute](https://github.com/churnish/dynamic-views#contributing-ov-file)
 
 ## Network use
 
-Dynamic Views can load external images from your notes to show them on cards:
+To show them on cards, Dynamic Views can load external images and YouTube thumbnails from your notes.
 
-- Images at URLs embedded in a note, or in a note's properties.
-- Thumbnails of embedded videos from YouTube, if enabled.
-- [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) and [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images, if enabled.

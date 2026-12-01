@@ -1,0 +1,22 @@
+{
+  "name": "inline-icons",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "peerDependencies": {
+    "hast-util-from-html": "*"
+  },
+  "quartz": {
+    "name": "inline-icons",
+    "displayName": "Inline icons",
+    "category": "transformer",
+    "version": "1.0.0",
+    "quartzVersion": ">=5.0.0",
+    "dependencies": [],
+    "defaultOrder": 90,
+    "defaultEnabled": true,
+    "defaultOptions": {}
+  }
+}

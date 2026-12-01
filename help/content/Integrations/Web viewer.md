@@ -6,7 +6,7 @@ description: Open the web pages your Grid and Masonry cards link to in Obsidian'
 
 %% TBA: Screenshot %%
 
-> [!tip] To save web pages as notes in the first place, see [[Web Clipper]].
+> [!tip] To save web pages as notes in the first place, use [[Web Clipper]].
 
 ## Browse web pages next to a base
 

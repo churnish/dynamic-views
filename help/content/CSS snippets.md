@@ -2,9 +2,9 @@
 permalink: snippets
 description: Restyle Grid and Masonry views with CSS snippets, in every view or in one view.
 ---
-You can change how ![[lucide-grid-2x2.svg#icon]] **Grid** and ![[lucide-panels-right-bottom.svg#icon]] **Masonry** views look with CSS snippets.
+CSS snippets let you style ![[lucide-grid-2x2.svg#icon]] **Grid** and ![[lucide-panels-right-bottom.svg#icon]] **Masonry** views in ways the plugin's settings don't cover.
 
-To learn how to add a snippet to your vault, refer to [CSS snippets](https://obsidian.md/help/snippets).
+To learn more about snippets, including how to add one to your vault, refer to [CSS snippets](https://obsidian.md/help/snippets).
 
 ## Use Obsidian's variables
 
