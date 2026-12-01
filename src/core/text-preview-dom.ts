@@ -1,11 +1,16 @@
-import { CONTENT_HIDDEN_CLASS } from './content-visibility';
+import {
+  CONTENT_HIDDEN_CLASS,
+  markStaleTextPreviewClamp,
+  unmarkStaleTextPreviewClamp,
+} from './content-visibility';
 import { getOwnerWindow } from '../utils/owner-window';
 
 /**
  * Updates the text preview DOM inside a card element.
  *
  * The card DOM structure for previews is:
- *   .card-body
+ *   .card-body, or .card-lead when the text preview property sits above the title (the host)
+ *     .card-thumbnail           (stacked: moved out of the box, a sibling of it)
  *     .card-previews            (wrapper, may also hold .card-thumbnail)
  *       .card-text-preview-wrapper
  *         .card-text-preview    (text node lives here)
@@ -17,10 +22,14 @@ import { getOwnerWindow } from '../utils/owner-window';
  *  2. Text + existing .card-previews (no text el yet, thumbnail present)
  *     → prepend a new text wrapper before the thumbnail
  *  3. Text + no .card-previews at all
- *     → create the full previews wrapper and insert it before
- *       .card-properties-bottom (or append to .card-body)
+ *     → create the full previews wrapper and insert it before the host's own
+ *       .card-properties-bottom (or append to the host)
  *  4. Empty text + .card-previews with thumbnail → remove only the text wrapper
- *  5. Empty text + .card-previews with no thumbnail → remove the whole wrapper
+ *  5. Empty text + .card-previews with no thumbnail → remove the whole wrapper,
+ *     unless a stacked thumbnail sits beside it: then only the text wrapper goes
+ *
+ * After every case the box's classes are derived again from what it holds, since
+ * the stylesheet reads them (syncPreviewsBoxClasses).
  *
  * Element creation goes through Obsidian's createEl/createDiv/createSpan, which
  * apply cls/text and run their callback before appending — so a subtree built
@@ -33,6 +42,36 @@ import { getOwnerWindow } from '../utils/owner-window';
  * createEl cannot express — it offers only append or index 0 — so the node is
  * built unparented, in the card's own document, and inserted by hand.
  */
+
+/** A thumbnail or its placeholder, in the box or stacked beside it. */
+const THUMBNAIL_SELECTOR = '.card-thumbnail, .card-thumbnail-placeholder';
+
+/** Whether a stacked thumbnail sits beside the box in its host: stacking moves it out of `.card-previews`, and the card size observer moves it back into that same box. */
+function hasStackedThumbnail(previewsEl: HTMLElement): boolean {
+  return !!previewsEl.parentElement?.querySelector(
+    ':scope > .card-thumbnail, :scope > .card-thumbnail-placeholder'
+  );
+}
+
+/**
+ * Derive `.card-previews`' classes from what it holds, as the render path sets them.
+ *
+ * In place, text added to a placeholder-only box otherwise kept `thumbnail-placeholder-only` and stayed `display: none` until a full render, and a box with a thumbnail never gained `has-text-preview` (both measured). The URL clearance marks read the same classes.
+ */
+function syncPreviewsBoxClasses(previewsEl: HTMLElement): void {
+  const hasWrapper = !!previewsEl.querySelector('.card-text-preview-wrapper');
+  previewsEl.classList.toggle('has-text-preview', hasWrapper);
+  previewsEl.classList.toggle(
+    'thumbnail-placeholder-only',
+    !hasWrapper && !!previewsEl.querySelector('.card-thumbnail-placeholder')
+  );
+  previewsEl.classList.toggle(
+    'text-only',
+    hasWrapper &&
+      !previewsEl.querySelector(THUMBNAIL_SELECTOR) &&
+      !hasStackedThumbnail(previewsEl)
+  );
+}
 
 /**
  * Sets content on a text preview element.
@@ -64,9 +103,13 @@ export function setTextPreviewContent(el: HTMLElement, text: string): void {
   }
 }
 
+/**
+ * @param hostEl - Where Case 3 builds a new box: the previews' host the render path chose, `.card-lead` when the text preview property sits above the title. Defaults to `.card-body`.
+ */
 export function updateTextPreviewDOM(
   cardEl: HTMLElement,
-  newText: string
+  newText: string,
+  hostEl?: HTMLElement
 ): void {
   const previewsEl = cardEl.querySelector<HTMLElement>('.card-previews');
   const previewEl = cardEl.querySelector<HTMLElement>('.card-text-preview');
@@ -89,13 +132,16 @@ export function updateTextPreviewDOM(
         }
       );
     } else {
-      // Case 3: no previews wrapper at all — build from scratch
-      const bodyEl = cardEl.querySelector<HTMLElement>('.card-body');
-      if (bodyEl) {
-        // Detached: the wrapper is inserted before .card-properties-bottom when
-        // that exists and appended otherwise, which createEl's parent option
-        // cannot express. The window-level createDiv builds it unparented in the
-        // card's own document — getOwnerWindow keeps that correct in popouts.
+      // Case 3: no previews wrapper at all — build from scratch in the host the
+      // render path would have chosen, so text above the title lands in the lead
+      const targetEl =
+        hostEl ?? cardEl.querySelector<HTMLElement>('.card-body');
+      if (targetEl) {
+        // Detached: the wrapper is inserted before the host's own
+        // .card-properties-bottom when that exists and appended otherwise, which
+        // createEl's parent option cannot express. The window-level createDiv
+        // builds it unparented in the card's own document — getOwnerWindow keeps
+        // that correct in popouts.
         const wrapper = getOwnerWindow(cardEl).createDiv({
           cls: 'card-previews',
         });
@@ -104,18 +150,28 @@ export function updateTextPreviewDOM(
         });
         const textEl = textWrapper.createDiv({ cls: 'card-text-preview' });
         setTextPreviewContent(textEl, newText);
-        const bottomProps = bodyEl.querySelector('.card-properties-bottom');
+        const bottomProps = targetEl.querySelector(
+          ':scope > .card-properties-bottom'
+        );
         if (bottomProps) {
-          bodyEl.insertBefore(wrapper, bottomProps);
+          targetEl.insertBefore(wrapper, bottomProps);
         } else {
-          bodyEl.appendChild(wrapper);
+          targetEl.appendChild(wrapper);
         }
       }
     }
   } else if (previewsEl) {
-    const hasThumbnail = previewsEl.querySelector('.card-thumbnail');
+    const hasThumbnail = previewsEl.querySelector(
+      '.card-thumbnail, .card-thumbnail-placeholder'
+    );
     if (hasThumbnail) {
-      // Case 4: thumbnail must stay — remove only the text wrapper
+      // Case 4: thumbnail or its placeholder must stay — remove only the text wrapper
+      previewEl?.closest('.card-text-preview-wrapper')?.remove();
+    } else if (hasStackedThumbnail(previewsEl)) {
+      // Case 5, stacked: the thumbnail sits beside the box, and the card size
+      // observer moves it back into this box when it unstacks — removing it
+      // would detach the box the observer holds. Kept empty, which the
+      // stylesheet hides (card/_previews.scss)
       previewEl?.closest('.card-text-preview-wrapper')?.remove();
     } else {
       // Case 5: nothing else in the wrapper — remove it entirely
@@ -123,6 +179,9 @@ export function updateTextPreviewDOM(
     }
   }
   // Implicit case 6: empty text + no previewsEl → nothing to do
+
+  const boxEl = cardEl.querySelector<HTMLElement>('.card-previews');
+  if (boxEl) syncPreviewsBoxClasses(boxEl);
 }
 
 // ---------------------------------------------------------------------------
@@ -322,17 +381,25 @@ export function applyPerParagraphClamp(previewEl: HTMLElement): void {
 // for 1–3 cards).
 // ---------------------------------------------------------------------------
 
-/** Collect preview elements and their <p> children, filtering content-hidden cards. */
+/** Collect preview elements and their <p> children, filtering content-hidden cards, which it records for their reveal to clamp. */
 function collectPreviews(
   previews: Iterable<HTMLElement>
 ): Array<{ el: HTMLElement; paragraphs: HTMLElement[] }> {
   const collected: Array<{ el: HTMLElement; paragraphs: HTMLElement[] }> = [];
   for (const el of previews) {
-    // Skip cards hidden by content-visibility (no layout data)
-    if (el.closest(`.${CONTENT_HIDDEN_CLASS}`)) continue;
+    // Ahead of the hidden test: a query reads no layout, and only a preview with paragraphs has a clamp to redo
     const paragraphs = Array.from(
       el.querySelectorAll<HTMLElement>(':scope > p')
     );
+    // Skip cards hidden by content-visibility (no layout data), recorded so the reveal clamps them
+    const hiddenCard = el.closest<HTMLElement>(`.${CONTENT_HIDDEN_CLASS}`);
+    if (hiddenCard) {
+      if (paragraphs.length > 0) markStaleTextPreviewClamp(hiddenCard);
+      continue;
+    }
+    // Visited visible, paragraphs or not: whatever a hidden pass skipped is caught up or gone
+    const cardEl = el.closest<HTMLElement>('.card');
+    if (cardEl) unmarkStaleTextPreviewClamp(cardEl);
     if (paragraphs.length > 0) {
       collected.push({ el, paragraphs });
     }

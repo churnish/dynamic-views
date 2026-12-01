@@ -20,13 +20,11 @@ import {
   detectFormulaResultChanges,
   formulaDefinitionsKey,
   findMovedPaths,
-  serializeCollapsedGroups,
-  toggleSerializedFold,
+  sameFoldSet,
   chooseRenderPath,
   type RenderPath,
   type RenderPathInputs,
 } from '../../src/bases/change-detection';
-import { UNDEFINED_GROUP_KEY_SENTINEL } from '../../src/bases/utils';
 import { DISPLAY_SETTINGS, DISPLAY_SETTING_KEYS } from '../../src/constants';
 import {
   VIEW_BACKGROUND_SETTING,
@@ -53,7 +51,6 @@ function makeParams(overrides: Record<string, unknown> = {}) {
     sortMethod: 'name-asc',
     groupByProperty: undefined,
     groupedData: [{ hasKey: () => true, key: 'Group A' }],
-    collapsedGroups: new Set<string>(),
     isShuffled: false,
     shuffleGeneration: 0,
     orderingKey: 'name:ASC',
@@ -127,7 +124,7 @@ describe('computeRenderHashes', () => {
     expect(after).toEqual(before);
   });
 
-  // The title is a stored property name now, not a position — so it moves BOTH
+  // The title is a stored property name, so it moves BOTH
   // hashes, which is what keeps a title change off the reorder fast path.
   it('changing the title property moves every settings hash', () => {
     const before = computeRenderHashes(makeParams());
@@ -158,29 +155,6 @@ describe('computeRenderHashes', () => {
     );
     expect(after.renderHashExcludingOrder).toBe(
       before.renderHashExcludingOrder
-    );
-  });
-
-  // A surgical fold is drawn without a full render and recorded on its own, so a fold in the render hashes would send the next note edit to the full render
-  it('a collapse-set change moves collapsedHash alone', () => {
-    const before = computeRenderHashes(makeParams());
-    const after = computeRenderHashes(
-      makeParams({ collapsedGroups: new Set(['Group A']) })
-    );
-    expect(after.collapsedHash).not.toBe(before.collapsedHash);
-    expect({ ...after, collapsedHash: '' }).toEqual({
-      ...before,
-      collapsedHash: '',
-    });
-  });
-
-  // The surgical collapse and expand record the fold set through serializeCollapsedGroups, so it must match what an update compares
-  it('collapsedHash is the fold set as serializeCollapsedGroups writes it, in any insertion order', () => {
-    const folds = new Set(['Group B', 'Group A']);
-    const hashes = computeRenderHashes(makeParams({ collapsedGroups: folds }));
-    expect(hashes.collapsedHash).toBe(serializeCollapsedGroups(folds));
-    expect(hashes.collapsedHash).toBe(
-      serializeCollapsedGroups(new Set(['Group A', 'Group B']))
     );
   });
 
@@ -279,50 +253,22 @@ describe('computeRenderHashes', () => {
   });
 });
 
-describe('serializeCollapsedGroups', () => {
-  // Group values can serialize to '' (a string key, a Value whose data is ''), and a joined encoding wrote that set as the empty set's string
-  it('tells a set holding only the empty-string key from the empty set', () => {
-    expect(serializeCollapsedGroups(new Set(['']))).not.toBe(
-      serializeCollapsedGroups(new Set())
-    );
+describe('sameFoldSet', () => {
+  it('reads no fold set as drawn before a render has claimed one', () => {
+    expect(sameFoldSet(new Set(), null)).toBe(false);
   });
-});
-
-describe('toggleSerializedFold', () => {
-  const serialized = (keys: string[]) =>
-    serializeCollapsedGroups(new Set(keys));
 
   it.each([
-    ['folds a group into the empty set', [], 'A', true, ['A']],
-    ['unfolds the last group to the empty set', ['A'], 'A', false, []],
-    ['folds a group among others', ['C', 'B'], 'A', true, ['A', 'B', 'C']],
-    ['unfolds one group of several', ['A', 'B', 'C'], 'B', false, ['A', 'C']],
-    ['leaves a group already folded folded', ['A', 'B'], 'A', true, ['A', 'B']],
-    ['leaves a group already unfolded unfolded', ['A'], 'B', false, ['A']],
-    ['folds the empty-string key into the empty set', [], '', true, ['']],
-    ['unfolds the empty-string key', ['', 'A'], '', false, ['A']],
-    [
-      'keeps the empty-string key when unfolding another',
-      ['', 'A'],
-      'A',
-      false,
-      [''],
-    ],
-    [
-      'folds the undefined-group sentinel',
-      ['A'],
-      UNDEFINED_GROUP_KEY_SENTINEL,
-      true,
-      ['A', UNDEFINED_GROUP_KEY_SENTINEL],
-    ],
-  ])(
-    '%s, as serializeCollapsedGroups writes the result',
-    (_case, drawn, collapseKey, folded, expected) => {
-      expect(toggleSerializedFold(serialized(drawn), collapseKey, folded)).toBe(
-        serialized(expected)
-      );
-    }
-  );
+    ['the same folds in another order', ['A', 'B'], ['B', 'A'], true],
+    ['both sets empty', [], [], true],
+    ['a fold not drawn', ['A', 'B'], ['A'], false],
+    ['a drawn fold since unfolded', ['A'], ['A', 'B'], false],
+    ['a different fold of the same count', ['A'], ['B'], false],
+    // Group values can serialize to '' (a string key, a Value whose data is '')
+    ['only the empty-string key against the empty set', [''], [], false],
+  ])('%s', (_case, live, drawn, same) => {
+    expect(sameFoldSet(new Set(live), new Set(drawn))).toBe(same);
+  });
 });
 
 describe('detectFormulaResultChanges', () => {
@@ -580,8 +526,8 @@ describe('computeRenderHashes — color property mode', () => {
 });
 
 describe('entry churn is detectEntryChanges-only', () => {
-  // renderHash used to embed a path:mtime segment per entry, duplicating work
-  // detectEntryChanges already did. These pin the split.
+  // renderHash embeds no per-entry path:mtime segment, which would duplicate
+  // work detectEntryChanges already does. These pin the split.
   it('renderHash is blind to entry edits, additions and reordering', () => {
     const hash = computeRenderHashes(makeParams()).renderHash;
     // No entry input reaches computeRenderHashes at all — the same config
@@ -868,6 +814,149 @@ describe('chooseRenderPath', () => {
   });
 });
 
+// The reorder fast path redraws only the rows: a move across the title or the text preview changes the card's structure or height, so it must take the full render
+describe('chooseRenderPath — moves across the title and the text preview', () => {
+  /** The path a pure reorder from `before` to `after` takes, every term read off the two orders' hashes as the views read them. */
+  function pathFor(
+    before: string[],
+    after: string[],
+    settings: Record<string, unknown> = {},
+    sortMethod = 'name-asc'
+  ): RenderPath {
+    const resolved = makeSettings({
+      subtitleProperty: '',
+      textPreviewProperty: '',
+      showPropertiesSideBySide: false,
+      ...settings,
+    });
+    const hashesFor = (visibleProperties: string[]) =>
+      computeRenderHashes(
+        makeParams({
+          settings: resolved,
+          visibleProperties,
+          sortMethod,
+          propertyLabels: '',
+        })
+      );
+    const was = hashesFor(before);
+    const now = hashesFor(after);
+    return chooseRenderPath({
+      hashUnchanged: now.renderHash === was.renderHash,
+      hashExcludingOrderUnchanged:
+        now.renderHashExcludingOrder === was.renderHashExcludingOrder,
+      foldSetDrawn: true,
+      hasChangedPaths: false,
+      orderUnchanged: true,
+      containerHasChildren: true,
+      settingsChanged: now.settingsHash !== was.settingsHash,
+      propertySetUnchanged: now.propertySetHash === was.propertySetHash,
+      invertPairingForProperty: false,
+      formulasChanged: false,
+      changedCardsKeepGroups: () => true,
+    });
+  }
+
+  const TITLED = { titleProperty: 'note.title' };
+  const WITH_PREVIEW = { ...TITLED, textPreviewProperty: 'note.preview' };
+
+  it('keeps the reorder path for a move within the rows below the title', () => {
+    expect(
+      pathFor(
+        ['note.a', 'note.title', 'note.b', 'note.c'],
+        ['note.a', 'note.title', 'note.c', 'note.b'],
+        TITLED
+      )
+    ).toBe('reorder');
+  });
+
+  it('keeps the reorder path for a move within the rows above the title', () => {
+    expect(
+      pathFor(
+        ['note.a', 'note.b', 'note.title', 'note.c'],
+        ['note.b', 'note.a', 'note.title', 'note.c'],
+        TITLED
+      )
+    ).toBe('reorder');
+  });
+
+  it('takes the full render for a row moved across the title', () => {
+    expect(
+      pathFor(
+        ['note.a', 'note.title', 'note.b'],
+        ['note.title', 'note.a', 'note.b'],
+        TITLED
+      )
+    ).toBe('full');
+  });
+
+  it('takes the full render for the title moved across a row', () => {
+    expect(
+      pathFor(
+        ['note.title', 'note.a', 'note.b'],
+        ['note.a', 'note.b', 'note.title'],
+        TITLED
+      )
+    ).toBe('full');
+  });
+
+  // Smart timestamp swaps the title's row for a plain file.mtime row, and the cut stays at the title's place
+  it('takes the full render for a swapped timestamp title moved across a row', () => {
+    expect(
+      pathFor(
+        ['note.a', 'file.ctime', 'note.b'],
+        ['file.ctime', 'note.a', 'note.b'],
+        {
+          titleProperty: 'file.ctime',
+          matchTimestampToSortOrder: true,
+          createdTimeProperty: '',
+          modifiedTimeProperty: '',
+        },
+        'file.mtime-desc'
+      )
+    ).toBe('full');
+  });
+
+  it('keeps the reorder path for the subtitle moved across the title', () => {
+    expect(
+      pathFor(
+        ['note.sub', 'note.title', 'note.a'],
+        ['note.title', 'note.sub', 'note.a'],
+        { ...TITLED, subtitleProperty: 'note.sub' }
+      )
+    ).toBe('reorder');
+  });
+
+  it('takes the full render for a row moved across the text preview, with side by side off', () => {
+    expect(
+      pathFor(
+        ['note.title', 'note.a', 'note.preview', 'note.b'],
+        ['note.title', 'note.preview', 'note.a', 'note.b'],
+        WITH_PREVIEW
+      )
+    ).toBe('full');
+  });
+
+  it('keeps the reorder path for a move of the last row with no text preview property', () => {
+    expect(
+      pathFor(
+        ['note.title', 'note.a', 'note.b', 'note.c'],
+        ['note.title', 'note.c', 'note.a', 'note.b'],
+        TITLED
+      )
+    ).toBe('reorder');
+  });
+
+  it('keeps the reorder path with no Title property for a move on one side of the text preview', () => {
+    expect(
+      pathFor(
+        ['note.a', 'note.b', 'note.preview', 'note.c'],
+        ['note.b', 'note.a', 'note.preview', 'note.c'],
+        { titleProperty: '', textPreviewProperty: 'note.preview' }
+      )
+    ).toBe('reorder');
+  });
+});
+
 describe('applyMovedMtimes', () => {
   // The key order is the previous render's entry order, which the next orderUnchanged check walks
   it('updates moved mtimes in place, keeping every key where it was', () => {
@@ -952,8 +1041,8 @@ describe('applyCustomClasses', () => {
   });
 
   // classList.add throws InvalidCharacterError on a token with whitespace, and
-  // the caller is an un-awaited async IIFE — the throw aborted the render before
-  // it started and left the view permanently blank. jsdom throws identically, so
+  // the caller is an un-awaited async IIFE — a throw aborts the render before
+  // it starts and leaves the view permanently blank. jsdom throws identically, so
   // a value that splits wrong here is a value that blanks the view in Obsidian.
   it.each([
     ['spaces', 'wide cards'],
@@ -1131,24 +1220,6 @@ describe('CSS_ONLY_SETTINGS_KEYS — color table coverage', () => {
         expect(CSS_ONLY_SETTINGS_KEYS.has(setting.propertyKey)).toBe(true);
       }
     }
-  });
-});
-
-describe('rightSidePropertyPosition — CSS fast path', () => {
-  // The container class alone re-lays out every pair, so a full render would rebuild cards for nothing
-  it('is CSS-only and leaves the settings hash alone', () => {
-    expect(CSS_ONLY_SETTINGS_KEYS.has('rightSidePropertyPosition')).toBe(true);
-    const before = computeRenderHashes(
-      makeParams({
-        settings: makeSettings({ rightSidePropertyPosition: 'column' }),
-      })
-    );
-    const after = computeRenderHashes(
-      makeParams({
-        settings: makeSettings({ rightSidePropertyPosition: 'right' }),
-      })
-    );
-    expect(after.settingsHash).toBe(before.settingsHash);
   });
 });
 

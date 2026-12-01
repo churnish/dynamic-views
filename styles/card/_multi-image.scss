@@ -23,12 +23,12 @@
     z-index: 1;
   }
 
-  /* Multi-image cover/thumbnail z-index (analogous to cover rules above) */
-  :is(.card-thumbnail, .card-cover).multi-image .multi-image-frame-current {
+  /* Thumbnails need a pair of their own: a scrub cover's frames already match the cover pair above. With no thumbnail img z-index to beat, (0,4,0) suffices. */
+  .card-thumbnail.multi-image .multi-image-frame-current {
     z-index: 2;
   }
 
-  :is(.card-thumbnail, .card-cover).multi-image .multi-image-frame-next {
+  .card-thumbnail.multi-image .multi-image-frame-next {
     z-index: 1;
   }
 
@@ -160,16 +160,8 @@
   }
 }
 
-/* Frame changes cancel the zoom outright rather than easing out of it — see
-   cancelHoverZoom() in core/multi-image/hover-zoom.ts. Omitting scale/transform is what does
-   the cancelling; opacity is restated because this also fires from the broken-
-   image fallback before any hover, where blanking it would kill the load fade.
-   Hover-gated because the scale transitions it overrides only exist there, and
-   touch has no mouseenter to clear the class again.
-
-   The specificity floor is the hover-gated multi-image cover transition rule
-   above, at (0,6,1) — it lists scale, so anything below it cancels nothing.
-   Do not drop a class from this selector. */
+/* Frame changes cancel the zoom outright rather than easing out of it — see cancelHoverZoom() in core/multi-image/hover-zoom.ts. Omitting scale/transform is what does the canceling; opacity is restated because this also fires from the broken-image fallback before any hover, where blanking it would kill the load fade. Hover-gated because the scale transitions it overrides only exist there, and touch has no hover entry to clear the class again. */
+/* The specificity floor is the hover-gated multi-image cover transition rule above, at (0,6,1) — it lists scale, so anything below it cancels nothing. Do not drop a class from this selector. */
 @media (any-hover: hover) {
   .workspace-leaf-content[data-type]
     .dynamic-views
@@ -220,21 +212,9 @@
   /* Multi-image icon */
   .multi-image-icon {
     position: absolute;
-    /* Positioned so the drawn glyph aligns with the URL button's, NOT so the svg
-       boxes align. Lucide leaves 7 of 24 units empty around arrow-up-right but
-       only 2 around copy, so equal box offsets sit the two glyphs visibly
-       apart — 13.1px against 6.75px before this. The URL button's ink starts
-       card-padding + 5.104px from the edge; copy's starts 0.393px into its own
-       box, and the difference is the offset below. Every constant here derives
-       from the box size and pen weight on the svg — change either and all three
-       need recomputing together. */
+    /* Positioned so the drawn glyph aligns with the URL button's, NOT so the svg boxes align. Lucide leaves 7 of 24 units empty around arrow-up-right but only 2 around copy, so equal box offsets sit the two glyphs visibly apart — 13.1px against 6.75px. The URL button's ink starts card-padding + 5.104px from the edge; copy's starts 0.393px into its own box, and the difference is the offset below. Every constant here derives from the box size and pen weight on the svg — change either and all three need recomputing together. */
     left: calc(var(--dynamic-views-card-padding, 8px) + 4.711px);
-    /* Bottom-left, at the same gap the icon previously kept at the top: the copy
-       glyph's ink sits 0.393px inside its own box on all four sides, so the
-       offset that gave a 12.104px top gap gives an identical bottom one.
-       1px short of the `left` inset above — inherited from the centre-line
-       correction against the URL button, which no longer shares a row with this
-       icon; the value now survives only to preserve the previous gap. */
+    /* Bottom-left, with a 12.104px gap to the ink: the copy glyph's ink sits 0.393px inside its own box on all four sides. 1px short of the `left` inset above to keep that gap; nothing else depends on the difference. */
     bottom: calc(var(--dynamic-views-card-padding, 8px) + 3.711px);
     display: flex;
     align-items: center;
@@ -248,18 +228,8 @@
   /* The multi-image glyph, drawn identically by the cover icon and the thumbnail indicator. A selector list rather than one :is(), so each keeps its own specificity: :is() would lift the cover's to the thumbnail's (0,4,1), above the mobile cover size below. */
   .multi-image-icon svg,
   .card-thumbnail.multi-image .thumbnail-indicator svg {
-    /* Drawn glyph height is locked equal to the URL button's, with pen weight as
-       the only free knob. Sizing the svg box does NOT size the glyph: Lucide's
-       copy fills 20 of its 24 viewBox units where arrow-up-right fills only
-       10, so an equal box draws copy nearly twice as tall.
-
-       box = target_ink * 24 / (20 + pen). Target is the URL button's own drawn
-       height plus 2px — 9.792 + 2 — because an exactly equal height reads
-       slightly small next to the URL button's sparse diagonal, which the eye
-       follows further than its ink. Pen is deliberately lighter than the URL
-       icon's rendered 1.458px: copy is two nested shapes, so equal pen weight
-       crowds them and reads as squat, where the URL button is one open stroke
-       with nothing beside it. */
+    /* Drawn glyph height is locked equal to the URL button's, with pen weight as the only free knob. Sizing the svg box does NOT size the glyph: Lucide's copy fills 20 of its 24 viewBox units where arrow-up-right fills only 10, so an equal box draws copy nearly twice as tall. */
+    /* box = target_ink * 24 / (20 + pen). Target is the URL button's own drawn height plus 2px — 9.792 + 2 — because an exactly equal height reads slightly small next to the URL button's sparse diagonal, which the eye follows further than its ink. Pen is deliberately lighter than the URL icon's rendered 1.458px: copy is two nested shapes, so equal pen weight crowds them and reads as squat, where the URL button is one open stroke with nothing beside it. */
     width: var(--dynamic-views-multi-image-icon-size);
     height: var(--dynamic-views-multi-image-icon-size);
     stroke-width: var(--dynamic-views-multi-image-icon-stroke);
@@ -269,37 +239,29 @@
   }
 }
 
-/* Same relationship against the URL button's larger mobile glyph, which draws
-   13.708px at its 28px box. The desktop +2px is scaled by the same 1.4 the mobile
-   URL button is, so the pair reads identically on both platforms rather than the gap
-   shrinking in relative terms. Pen carries over unchanged; only box and inset are
-   restated. */
+/* Same relationship against the URL button's larger mobile glyph, which draws 13.708px at its 28px box. The desktop +2px is scaled by the same 1.4 the mobile URL button is, so the pair reads identically on both platforms rather than the gap shrinking in relative terms. Pen carries over unchanged; only box and inset are restated. */
 .is-mobile .dynamic-views .multi-image-icon {
   left: calc(var(--dynamic-views-card-padding, 8px) + 6.596px);
   /* Mirrored to the bottom edge unchanged, for the same reason as desktop. */
   bottom: calc(var(--dynamic-views-card-padding, 8px) + 5.196px);
 }
 
-/* Cover only, deliberately: this tracks the URL button, which is larger on mobile.
-   The thumbnail indicator shares the desktop tokens on every platform because its
-   thumbnail does not grow on mobile — scaling it here would leave it oversized
-   inside an unchanged box. */
+/* Cover only, deliberately: this tracks the URL button, which is larger on mobile. The thumbnail indicator shares the desktop tokens on every platform because its thumbnail does not grow on mobile — scaling it here would leave it oversized inside an unchanged box. */
 .is-mobile .dynamic-views .multi-image-icon svg {
   width: 17.609px;
   height: 17.609px;
 }
 
-/* Hide icon when nav buttons appear on hover, or while a scrub cover is hovered.
-   Keyed on interact-hover, NOT interact: the latter is set by a touch press too,
-   so a plain tap on a Slide cover made the icon vanish for the press. Both arms
-   need it: .scrub-hover is added by the touch swipe path too, so it was never the
-   pointer-only guard it reads as. No media query needed: interact-hover is only ever set by a hover pointer,
-   which states the condition directly. */
+/* Hide the cover icon when the nav arrows appear on hover, and either indicator while a hover pointer is over its scrub surface. Keyed on interact-hover, NOT interact: the latter is set by a touch press too, so a plain tap on a Slide cover made the icon vanish for the press. It is also the hover intent the scrub arms need: .scrub-hover goes on at pointerenter, which a card scrolling under a stationary cursor fires too, while scrubbing needs a pointermove that never comes, so without it the indicator would vanish for nothing. No media query needed: interact-hover is only ever set by a hover pointer, which states the condition directly. */
 .dynamic-views .card.interact-hover .card-cover-slide .multi-image-icon,
 .dynamic-views
   .card.interact-hover
   .card-cover.multi-image.scrub-hover
-  .multi-image-icon {
+  .multi-image-icon,
+.dynamic-views
+  .card.interact-hover
+  .card-thumbnail.scrub-hover
+  .thumbnail-indicator {
   opacity: 0;
 }
 
@@ -319,4 +281,9 @@
   .slide-nav-right {
     display: none;
   }
+}
+
+/* A slide's incoming frame waiting on its decode (Android app, revealWhenDecoded in src/core/multi-image/scrub.ts): hidden, so the frame slides in empty rather than holding the screen for a large picture's first decode. `visibility`, which neither the slide's transform nor any opacity rule touches. */
+img.dynamic-views-decode-pending {
+  visibility: hidden;
 }

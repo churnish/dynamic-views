@@ -163,6 +163,17 @@ function makeClipCard(
   return { card, content };
 }
 
+/** The `.card-body` of a clip card's content, built on first use: the clipper collects the rows and the text preview from the lead and the body, as the renderer builds them. */
+function bodyOf(content: HTMLElement): HTMLElement {
+  let body = content.querySelector<HTMLElement>(':scope > .card-body');
+  if (!body) {
+    body = document.createElement('div');
+    body.className = 'card-body';
+    content.appendChild(body);
+  }
+  return body;
+}
+
 /** A `.dynamic-views` container attached to the document — the ancestor whose computed line caps the clipper reads. */
 function makeViewContainer(): HTMLElement {
   const container = document.createElement('div');
@@ -638,7 +649,7 @@ describe('clipPosterStaticOverflowBatch — single card', () => {
     // Fully below clipBottom
     mockRect(propChild, { top: 250, bottom: 270 });
     propsBottom.appendChild(propChild);
-    content.appendChild(propsBottom);
+    bodyOf(content).appendChild(propsBottom);
 
     clipPosterStaticOverflowBatch([card]);
 
@@ -658,7 +669,7 @@ describe('clipPosterStaticOverflowBatch — single card', () => {
     const textPreview = document.createElement('div');
     textPreview.className = 'card-text-preview';
     textWrapper.appendChild(textPreview);
-    content.appendChild(textWrapper);
+    bodyOf(content).appendChild(textWrapper);
 
     mockComputedStyle({
       lineHeight: '20px',
@@ -727,7 +738,7 @@ describe('clipPosterStaticOverflowBatch — single card', () => {
     textPreview.className = 'card-text-preview';
     textPreview.style.setProperty('--dynamic-views-text-preview-lines', '2');
     textWrapper.appendChild(textPreview);
-    content.appendChild(textWrapper);
+    bodyOf(content).appendChild(textWrapper);
 
     // Stale hidden element from a previous clamp
     const staleHidden = document.createElement('div');
@@ -795,7 +806,7 @@ describe('clipPosterStaticOverflowBatch — single card', () => {
       const textPreview = document.createElement('div');
       textPreview.className = 'card-text-preview';
       textWrapper.appendChild(textPreview);
-      content.appendChild(textWrapper);
+      bodyOf(content).appendChild(textWrapper);
 
       return { card, textPreview, textWrapper };
     }
@@ -823,6 +834,160 @@ describe('clipPosterStaticOverflowBatch — single card', () => {
     expect(scaled.textWrapper.classList.contains('poster-clip-hidden')).toBe(
       unscaled.textWrapper.classList.contains('poster-clip-hidden')
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Rows above the title (.card-lead)
+// ---------------------------------------------------------------------------
+
+describe('clipPosterStaticOverflowBatch — rows above the title', () => {
+  /** One row in a new rows container of `rowsClass`, inside the content's lead or body (built on first use). Returns the row. */
+  function rowsIn(
+    content: HTMLElement,
+    containerClass: 'card-lead' | 'card-body',
+    rect: Partial<DOMRect>,
+    rowsClass = 'card-properties-bottom'
+  ): HTMLElement {
+    let container = content.querySelector<HTMLElement>(
+      `:scope > .${containerClass}`
+    );
+    if (!container) {
+      container = document.createElement('div');
+      container.className = containerClass;
+      content.appendChild(container);
+    }
+    const rowsEl = document.createElement('div');
+    rowsEl.className = rowsClass;
+    const row = document.createElement('div');
+    row.className = 'property';
+    mockRect(row, rect);
+    rowsEl.appendChild(row);
+    container.appendChild(rowsEl);
+    return row;
+  }
+
+  /** A title area with a title whose text rect `rectFor` decides at each read. */
+  function titleIn(
+    content: HTMLElement,
+    rectFor: () => Partial<DOMRect>
+  ): HTMLElement {
+    const header = document.createElement('div');
+    header.className = 'card-title-area';
+    const title = document.createElement('div');
+    title.className = 'card-title';
+    const titleText = document.createElement('span');
+    titleText.className = 'card-title-text';
+    vi.spyOn(titleText, 'getBoundingClientRect').mockImplementation(() => ({
+      left: 0,
+      right: 0,
+      width: 0,
+      height: 0,
+      x: 0,
+      y: 0,
+      toJSON: () => {},
+      top: 0,
+      bottom: 0,
+      ...rectFor(),
+    }));
+    title.appendChild(titleText);
+    header.appendChild(title);
+    content.appendChild(header);
+    return title;
+  }
+
+  // The bottom-up loop stops at the first element that fits, so a lead row listed before the body rows is never reached once a body row fits — whatever its own rect says
+  it('collects in DOM order: the lead, the subtitle, then the body, whose rows hide first', () => {
+    const { card, content } = makeClipCard();
+    const leadRow = rowsIn(content, 'card-lead', { top: 210, bottom: 230 });
+    const header = document.createElement('div');
+    header.className = 'card-title-area';
+    const subtitle = document.createElement('div');
+    subtitle.className = 'card-subtitle';
+    mockRect(subtitle, { top: 210, bottom: 230 });
+    header.appendChild(subtitle);
+    content.appendChild(header);
+    const fittingRow = rowsIn(
+      content,
+      'card-body',
+      { top: 150, bottom: 190 },
+      'card-properties-top'
+    );
+    const overflowingRow = rowsIn(content, 'card-body', {
+      top: 220,
+      bottom: 240,
+    });
+    mockComputedStyle({ lineHeight: '20px', transitionDuration: '0.3s' });
+
+    clipPosterStaticOverflowBatch([card]);
+
+    expect(overflowingRow.classList.contains('poster-clip-hidden')).toBe(true);
+    expect(fittingRow.classList.contains('poster-clip-hidden')).toBe(false);
+    expect(subtitle.classList.contains('poster-clip-hidden')).toBe(false);
+    expect(leadRow.classList.contains('poster-clip-hidden')).toBe(false);
+  });
+
+  // The title is never hidden, and the lead sits above it
+  it('hides the whole lead when it pushes the title out, and measures again without its rows', () => {
+    // clipBottom = 0 + 100 = 100
+    const { card, content } = makeClipCard({ clientHeight: 100 });
+    const leadRow = rowsIn(content, 'card-lead', { top: 0, bottom: 90 });
+    const leadEl = content.querySelector<HTMLElement>('.card-lead')!;
+    const leadRowRect = vi.mocked(leadRow.getBoundingClientRect);
+    const title = titleIn(content, () =>
+      leadEl.classList.contains('poster-clip-hidden')
+        ? { top: 0, bottom: 40 }
+        : { top: 90, bottom: 130 }
+    );
+    mockComputedStyle({ lineHeight: '20px', transitionDuration: '0.3s' });
+
+    clipPosterStaticOverflowBatch([card]);
+
+    expect(leadEl.classList.contains('poster-clip-hidden')).toBe(true);
+    expect(leadRow.classList.contains('poster-clip-hidden')).toBe(false);
+    // The title fits once the lead is gone, so nothing clamps it
+    expect(title.style.getPropertyValue('--dynamic-views-title-lines')).toBe(
+      ''
+    );
+    // Read in the first measure only
+    expect(leadRowRect).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the lead alone when the title still fits below it', () => {
+    const { card, content } = makeClipCard({ clientHeight: 100 });
+    rowsIn(content, 'card-lead', { top: 0, bottom: 20 });
+    const leadEl = content.querySelector<HTMLElement>('.card-lead')!;
+    titleIn(content, () => ({ top: 20, bottom: 40 }));
+    rowsIn(content, 'card-body', { top: 120, bottom: 140 });
+    mockComputedStyle({ lineHeight: '20px', transitionDuration: '0.3s' });
+
+    clipPosterStaticOverflowBatch([card]);
+
+    expect(leadEl.classList.contains('poster-clip-hidden')).toBe(false);
+  });
+
+  // The button is a child of .card, pinned to its corner, out of the content's flow
+  it('never clips a URL button', () => {
+    const { card, content } = makeClipCard();
+    const header = document.createElement('div');
+    header.className = 'card-title-area';
+    const headerIcon = document.createElement('a');
+    headerIcon.className = 'card-url-button';
+    mockRect(headerIcon, { top: 220, bottom: 240 });
+    header.appendChild(headerIcon);
+    content.appendChild(header);
+    const cardIcon = document.createElement('a');
+    cardIcon.className = 'card-url-button';
+    mockRect(cardIcon, { top: 220, bottom: 240 });
+    card.appendChild(cardIcon);
+    const row = rowsIn(content, 'card-body', { top: 220, bottom: 240 });
+    mockComputedStyle({ lineHeight: '20px', transitionDuration: '0.3s' });
+
+    clipPosterStaticOverflowBatch([card]);
+
+    expect(row.classList.contains('poster-clip-hidden')).toBe(true);
+    expect(headerIcon.classList.contains('poster-clip-hidden')).toBe(false);
+    expect(cardIcon.classList.contains('poster-clip-hidden')).toBe(false);
   });
 });
 
@@ -973,7 +1138,7 @@ describe('clipPosterStaticOverflowBatch — inherited line-count cap', () => {
     const textPreview = document.createElement('div');
     textPreview.className = 'card-text-preview';
     textWrapper.appendChild(textPreview);
-    content.appendChild(textWrapper);
+    bodyOf(content).appendChild(textWrapper);
 
     mockComputedStyle(
       { lineHeight: '20px', transitionDuration: '0.3s' },
@@ -1004,7 +1169,7 @@ describe('clipPosterStaticOverflowBatch', () => {
       propChild.className = 'property-row';
       mockRect(propChild, { top: 250, bottom: 270 });
       propsBottom.appendChild(propChild);
-      content.appendChild(propsBottom);
+      bodyOf(content).appendChild(propsBottom);
 
       return card;
     }
@@ -1070,7 +1235,7 @@ describe('clipPosterStaticOverflowBatch — content-hidden cards', () => {
     // Stale clip state from a previous pass — must survive the skip
     propChild.className = 'property-row poster-clip-hidden';
     propsBottom.appendChild(propChild);
-    content.appendChild(propsBottom);
+    bodyOf(content).appendChild(propsBottom);
 
     clipPosterStaticOverflowBatch([card]);
 
@@ -1088,7 +1253,7 @@ describe('clipPosterStaticOverflowBatch — content-hidden cards', () => {
       propChild.className = 'property-row';
       mockRect(propChild, { top: 250, bottom: 270 });
       propsBottom.appendChild(propChild);
-      content.appendChild(propsBottom);
+      bodyOf(content).appendChild(propsBottom);
       return card;
     };
 
@@ -1167,9 +1332,9 @@ describe('resetPosterScroll', () => {
     const content = document.createElement('div');
     content.className = 'card-content';
     const wrapper1 = document.createElement('div');
-    wrapper1.className = 'property-content-wrapper';
+    wrapper1.className = 'property-value-wrapper';
     const wrapper2 = document.createElement('div');
-    wrapper2.className = 'property-content-wrapper';
+    wrapper2.className = 'property-value-wrapper';
     card.appendChild(content);
     card.appendChild(wrapper1);
     card.appendChild(wrapper2);
@@ -1247,7 +1412,7 @@ describe('resetPosterScroll', () => {
     expect(content.scrollTop).toBe(0);
   });
 
-  // The listener used to outlive a fallback reset, one more per dismissal on a card whose transition never ends
+  // A listener that outlived a fallback reset would pile up, one more per dismissal on a card whose transition never ends
   it('removes its transitionend listener when the fallback wins', () => {
     const card = document.createElement('div');
     const content = document.createElement('div');

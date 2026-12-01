@@ -2,7 +2,7 @@
 title: Project structure
 description: Maps every source, test, and stylesheet file in the Dynamic Views plugin to its responsibility.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # Project structure
 
@@ -17,17 +17,21 @@ dynamic-views/
 ├── help/                             # Dynamic Views Help site source, built by Quartz in CI (see help/AGENTS.md)
 │   ├── content/                      # Help pages
 │   ├── plugins/
+│   │   ├── code-blocks/              # Local Quartz transformer plugin: builds code blocks as Obsidian Help does, in place of Quartz's highlighter: colored by Prism, Help's highlighter, so custom.css can apply Obsidian's token rules, with Help's copy button
 │   │   ├── graph-neighbors/          # Local Quartz component plugin: marks pages with no links to or from other pages, whose graph the stylesheet hides
 │   │   ├── explorer-menu-width/      # Local Quartz component plugin: closes the phone menu on narrowing to phone width and shows the page list on widening, which Quartz decides only at page load
 │   │   ├── explorer-folds/           # Local Quartz component plugin: opens only the folder holding the current page and folds the rest, as Obsidian Help's sidebar does (Quartz cannot find a page's folder through its permalink), keeping the page list's place across page changes and the current page's row in view
 │   │   ├── graph-look/               # Local Quartz component plugin: draws the local graph (in the sidebar or enlarged) and the global graph as Obsidian Help draws its own (sizes, colors, label font, hover highlighting, eased fades, the global graph's layout, recoloring on a theme change instead of redrawing), hooked into Quartz's graph by prepare-quartz.sh
-│   │   ├── graph-redraw/             # Local Quartz component plugin: redraws the local graph, or the open global or enlarged local graph, when its box changes width, as when the window is resized with the global graph open
+│   │   ├── graph-resize/             # Local Quartz component plugin: resizes the local graph, or the open global or enlarged local graph, with its box, keeping the layout, as when the window is resized
 │   │   ├── heading-link-copy/        # Local Quartz component plugin: a heading's link button copies its link instead of scrolling to it
 │   │   ├── image-viewer/             # Local Quartz component plugin: Obsidian Help's image viewer for pictures in the page text (grows out of the picture, steps through the page's pictures, zoom, pan, touch gestures), its styles in the component's own CSS
+│   │   ├── inline-icons/             # Local Quartz transformer plugin: writes each interface icon into the page as its own <svg> at build time, so icons appear with the page text
 │   │   ├── language-switcher/        # Local Quartz component plugin: Obsidian Help's language menu (English only), hand-written dist/index.js
+│   │   ├── math/                     # Local Quartz transformer plugin: renders math as Obsidian Help does, in place of Quartz's math plugin: formulas marked up as Help's at build time, then typeset in the browser with MathJax 4 (HTML output, TeX font)
 │   │   ├── not-found/                # Local Quartz component plugin: the 404 page's message as Obsidian Help shows it (a Lucide page drawing with "404", "Not found", "This page does not exist"), rendered on the 404 page only
 │   │   ├── outline-current/          # Local Quartz component plugin: marks the outline entry for the section being read and flashes the heading an entry jumps to
-│   │   └── search-dropdown/          # Local Quartz component plugin: closes the search results card on a click outside it, and gives each result Obsidian Help's excerpts (up to three around the matched words) and folder
+│   │   ├── search-dropdown/          # Local Quartz component plugin: closes the search results card on a click outside it, and gives each result Obsidian Help's excerpts (up to three around the matched words) and folder
+│   │   └── task-items/               # Local Quartz transformer plugin: removes the space between a task's checkbox and its text, as on Obsidian Help
 │   ├── custom.css                    # Styles matching Obsidian Help's look, copied over Quartz's custom.scss
 │   ├── icon.svg                      # The browser tab's icon (Lucide database-zap in the site name's color, switching with the browser's light or dark theme), copied into Quartz's static/ and drawn into its icon.png by prepare-quartz.sh
 │   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: copies custom.css in, rewrites plugin strings, hooks the graph into graph-look, adds the local graph's Expand button, draws the tab icon
@@ -40,8 +44,8 @@ dynamic-views/
 │   ├── bases/                        # Bases backend (Obsidian native API)
 │   │   ├── base-file.ts              # `.base` file a view config is saved into + the shared uninitialized-view predicate both the render path and the settings schema read
 │   │   ├── batch-slicing.ts          # Pure per-group range computation for the masonry infinite-scroll append window
-│   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse, full screen, template toggle, end indicator, ephemeral scroll intake, popout document change, config repair, group fold load, new-view template overrides, embed-context record, the replay of an update that waited (consumePendingDataUpdate) and of a render the hidden pane skipped (replayHiddenRender), keyboard navigation wiring both views share (hover-to-start, container focus, virtual rects, cull exemption, delete and redraw focus restores)
-│   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, entry diffing, the render-path decision (chooseRenderPath), custom classes, config rechecks
+│   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse and expand (the views draw and evict the cards through two hooks), full screen, template toggle, end indicator, ephemeral scroll intake, popout document change, config repair, group fold load, new-view template overrides, embed-context record, the replay of an update that waited (consumePendingDataUpdate) and of a render the hidden pane skipped (replayHiddenRender), keyboard navigation wiring both views share (hover-to-start, container focus, virtual rects, cull exemption, delete and redraw focus restores)
+│   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, the drawn fold set comparison, entry diffing, the render-path decision (chooseRenderPath), custom classes, config rechecks
 │   │   ├── correction-guards.ts      # Masonry correction guard state + isCorrectionBlocked authority
 │   │   ├── grid-equalize.ts          # Grid row height equalization for contain-fit covers/posters: every card in a row takes the tallest image ratio in the row
 │   │   ├── grid-view.ts              # Grid layout view
@@ -56,7 +60,7 @@ dynamic-views/
 │   │
 │   ├── core/                         # Core logic (shared across views)
 │   │   ├── card-data.ts              # CardData + CardHandle type definitions
-│   │   ├── color-scale-probe.ts      # Reads both themes off hidden probes; publishes the --color-base-* rungs the over-image text colors and the dark-veil title icon ladder read, and the dark theme's hue colors and accent for the dark-veil preset palette
+│   │   ├── color-scale-probe.ts      # Reads both themes off hidden probes; publishes the --color-base-* rungs the over-image text colors and the veil title icon ladders read, and both themes' hue colors and accent for the veil preset palettes
 │   │   ├── constants.ts              # Infinite scroll, throttling, batch size constants
 │   │   ├── content-loader.ts         # Async image/text loading with dedup
 │   │   ├── content-visibility.ts     # `CONTENT_HIDDEN_CLASS`, the class both views' scroll syncs give a card scrolling away, and the records of cards whose responsive classes or text preview clamp a pass skipped while hidden
@@ -76,8 +80,13 @@ dynamic-views/
 │   │   ├── image.ts                  # Image path processing, wikilink stripping, URL validation
 │   │   ├── image-extraction.ts       # Image embed extraction from file content (wikilinks, Markdown, cardlink)
 │   │   ├── image-loader.ts           # Image load/error handlers, aspect ratio caching (external ratios in memory only) + fallbacks, the park decision for an unproven external picture and its proof
-│   │   ├── image-viewer.ts           # Image viewer clone lifecycle, open/close FLIP animation, keyboard scope, history-back wiring
+│   │   ├── image-viewer.ts           # Image viewer trigger, clone build, input binding, the open's wiring and session registration, the three-stage close, public entry points
 │   │   ├── image-viewer-gestures.ts  # Image viewer's single gesture backend: wheel/pointer/touch routed by pointer type, not platform
+│   │   ├── image-viewer-keys.ts      # Image viewer's catch-all keymap Scope (hotkeys first, arrows, Escape, Space release, =/-) and its Space release listener
+│   │   ├── image-viewer-navigator.ts # Image viewer navigation: arrow and swipe steps, the open's own frame claim, navigation errors, the YouTube full-resolution upgrade
+│   │   ├── image-viewer-open.ts      # Image viewer open animation: download wait, mobile settle, the FLIP grow, the bail and a step's cancel
+│   │   ├── image-viewer-pose.ts      # Image viewer timing, class names and FLIP geometry the open and the close share
+│   │   ├── image-viewer-session.ts   # Image viewer session record (one per open clone), per-view host, the open-session registry, the one teardown unwind
 │   │   ├── inline-value-marker.ts    # Sentinel-prefixed JSON markers for Bases image(), icon() and html() values, which property rows, list items and the subtitle draw as an image, a Lucide icon or formatted text
 │   │   ├── keyboard-nav/             # Keyboard focus management for cards
 │   │   │   ├── card-reveal.ts        # Brings a navigation target into view: landing edge, scroll of the port and the scrollers above it, smooth-scroll report, drift correction, the in-flight reveal token
@@ -89,11 +98,11 @@ dynamic-views/
 │   │   ├── multi-image/              # Multi-image covers and thumbnails in Slide and Scrub mode, split by what each part serves
 │   │   │   ├── frame-state.ts        # Which frame each multi-image <img> shows or awaits, and the source each card picture holds (a YouTube entry's start rung); the one write path for card picture src
 │   │   │   ├── hover-zoom.ts         # Cover hover zoom: eligibility for the frame a hover starts on, canceled on the first frame change
-│   │   │   ├── icon.ts               # Multi-image corner icon hidden state: exclusivity slot, restore, shared throttled scroll listener
-│   │   │   ├── preload.ts            # Preload scheduling (one card at a time), the display paths a navigated frame is shown through, external image status probe, module image state init and cleanup
-│   │   │   ├── scrub.ts              # Scrub mode: touch swipe navigation, hover scrub helpers (computeScrubIndex, applyScrubImage), the one frame recovery path (setupFrameRecovery)
+│   │   │   ├── icon.ts               # Multi-image corner icon hidden state: exclusivity slot and restore, whole or scoped to one view
+│   │   │   ├── preload.ts            # Preload scheduling (one card at a time), the display paths a navigated frame is shown through, external image status probe and its init and cleanup
+│   │   │   ├── scrub.ts              # Scrub mode: touch swipe navigation, hover scrub helpers (computeScrubIndex, applyScrubImage), the one frame recovery path (setupFrameRecovery), and the surface wiring the renderer and the suites share (setupScrubSurface)
 │   │   │   ├── slide.ts              # Slide mode: the Slide navigator (createSlideNavigator) and its wheel and touch gestures
-│   │   │   └── steps.ts              # Frame steps both modes share (stepFromShownFrame, stepClassesFor, swapFrameRoles) + shared visibility reset IO
+│   │   │   └── steps.ts              # Frame steps both modes share (stepFromShownFrame, stepClassesFor, swapFrameRoles), the step animation's lifecycle (createFrameStepAnimation), the skip loop the image viewer's steps share (firstUnbrokenIndex, getNextImageIndex) + shared visibility reset IO
 │   │   ├── notebook-navigator.ts     # Notebook Navigator plugin integration
 │   │   ├── opaque-scan.ts            # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, %% and <!-- --> comments) + cardlink block bodies
 │   │   ├── open-file-action.ts       # Per-view open file action classes (open on title vs on card), set on the view container
@@ -107,7 +116,7 @@ dynamic-views/
 │   │   ├── property-mapping.ts       # Display name ↔ syntax name bidirectional maps
 │   │   ├── randomize.ts              # Randomization, shuffle, active/visible Bases view lookup
 │   │   ├── render-utils.ts           # Date/timestamp/property rendering functions
-│   │   ├── scroll-gradient.ts        # Horizontal scroll gradients for properties
+│   │   ├── scroll-gradient.ts        # Horizontal scroll gradients for properties, and the view's one capturing scroll listener for its rows
 │   │   ├── scroll-preservation.ts    # Per-view scroll position save/restore (tab switch, unchanged render)
 │   │   ├── settings-schema.ts        # Universal settings schema parser
 │   │   ├── text-preview-dom.ts       # DOM updates for card text previews
@@ -117,8 +126,8 @@ dynamic-views/
 │   │   ├── user-scroll-intent.ts     # Watches an element for the first genuine user scroll input (wheel, touch, pointer, unconsumed scroll key), once
 │   │   ├── view-colors.ts            # Per-view color settings: preset class swap + custom color write
 │   │   ├── view-validation.ts        # ViewDefaults validation + cleanup
-│   │   ├── viewer-dismissal.ts       # The flag a closing image viewer leaves on its card, so hover-and-touch and keyboard-nav read the dismissal's own input as such
-│   │   ├── viewer-navigation.ts      # Pure index stepper for image viewer arrow navigation, plus swipe arm and commit deciders
+│   │   ├── viewer-dismissal.ts       # The marks an image viewer leaves on its card: the viewer-active class while it is open, and the flag a closing one leaves, so hover-and-touch and keyboard-nav read the dismissal's own input as such
+│   │   ├── viewer-navigation.ts      # Pure deciders for image viewer gestures: swipe arm and commit, exit duration, key zoom step
 │   │   ├── virtual-scroll.ts         # Virtual scrolling: VirtualItem, syncVisibleItems
 │   │   ├── visual-value.ts           # The resolver the Icon property and the image property share: the value's function first (icon(), image(), html(), link), then color, Lucide icon, image reference, emoji or symbol, or any text that is not a link or URL; plus each text's lead glyph
 │   │   ├── youtube-preview.ts        # YouTube video ID extraction (forward + reverse), WebP rung ladder (build, recognize, next rung), target-width rung selection, stand-in check, missing-rung memo, the image viewer's thumbnail validation
@@ -166,13 +175,13 @@ dynamic-views/
 │   │   ├── _title-area.scss          # Title, subtitle, Icon property glyph, extension badge
 │   │   ├── _image-color.scss         # Color-filled cover/thumbnail/poster/backdrop: background rule + poster/backdrop tint arms; icon-filled arm: background suppression, card-derived glyph color, one absolute layout rule
 │   │   ├── _image.scss               # Shared image styles across all formats (redraw no-fade, fullbleed img)
-│   │   ├── _multi-image.scss         # Multi-image frames: frame step animations, Slide nav arrows, multi-image icon and its hidden state after a swipe, single-image degrade, hover zoom cancel
+│   │   ├── _multi-image.scss         # Multi-image frames: frame step animations, Slide nav arrows, multi-image icon, both indicators' hide during a hover scrub and hidden state after a swipe, single-image degrade, hover zoom cancel
 │   │   ├── _poster.scss              # Poster image format
 │   │   ├── _previews.scss            # Thumbnail sizing, text preview, position layouts
 │   │   ├── _url-button.scss          # URL button: glyph, pinned position on .card, the first element's clearance (url-clear marks), over-image look, hover background
 │   │   └── _url-button-selectors.scss # Shared URL button selector variables for cards whose corner is on an image (emits no CSS)
 │   │
-│   ├── _color-presets.scss           # Shared color preset list for the card background, shadow color and view background loops; the dark-veil card selectors and stock dark palette the card preset palette re-points with
+│   ├── _color-presets.scss           # Shared color preset list for the card background, shadow color and view background loops; the dark-veil and light-veil card selectors (one per format, shared with the tint-dark and tint-light text arms); palette-color(), a probed preset color of either theme with its stock value, which the card preset palette re-points with; scale-rung(), a probed --color-base-* rung with its stock value
 │   ├── _compact.scss                 # Narrow pane breakpoints, compact toolbar
 │   ├── _container.scss               # Container queries, width system, scroll fade
 │   ├── _focus.scss                   # Focus rings, focus-visible
@@ -183,7 +192,7 @@ dynamic-views/
 │   ├── _image-viewer.scss            # Image viewer overlay, chrome, cursor rules
 │   ├── _masonry-view.scss            # Masonry: absolute positioning, container rules, transitions
 │   ├── _properties.scss              # Property row system, labels, timestamps, paths, paired property layout
-│   ├── _property-colors.scss         # Color presets for labels, text, subtitle, title, title icon; the card preset palette and its dark-veil re-point
+│   ├── _property-colors.scss         # Color presets for labels, text, subtitle, title, title icon; the card preset palette's veil re-points
 │   ├── _scroll-gradient.scss         # Horizontal/vertical gradient masks for scrollable content
 │   ├── _selectors.scss               # Shared structural selectors — the two ancestor chains that scope rules to this plugin's views
 │   ├── _tags.scss                    # Tag styles (outline/fill/plaintext/theme)
@@ -215,7 +224,7 @@ dynamic-views/
 │   │   ├── masonry-reveal.test.ts
 │   │   ├── masonry-unpark.test.ts
 │   │   ├── mount-roundtrip.test.ts
-│   │   ├── pair-position-fast-path.test.ts
+│   │   ├── property-color-fallback.test.ts
 │   │   ├── proportional-layout.test.ts
 │   │   ├── render-path-choice.test.ts
 │   │   ├── scroll-pin.test.ts
@@ -308,12 +317,13 @@ dynamic-views/
 │   │   ├── bases-config.ts           # createBasesConfigStub() — minimal BasesViewConfig stand-in
 │   │   ├── card-view-harness.ts      # CardViewHarness — the minimal constructed CardViewShared; contentHiddenReveal — the shared content-hidden reveal methods for a plain view stub
 │   │   ├── frame-queue.ts            # installFakeRaf — a manual rAF queue a suite flushes frame by frame
-│   │   ├── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, flushMicrotasks (re-exported from async.ts), mountDualImageEmbed
+│   │   ├── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, fireTouch, flushMicrotasks (re-exported from async.ts), mountDualImageEmbed
 │   │   ├── preload-fixtures.ts       # Preload worker and status probe stubs: the Image stubs (LoadingImage, HttpFailingImage, DeferredImage), usePreloadStubs, mockStatus, requestedUrls, deferred (re-exported from async.ts)
+│   │   ├── resize-observer.ts        # InertResizeObserver, RecordingResizeObserver, StubResizeObserver — the ResizeObserver stand-ins jsdom lacks: one that never delivers, one recording each instance with spies and its callback, one recording what it observes and delivering a content-box entry
 │   │   ├── scroll-port.ts            # rect, makeScrollPort, makeCard, matchFocusVisible — a jsdom scroll port keyboard navigation's findScrollPort accepts, stubbed-rect cards inside it, and the :focus-visible match jsdom never makes
 │   │   ├── thumbnail-urls.ts         # youtubeThumbnailUrl — the YouTube rung URL written out independently, so suites pin its format
-│   │   ├── view-stub.ts              # createViewStub — a Grid or Masonry view off its prototype for driving processDataUpdate and onDataUpdated, its render state from CardViewShared's own initializer, and haltAtSort, which stops a full render at RENDER_HALT
-│   │   ├── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, a recording Element.animate stub (installAnimateRecorder) + finishAnimations, setup/teardown
+│   │   ├── view-stub.ts              # createViewStub — a Grid or Masonry view off its prototype for driving processDataUpdate and onDataUpdated, its render state from CardViewShared's own initializer, and haltAtSort, which stops a full render at RENDER_HALT; createFastPathStub — the same view driven through onDataUpdated, its queued render a spy
+│   │   ├── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, a recording Element.animate stub (installAnimateRecorder) + completeRecordedAnimations, setup/teardown
 │   │   └── virtual-card-rects.ts     # makeGridRects, makeMasonryRects, buildCardsAndRects, pressArrow — mounted cards with the VirtualCardRects a view's getVirtualRects would hand over, and one arrow press through handleArrowNavigation
 │   ├── utils/
 │   │   ├── after-two-frames.test.ts

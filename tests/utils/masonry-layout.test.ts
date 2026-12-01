@@ -9,6 +9,7 @@ import {
   mergeIncrementalResult,
   shouldRebalance,
   assignBalancedTail,
+  assignMasonryColumns,
   IMBALANCE_RATIO,
   IMBALANCE_MIN_GAPS,
   MAX_TAIL_PERMUTATION_COLUMNS,
@@ -832,7 +833,7 @@ describe('masonry-layout', () => {
 
     it('eliminates a card-scale mid-well left behind by greedy placement', () => {
       // Greedy takes the tail in order: the 800 lands on col0, the 100 drops into
-      // col1 and leaves it a card-scale gap below both neighbours
+      // col1 and leaves it a card-scale gap below both neighbors
       const columnHeights = [500, 800, 900];
       const tailHeights = [800, 100, 300];
       const median = 300;
@@ -956,6 +957,61 @@ describe('masonry-layout', () => {
         )
       ).toBe(null);
     });
+
+    it('packs a lone last card left in reading order when a column is only pixels shorter', () => {
+      // col1 is 2px short of col0, so strict greedy fills it first and leaves the lone last card in the middle column
+      expect(
+        assignBalancedTail([1732, 1730, 2000], [260, 260, 260], 8, 260)
+      ).toEqual([0, 1, 0]);
+    });
+
+    it('keeps the reading-order tail across near-tied columns (resize repro)', () => {
+      expect(
+        assignBalancedTail(
+          [3484, 3216, 3484, 3216, 3216],
+          [260, 260, 260, 260, 260],
+          8,
+          260
+        )
+      ).toEqual([1, 3, 4, 0, 1]);
+    });
+
+    it('fills near-tied columns left to right on a scrambled resize frame', () => {
+      // col3 is 1px short of the rest, which strict greedy would fill first
+      expect(
+        assignBalancedTail(
+          [2522, 2522, 2773, 2521, 2522, 2522],
+          [244, 244, 244, 244, 244, 244],
+          8,
+          244
+        )
+      ).toEqual([0, 1, 3, 4, 5, 0]);
+    });
+  });
+
+  describe('assignMasonryColumns', () => {
+    // The calculateMasonryLayout balanced-tail fixture: 4 columns of 200px, no gap
+    const heights = [300, 500, 900, 500, 400, 800, 800, 600];
+
+    it.each([true, false])(
+      'matches calculateMasonryLayout column assignments (balancedTail %s)',
+      (balancedTail) => {
+        const layout = calculateMasonryLayout({
+          containerWidth: 800,
+          cardSize: 200,
+          minColumns: 1,
+          gap: 0,
+          count: heights.length,
+          heights,
+          balancedTail,
+        });
+        expect(layout.columns).toBe(4);
+
+        expect(
+          assignMasonryColumns({ heights, columns: 4, gap: 0, balancedTail })
+        ).toEqual(layout.columnAssignments);
+      }
+    );
   });
 
   describe('calculateMasonryLayout — balanced tail', () => {

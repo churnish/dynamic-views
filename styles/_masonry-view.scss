@@ -13,7 +13,7 @@
        sit inside this container, which is what made it read as an edge-only fault.
        The horizontal clip earns its place separately: it keeps a mispositioned
        card from giving .bases-view a horizontal scrollbar.
-       The margin covers what the vertical axis previously needed `visible` for —
+       The margin covers what the vertical axis would otherwise need `visible` for —
        the press lift is 2px.
        Sized to the shadow, NOT to the view padding: at the padding's 12px the
        shadow below the last row stopped dead at the end-of-view line instead of
@@ -45,7 +45,7 @@
       flex-direction: row;
     }
 
-    /* Override flex-direction for no-image cards in Masonry. Position classes enumerated rather than [class*=], to avoid substring invalidation on every class change; two :not()s, one per format, keep the specificity the two attribute tests had. */
+    /* Override flex-direction for no-image cards in Masonry. Position classes enumerated rather than [class*=], to avoid substring invalidation on every class change; two :not()s, one per format, weigh the same as two attribute tests. */
     .card:not(
         .card-thumbnail-top,
         .card-thumbnail-bottom,
@@ -158,7 +158,7 @@
   }
 
   /* Masonry positioned cards. The transition list lives on the shared .card
-     rule in _grid-masonry-shared.scss — a copy here was redundant, since
+     rule in _grid-masonry-shared.scss — no copy is needed here, since
      .masonry-resizing .card overrides transitions during resize regardless. */
   .card.masonry-positioned {
     position: absolute;
@@ -177,10 +177,10 @@
    same 12px the desktop gets.
    Widening this element instead is NOT an option: ungrouped Masonry makes it both
    the clipper and the containing block for the absolutely positioned cards, so
-   padding would move their origin and change the width the column maths reads.
-   Cost: on WebKit a mispositioned card can now reach .bases-view and raise a
-   horizontal scrollbar, which the clip used to swallow. Accepted — the clip bought
-   nothing else there, since the margin it was paired with never applied. */
+   padding would move their origin and change the width the column math reads.
+   Cost: on WebKit a mispositioned card can reach .bases-view and raise a
+   horizontal scrollbar, which a clip would swallow. Accepted — the clip buys
+   nothing else there, since the margin it pairs with never applies. */
 body.is-ios .dynamic-views .dynamic-views-masonry {
   overflow-x: visible;
   overflow-y: visible;

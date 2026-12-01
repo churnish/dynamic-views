@@ -153,7 +153,7 @@ describe('readBasesSettings — title and subtitle properties', () => {
   });
 });
 
-/** One property, one text role. readBasesSettings no longer de-duplicates on its own — the pass moved to readCurrentSettings, run via claimTextRoles AFTER property names are normalized, so a bare and a qualified spelling of one property compare equal by the time this runs. */
+/** One property, one text role. readBasesSettings does not de-duplicate on its own — readCurrentSettings runs claimTextRoles AFTER property names are normalized, so a bare and a qualified spelling of one property compare equal by the time this runs. */
 describe('claimTextRoles', () => {
   const roles = (over: Partial<Record<string, string>> = {}) => ({
     titleProperty: '',
@@ -205,9 +205,9 @@ describe('claimTextRoles', () => {
     expect(settings.subtitleProperty).toBe('');
   });
 
-  // The bug F2 fixes: readBasesSettings alone compares raw stored ids, so a
-  // bare title and a qualified subtitle of the same property survived as two
-  // roles. Normalizing first collapses both to the syntax form the reverse map
+  // readBasesSettings alone compares raw stored ids, so a bare title and a
+  // qualified subtitle of the same property would survive as two roles.
+  // Normalizing first collapses both to the syntax form the reverse map
   // resolves 'author' to, so this claim pass — run after normalization — is
   // what catches the collision.
   it('resolves a bare title and a qualified subtitle of the same property to one role, once normalized first', () => {
@@ -369,8 +369,8 @@ describe('readBasesSettings — tint', () => {
     expect(result.tint).toBe('adapt');
   });
 
-  // 'match' is the vocabulary a retired tint select used for what is now
-  // Adapt, so it is what a hand-edited .base is most likely to hold.
+  // 'match' is a retired tint select's value for Adapt, so it is what a
+  // hand-edited .base is most likely to hold.
   it('should fall back to default for stale tint "match"', () => {
     const config = createMockConfig({ tint: 'match' }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
@@ -474,31 +474,6 @@ describe('readBasesSettings — subtitlePosition', () => {
   });
 });
 
-describe('readBasesSettings — rightSidePropertyPosition', () => {
-  it.each(['left', 'column', 'right'])(
-    'reads the right-side property position %s from config',
-    (rightSidePropertyPosition) => {
-      const config = createMockConfig({ rightSidePropertyPosition }, []);
-      expect(
-        readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid')
-          .rightSidePropertyPosition
-      ).toBe(rightSidePropertyPosition);
-    }
-  );
-
-  // The value becomes a container class name, so an out-of-list one must not pass through
-  it('resolves an out-of-list position to column', () => {
-    const config = createMockConfig(
-      { rightSidePropertyPosition: 'center' },
-      []
-    );
-    expect(
-      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid')
-        .rightSidePropertyPosition
-    ).toBe('column');
-  });
-});
-
 describe('readBasesSettings — numeric range clamping', () => {
   it('clamps a subtitleLines above the slider maximum', () => {
     const config = createMockConfig({ subtitleLines: 40 }, []);
@@ -558,8 +533,6 @@ describe('readBasesSettings — numeric range clamping', () => {
     expect(result.cardGap).toBe(64);
   });
 
-  // The lower bound used to be covered via the retired phone key; keep it
-  // asserted now that cardGap is the only gap setting.
   it('clamps card gap up to the slider minimum', () => {
     const config = createMockConfig({ cardGap: -10 }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
@@ -1028,7 +1001,10 @@ describe('extractBasesTemplate', () => {
   // mergedDefaults: cardSize=300, propertyNames="inline"
 
   it('should return only non-default values (sparse)', () => {
-    const config = createMockConfig({ cardSize: 400 }, []);
+    const config = createMockConfig(
+      { cardSize: 400, titleProperty: 'file.name' },
+      []
+    );
     const result = extractBasesTemplate(config, 'grid');
     expect(result).toEqual({ cardSize: 400 });
   });
@@ -1049,10 +1025,18 @@ describe('extractBasesTemplate', () => {
     expect(result.subtitleProperty).toBe('note.author');
   });
 
-  it('should return empty object when all values match defaults', () => {
-    const config = createMockConfig({}, []);
+  // A new view starts with the seeded title, so that is the title's default here
+  it('should return empty object when all values match what a new view starts with', () => {
+    const config = createMockConfig({ titleProperty: 'file.name' }, []);
     const result = extractBasesTemplate(config, 'grid');
     expect(result).toEqual({});
+  });
+
+  // A cleared picker leaves no key, which reads as ''. Omitting it would hand new views the seed instead
+  it('keeps a cleared title as an empty titleProperty', () => {
+    const config = createMockConfig({}, []);
+    const result = extractBasesTemplate(config, 'grid');
+    expect(result).toEqual({ titleProperty: '' });
   });
 
   it('should include non-default imageDisplayMode', () => {
@@ -1163,7 +1147,7 @@ describe('readBasesSettings — getValidEnum branches', () => {
 
 describe('readBasesSettings — fallback applies to absent keys', () => {
   it('falls back to previousSettings when the key is absent, not only when invalid', () => {
-    // The behaviour the view-scoping guard exists to contain: an omitted key is
+    // The behavior the view-scoping guard exists to contain: an omitted key is
     // indistinguishable from an empty duplicate update at this layer. The guard
     // itself is covered in tests/bases/card-view-shared.test.ts.
     const config = createMockConfig({}, []);
@@ -1405,7 +1389,7 @@ describe('readBasesSettings — icon property', () => {
 
   // VALID_VIEW_VALUES is what catches this; without the registration an
   // out-of-list value would pass through untouched. `right` and `bottom` are
-  // the two retired positions, now out of the list like any other stray value.
+  // retired positions a .base may still hold, rejected like any other stray value.
   it.each(['above', 'right', 'bottom'])(
     'rejects the out-of-list icon position %s',
     (iconPosition) => {
@@ -1507,8 +1491,8 @@ describe('getBasesViewOptions — icon rows', () => {
     expect(findItem(opts, 'iconCustomColor').shouldHide()).toBe(true);
   });
 
-  // Gated on the Icon property alone. Two of the three positions are meaningful
-  // on a titleless card, so the title half of the old gate is gone.
+  // Gated on the Icon property alone: two of the three positions are meaningful
+  // on a titleless card.
   it.each([
     [
       'a title and an icon property',
@@ -1526,7 +1510,7 @@ describe('getBasesViewOptions — icon rows', () => {
     expect(findItem(options(over), 'iconPosition').shouldHide()).toBe(true);
   });
 
-  // `Title` is the one position a titleless card cannot honour. A property the
+  // `Title` is the one position a titleless card cannot honor. A property the
   // view does not display renders no title either, so it has to drop the option
   // for the same reason an unset one does — the case that shipped broken.
   it.each([
@@ -1720,9 +1704,9 @@ describe('getBasesViewOptions — property order and role-claim gates', () => {
 
 describe('getBasesViewOptions — getDisplayablePropertyCount staleness', () => {
   // Obsidian rebuilds the schema once per menu open but re-runs every
-  // shouldHide() after each control change without rebuilding it — a memoised
+  // shouldHide() after each control change without rebuilding it — a memoized
   // count would keep answering for the config as it stood when the menu opened.
-  it('is not memoised: a title change between two shouldHide() calls changes the pairing row', () => {
+  it('is not memoized: a title change between two shouldHide() calls changes the pairing row', () => {
     const values: Record<string, unknown> = {};
     const config = createBasesConfigStub(values, {
       order: ['note.a', 'note.b'],
@@ -1859,61 +1843,6 @@ describe('getBasesViewOptions — side-by-side rows when no card can leave compa
     expect(sideBySideRowsHidden({ cardSize: 800 }, 'grid', ['note.a'])).toEqual(
       [true, true]
     );
-  });
-});
-
-// The row places the right-hand field of a pair, so it shows only where a pair can form
-describe('getBasesViewOptions — right-side property position row', () => {
-  const positionRowHidden = (
-    values: Record<string, unknown>,
-    order = ['note.a', 'note.b']
-  ): boolean =>
-    findItem(
-      getBasesViewOptions('grid', createMockConfig(values, order) as any),
-      'rightSidePropertyPosition'
-    ).shouldHide();
-
-  it('shows with side by side on', () => {
-    expect(positionRowHidden({ showPropertiesSideBySide: true })).toBe(false);
-  });
-
-  it('hides for at most one displayable property', () => {
-    expect(
-      positionRowHidden({ showPropertiesSideBySide: true }, ['note.a'])
-    ).toBe(true);
-  });
-
-  it('hides when every card stays stacked', () => {
-    expect(
-      positionRowHidden({
-        showPropertiesSideBySide: true,
-        minimumColumns: 'one',
-        cardSize: 190,
-      })
-    ).toBe(true);
-  });
-
-  it('hides with side by side off and no property listed to pair', () => {
-    expect(positionRowHidden({ showPropertiesSideBySide: false })).toBe(true);
-  });
-
-  it('shows with side by side off and a property listed to pair', () => {
-    expect(
-      positionRowHidden({
-        showPropertiesSideBySide: false,
-        invertPairingForProperty: 'a',
-      })
-    ).toBe(false);
-  });
-
-  // Parsed as the renderer parses it: separators alone name no property
-  it('hides with side by side off and a list of only separators', () => {
-    expect(
-      positionRowHidden({
-        showPropertiesSideBySide: false,
-        invertPairingForProperty: ' , ',
-      })
-    ).toBe(true);
   });
 });
 
@@ -2224,7 +2153,7 @@ describe('extractBasesTemplate — embedded height', () => {
  * is the point: seeding a title must not depend on a template being reachable.
  */
 describe('getBasesViewOptions title default', () => {
-  // createMockConfig and createCodeBlockConfig now share one return shape
+  // createMockConfig and createCodeBlockConfig share one return shape
   // (createBasesConfigStub's), so a single reference covers both call sites.
   const titleDefault = (config?: ReturnType<typeof createMockConfig>) => {
     const flat: { key?: string; default?: unknown }[] = [];

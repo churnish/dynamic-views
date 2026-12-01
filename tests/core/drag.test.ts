@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { App } from 'obsidian';
 
 import {
@@ -8,6 +8,7 @@ import {
   createUrlButtonDragHandlers,
 } from '../../src/core/drag';
 import { setInteractSource } from '../../src/core/hover-and-touch';
+import { Platform } from '../__mocks__/obsidian';
 
 /** Minimal App stand-in — only dragManager is reached by the drag factories. */
 function makeApp(): App {
@@ -74,6 +75,43 @@ describe('tag drag cleanup', () => {
   });
 });
 
+// WebKit fades a drag source's text but not its backgrounds, so the card carries a class for the stylesheet to fade the image area backgrounds alongside it
+describe('card drag source class', () => {
+  afterEach(() => {
+    Platform.isIosApp = false;
+  });
+
+  it('marks the card for the length of its own drag on WebKit', () => {
+    Platform.isIosApp = true;
+    const card = document.createElement('div');
+    card.className = 'card';
+
+    createCardDragHandler(makeApp(), 'note.md')(makeDragEventOn(card));
+    expect(card.classList.contains('dynamic-views-drag-source')).toBe(true);
+
+    card.dispatchEvent(new Event('dragend'));
+    expect(card.classList.contains('dynamic-views-drag-source')).toBe(false);
+  });
+
+  it('leaves the card unmarked for a title link drag', () => {
+    Platform.isIosApp = true;
+    const { card, event } = makeDragEvent('card-title-text');
+
+    createCardDragHandler(makeApp(), 'note.md')(event);
+
+    expect(card.classList.contains('dynamic-views-drag-source')).toBe(false);
+  });
+
+  it('leaves the card unmarked off WebKit', () => {
+    const card = document.createElement('div');
+    card.className = 'card';
+
+    createCardDragHandler(makeApp(), 'note.md')(makeDragEventOn(card));
+
+    expect(card.classList.contains('dynamic-views-drag-source')).toBe(false);
+  });
+});
+
 describe('drag hover cleanup', () => {
   let app: App;
 
@@ -115,7 +153,7 @@ describe('drag hover cleanup', () => {
   it('URL button dragstart releases the hover source synchronously and poster-hover-active later', () => {
     vi.useFakeTimers();
     try {
-      const { card, el } = makeDragEvent('card-title-url-icon');
+      const { card, el } = makeDragEvent('card-url-button');
       el.setCssStyles = vi.fn();
 
       createUrlButtonDragHandlers(app, el, 'https://x.test').onDragStart(

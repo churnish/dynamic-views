@@ -9,7 +9,11 @@ import {
   resolveCardTitle,
   resolveTimestampProperty,
 } from '../core/data-transform';
-import { restoreActiveIndicator } from '../core/multi-image/icon';
+import { SCROLL_THROTTLE_MS } from '../core/constants';
+import {
+  restoreActiveIndicator,
+  restoreActiveIndicatorWithin,
+} from '../core/multi-image/icon';
 import {
   getBasesPropertyValue,
   getAllPropertyValues,
@@ -24,7 +28,7 @@ import { hasTextPreviewValue } from '../core/text-preview';
 import {
   extractTimestamp,
   formatTimestamp,
-  isTimestampProperty,
+  resolveListSeparator,
 } from '../core/render-utils';
 import { getYouTubeTargetWidth } from '../core/youtube-preview';
 import {
@@ -108,6 +112,18 @@ export function getGroupKeyDataset(el: HTMLElement): string | undefined {
 }
 
 /**
+ * Whether Disable sidebar swipe has anything to guard: with long properties truncated and image navigation off, nothing in a card moves sideways, so the guard would only take sidebar swipes away. The settings tab hides the toggle on the same test.
+ */
+export function sidebarSwipeGuardApplies(
+  settings: Pick<
+    PluginSettings,
+    'truncateLongProperties' | 'disableImageNavigation'
+  >
+): boolean {
+  return !(settings.truncateLongProperties && settings.disableImageNavigation);
+}
+
+/**
  * Setup swipe prevention on mobile if enabled based on settings
  * Uses Obsidian's native data-ignore-swipe attribute to opt out of sidebar swipe detection
  */
@@ -116,7 +132,10 @@ export function setupBasesSwipePrevention(
   app: App,
   pluginSettings: PluginSettings
 ): void {
-  const shouldPrevent = app.isMobile && pluginSettings.disableSidebarSwipe;
+  const shouldPrevent =
+    app.isMobile &&
+    pluginSettings.disableSidebarSwipe &&
+    sidebarSwipeGuardApplies(pluginSettings);
 
   if (shouldPrevent) {
     containerEl.dataset.ignoreSwipe = 'true';
@@ -126,25 +145,30 @@ export function setupBasesSwipePrevention(
 }
 
 /**
- * Bring back a swipe-hidden multi-image indicator on the two triggers that end a
- * swipe's context without scrolling the view: a tap elsewhere, and the pane
- * losing focus. Without these the icon stays hidden until the next vertical
- * scroll, another card's swipe claims it, or the card scrolls out and back.
+ * Bring back a swipe-hidden multi-image indicator on the three triggers that end a swipe's context: the view's scroll, a tap elsewhere, and the pane losing focus. Without these the icon stays hidden until another card's swipe claims it.
  *
- * Wired on every platform, not just mobile: `canPointerSwipe` admits a touch
- * swipe on desktop too (a touchscreen laptop, for instance), so a non-mobile
- * build can hide the icon exactly like a phone or tablet can.
+ * Wired on every platform, not just mobile: `canPointerSwipe` admits a touch swipe on desktop too (a touchscreen laptop, for instance), so a non-mobile build can hide the icon exactly like a phone or tablet can.
  *
- * View lifetime, not render lifetime — `containerEl` is created once per view
- * and only emptied on re-render, so a single listener covers every card without
- * accumulating.
+ * View lifetime, not render lifetime — `containerEl` and `scrollEl` are created once per view and only emptied on re-render, so a single listener of each kind covers every card without accumulating.
  */
 export function setupIndicatorRestoreTriggers(
   containerEl: HTMLElement,
+  scrollEl: HTMLElement,
   app: App,
   registerEvent: (event: EventRef) => void,
   register: (cleanup: () => void) => void
 ): void {
+  // One listener for the whole view, where a per-card one would walk every mounted card's callback on each tick when only the one hidden icon can be restored. Throttled, and scoped to this view's cards, so another open view's swipe keeps its icon hidden.
+  let lastScrollRestore = 0;
+  const handleScroll = (): void => {
+    const now = Date.now();
+    if (now - lastScrollRestore < SCROLL_THROTTLE_MS) return;
+    lastScrollRestore = now;
+    restoreActiveIndicatorWithin(scrollEl);
+  };
+  scrollEl.addEventListener('scroll', handleScroll, { passive: true });
+  register(() => scrollEl.removeEventListener('scroll', handleScroll));
+
   // A tap that is not on a swipeable surface ends the swipe's context, so the
   // icon comes back. Capture phase: card handlers stopPropagation, and this must
   // still see the tap. pointerdown, not click, so it fires for a tap that ends up
@@ -606,7 +630,7 @@ export async function loadContentForEntries(
   images: WeakMap<TFile, ImageOutcome>,
   devicePixelRatio: number
 ): Promise<void> {
-  // The two passes run together, not one after the other: on a phone's cold start the text previews wait about 100ms on disk, which the image pass's own waits (YouTube thumbnail checks, network-bound) overlap. readNote() gives both passes one read per note.
+  // The two passes run together, not one after the other: on a phone's cold start the text previews wait about 100ms on disk, which the image pass's own reads overlap. readNote() gives both passes one read per note.
   let textPass: Promise<void> = Promise.resolve();
   // Load text previews
   if (
@@ -658,17 +682,20 @@ export async function loadContentForEntries(
             // through to the note-content fallback instead of showing the date.
             const timestampData = extractTimestamp(textPreviewValue);
             if (timestampData) {
+              // Never shortened: Shorten recent and past timestamps apply to property rows only
               textPreviewData = formatTimestamp(
                 timestampData.timestamp,
                 settings,
-                timestampData.isDateOnly,
-                isTimestampProperty(prop, settings)
+                timestampData.isDateOnly
               );
               break;
             }
             const data = textPreviewValue?.data;
             if (Array.isArray(data) && data.length > 0) {
-              textPreviewData = data.map(String).join(', ');
+              // The separator property rows print. The cache needs no key for it: a List separator change drops every view's cached previews (bindPluginSettingsListener)
+              textPreviewData = data
+                .map(String)
+                .join(resolveListSeparator(settings));
               break;
             }
             if (

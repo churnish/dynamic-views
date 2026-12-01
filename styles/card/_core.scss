@@ -35,7 +35,7 @@ $shadow-reach: 37px;
     cursor: pointer;
   }
 
-  /* Spacing between card-content children (card-title-area, card-body) */
+  /* Spacing between card-content children (card-lead, card-title-area, card-body) */
   .card .card-content {
     gap: var(--size-2-3);
   }
@@ -45,13 +45,18 @@ $shadow-reach: 37px;
     gap: var(--size-4-2);
   }
 
+  /* The lead holds the same children as the body, so the same spacing */
+  .card .card-lead {
+    gap: var(--size-4-2);
+  }
+
   /* Grid: card-content fills available space, aligns children to top */
   .dynamic-views-grid .card-previews {
     flex-grow: 1;
     align-items: flex-start;
   }
 
-  /* Grid: title-group grows horizontally inside card-title-area to fill space beside URL button */
+  /* Grid: title-group grows horizontally to fill card-title-area */
   .dynamic-views-grid .card-title-area .card-title-block {
     flex-grow: 1;
   }
@@ -86,7 +91,7 @@ $shadow-reach: 37px;
 
 .dynamic-views.dynamic-views-card-background-custom {
   --card-bg: var(
-    --dynamic-views-card-background-color-custom,
+    --dynamic-views-card-background-custom,
     #{$card-background-default}
   );
 }
@@ -175,11 +180,10 @@ $shadow-reach: 37px;
      Light 3×  — colored shadows need boost over black to read on light backgrounds
      Dark  6.5× — dark backgrounds absorb color, need higher alpha for prominence
 
-   Computing the alphas rather than listing them shifts three dark values by
-   ≤0.0005 (0.098→0.0975, 0.423→0.4225, 0.462→0.4615) — the previous literals were
-   hand-rounded to 3dp. Do NOT round to match: 0.071 * 6.5 * 1000 is
-   461.49999999999994 in doubles, so rounding gives 0.461, further off than the
-   raw value. */
+   Computing the alphas rather than listing hand-rounded literals leaves three
+   dark values at 4dp (0.0975, 0.4225, 0.4615). Do NOT round them to 3dp:
+   0.071 * 6.5 * 1000 is 461.49999999999994 in doubles, so rounding gives 0.461,
+   further off than the raw value. */
 @mixin shadow-color-tiers($scale) {
   --dynamic-views-shadow-xs:
     0 1px 6px rgb(from var(--card-shadow-color) r g b / #{0.015 * $scale}),

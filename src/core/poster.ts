@@ -8,7 +8,7 @@ import {
 } from './text-preview-dom';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
 import { CONTENT_HIDDEN_CLASS } from './content-visibility';
-import { FRAME_STEP_ANIMATION_MS, URL_ICON_SELECTOR } from './constants';
+import { FRAME_STEP_ANIMATION_MS } from './constants';
 import { setInteractSource } from './hover-and-touch';
 
 const CLIP_HIDDEN_CLASS = 'poster-clip-hidden';
@@ -19,7 +19,7 @@ const SUBTITLE_LINES_VAR = '--dynamic-views-subtitle-lines';
 const INTERACTIVE_SELECTOR =
   'a, button, input, select, textarea, .path-segment, .path-separator, .clickable-icon, .multi-select-pill, .checkbox-container';
 const TEXT_TARGET_SELECTOR =
-  '.card-subtitle, .card-text-preview-text, .card-text-preview p, .property-name, .property-name-inline, .property-content';
+  '.card-subtitle, .card-text-preview-text, .card-text-preview p, .property-name-above, .property-name-inline, .property-value';
 
 /**
  * Calculates how many full lines fit in the available height and applies
@@ -49,7 +49,7 @@ function clampToFit(
  * Whether a poster card is eligible for the static-overflow clip pass —
  * `clipPosterStaticOverflowBatch` expects pre-filtered cards. A card with a
  * real image (`has-poster`) is clippable only under interact-to-reveal-off
- * (`.poster-static`); a color/icon/emoji-filled poster carries no image to
+ * (`.poster-static`); a color/icon/text-filled poster carries no image to
  * clip against and is clippable only in a Grid view.
  */
 export function isClippablePosterCard(el: HTMLElement): boolean {
@@ -119,6 +119,8 @@ export function handlePosterTapReveal(
 
 interface PosterClipPrepared {
   contentEl: HTMLElement;
+  /** The rows above the title, which the second batch hides whole when they push the title out. */
+  leadEl: HTMLElement | null;
   titleEl: HTMLElement | null;
   /** Measurement target for the title clip. `.card-title` also boxes an inline subtitle. */
   titleTextEl: HTMLElement | null;
@@ -128,6 +130,34 @@ interface PosterClipPrepared {
   textPreviewWrapper: HTMLElement | null;
   /** Empty unless the preview was split into <p> children, which only a line break in a text preview property value does. */
   paragraphs: HTMLElement[];
+}
+
+/** A `.card-lead`'s or `.card-body`'s clip targets in visual order: its top rows, the text preview wrapper when it holds it, then its bottom rows. */
+function collectContainerClippable(
+  containerEl: HTMLElement | null,
+  textPreviewWrapper: HTMLElement | null,
+  clippable: HTMLElement[]
+): void {
+  if (!containerEl) return;
+  const propsTop = containerEl.querySelector(':scope > .card-properties-top');
+  if (propsTop) {
+    for (const child of propsTop.children) {
+      clippable.push(child as HTMLElement);
+    }
+  }
+
+  if (textPreviewWrapper && containerEl.contains(textPreviewWrapper)) {
+    clippable.push(textPreviewWrapper);
+  }
+
+  const propsBottom = containerEl.querySelector(
+    ':scope > .card-properties-bottom'
+  );
+  if (propsBottom) {
+    for (const child of propsBottom.children) {
+      clippable.push(child as HTMLElement);
+    }
+  }
 }
 
 /** Inherited line-count caps from the view container — clipping may only reduce, never raise. */
@@ -236,34 +266,22 @@ function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
   const titleTextEl =
     titleEl?.querySelector<HTMLElement>('.card-title-text') ?? null;
 
+  // In DOM order, which is visual order: the bottom-up loop in applyPosterClipDecisions stops at the first element that fits. The URL button is a child of .card, out of flow and pinned to the corner, so it neither competes for content height nor can be clipped away.
+  const leadEl = contentEl.querySelector<HTMLElement>(':scope > .card-lead');
   const clippable: HTMLElement[] = [];
+  collectContainerClippable(leadEl, textPreviewWrapper, clippable);
   if (subtitleEl) clippable.push(subtitleEl);
-  if (titleArea) {
-    // Scoped to the title area on purpose. A poster card with an image parents its URL button to .card instead, out of flow and pinned to the corner, so it neither competes for content height nor can be clipped away — do NOT widen this lookup to cardEl. Only an imageless poster card still has one here.
-    const urlIcon = titleArea.querySelector<HTMLElement>(URL_ICON_SELECTOR);
-    if (urlIcon) clippable.push(urlIcon);
-  }
-
-  const propsTop = contentEl.querySelector('.card-properties-top');
-  if (propsTop) {
-    for (const child of propsTop.children) {
-      clippable.push(child as HTMLElement);
-    }
-  }
-
-  if (textPreviewWrapper) clippable.push(textPreviewWrapper);
-
-  const propsBottom = contentEl.querySelector('.card-properties-bottom');
-  if (propsBottom) {
-    for (const child of propsBottom.children) {
-      clippable.push(child as HTMLElement);
-    }
-  }
+  collectContainerClippable(
+    contentEl.querySelector<HTMLElement>(':scope > .card-body'),
+    textPreviewWrapper,
+    clippable
+  );
 
   if (clippable.length === 0 && !titleEl) return null;
 
   return {
     contentEl,
+    leadEl,
     titleEl,
     titleTextEl,
     subtitleEl,
@@ -422,6 +440,8 @@ function applyPosterClipDecisions(
  *
  * Five phases across all cards, two forced reflows total:
  * clear → read paragraph metrics → clamp paragraphs → read poster geometry → clip.
+ * A second batch of the same phases follows only for cards whose lead pushed the
+ * title out (clipLeadsPushingOutTitle), two more reflows.
  * The only entry point — a single card is a one-element batch.
  */
 export function clipPosterStaticOverflowBatch(cards: HTMLElement[]): void {
@@ -459,6 +479,68 @@ export function clipPosterStaticOverflowBatch(cards: HTMLElement[]): void {
   for (let i = 0; i < cards.length; i++) {
     if (prepared[i] && measured[i])
       applyPosterClipDecisions(prepared[i]!, measured[i]!, paragraphClamps[i]);
+  }
+
+  clipLeadsPushingOutTitle(cards, prepared, measured, capsFor);
+}
+
+/**
+ * The second batch: the title is never hidden (poster.md), and the lead sits above it, so one pass can leave the title wholly below the clip edge — the bottom-up loop hides everything below the title first. Cards whose title's first line does not fit are cleared and clipped again with the lead hidden whole. Hiding the lead's items instead left its containers' gaps above the title (measured 6–22px).
+ *
+ * Two forced layouts, the paragraph read and the geometry read, and only when some card failed.
+ */
+function clipLeadsPushingOutTitle(
+  cards: HTMLElement[],
+  prepared: ReadonlyArray<PosterClipPrepared | null>,
+  measured: ReadonlyArray<PosterClipMeasured | null>,
+  capsFor: (cardEl: HTMLElement) => PosterLineCaps
+): void {
+  const failed = cards.filter((_, i) => {
+    const measure = measured[i];
+    return (
+      !!prepared[i]?.leadEl &&
+      !!measure?.titleRect &&
+      measure.titleRect.top + measure.titleLineHeight > measure.clipBottom
+    );
+  });
+  if (failed.length === 0) return;
+
+  // Write: clear, which also resets the paragraph clamp, then hide the lead — in that order, since the clear (clearClipOverrides) removes the hidden class from the whole card.
+  const retried: Array<{ cardEl: HTMLElement; prepared: PosterClipPrepared }> =
+    [];
+  for (const cardEl of failed) {
+    const retry = clearPosterClipState(cardEl);
+    if (!retry?.leadEl) continue;
+    const leadEl = retry.leadEl;
+    leadEl.classList.add(CLIP_HIDDEN_CLASS);
+    // clippable[i] and rects[i] are index-coupled, so the hidden lead's items leave before the measure
+    retry.clippable = retry.clippable.filter((el) => !leadEl.contains(el));
+    retried.push({ cardEl, prepared: retry });
+  }
+
+  // Read, then write: the paragraph clamp the clear reset
+  const retryClamps = retried.map(({ prepared: retry }) =>
+    measurePreparedParagraphClamp(retry)
+  );
+  for (const clamp of retryClamps) {
+    if (clamp) applyParagraphClamp(clamp);
+  }
+
+  // Read: geometry with the lead hidden
+  const retryMeasured = retried.map(({ cardEl, prepared: retry }) =>
+    measurePosterClipGeometry(cardEl, retry, capsFor(cardEl))
+  );
+
+  // Write: clip decisions
+  for (let i = 0; i < retried.length; i++) {
+    const retryMeasure = retryMeasured[i];
+    if (retryMeasure) {
+      applyPosterClipDecisions(
+        retried[i].prepared,
+        retryMeasure,
+        retryClamps[i]
+      );
+    }
   }
 }
 
@@ -509,9 +591,7 @@ export function resetPosterScroll(cardEl: HTMLElement): void {
 
   const reset = () => {
     contentEl.scrollTop = 0;
-    for (const wrapper of cardEl.querySelectorAll(
-      '.property-content-wrapper'
-    )) {
+    for (const wrapper of cardEl.querySelectorAll('.property-value-wrapper')) {
       wrapper.scrollLeft = 0;
     }
   };

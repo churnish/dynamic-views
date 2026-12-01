@@ -4,10 +4,9 @@
  * Those regions are "opaque": syntax written inside one is literal text.
  *
  * Both the card image extractor and the text preview stripper need the same
- * answer to "is this position inside a comment?", and they answered it
- * differently before this module existed: the extractor scanned positions, the
- * stripper ran regexes. They disagreed on adjacent delimiters (`<!-- %% -->`)
- * and on delimiters inside indented code. One implementation, one answer.
+ * answer to "is this position inside a comment?". A positional scan and regexes
+ * disagree on adjacent delimiters (`<!-- %% -->`) and on delimiters inside
+ * indented code. One implementation, one answer.
  */
 
 /** A half-open span of the source: `start` inclusive, `end` exclusive. */
@@ -192,7 +191,7 @@ function findIndentedCodeBlocks(
  *
  * Deliberately line-bounded, which is stricter than Obsidian. A real code span
  * does cross a soft line break — `` `a\nb` `` renders as one `<code>` element —
- * but it cannot cross a *block* boundary, and modelling where blocks begin is a
+ * but it cannot cross a *block* boundary, and modeling where blocks begin is a
  * far larger job than this buys. Line-bounded fails safe: the worst case is a
  * multi-line span whose backticks stay visible, whereas allowing line breaks
  * lets one unpaired backtick swallow the headings, lists, and tables after it.

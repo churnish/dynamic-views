@@ -35,9 +35,9 @@ export function getConfigBaseFile(
  *
  * `planViewConfigRepair()` stamps `newView: false` the first time it initializes a view, so any other value — absent or `true` — means the view has never been through that pass.
  *
- * Takes a key reader rather than an object so a plain config record and a live `BasesViewConfig` answer through one predicate. Three hand-written copies drifted apart before this existed.
+ * Takes a key reader rather than an object so a plain config record and a live `BasesViewConfig` answer through one predicate, not hand-written copies, which drift apart.
  *
- * Transitional: a view written before `newView` carries the retired `id`, and that is the only evidence it was already initialized — without the clause every existing view reads as new after upgrade, re-seeding cleared titles and stamping the template over chosen settings. Remove the clause once views written before `newView` have been opened by a build that persists the stamp (`planViewConfigRepair`): the repair no longer deletes `id`, so its presence cannot tell which views remain.
+ * Transitional: a view written before `newView` carries the retired `id`, and that is the only evidence it was already initialized — without the clause every existing view reads as new after upgrade, re-seeding cleared titles and stamping the template over chosen settings. Remove the clause once views written before `newView` have been opened by a build that persists the stamp (`planViewConfigRepair`): the repair leaves `id` in place, so its presence cannot tell which views remain.
  */
 export function isUninitializedViewRecord(
   readKey: (key: string) => unknown

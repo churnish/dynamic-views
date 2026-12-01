@@ -35,7 +35,7 @@ function cutLinkKindOf(link: Element): CutLinkKind {
   return link.classList.contains('is-unresolved') ? 'unresolved' : 'internal';
 }
 
-/** The kind of link the ellipsis of a truncated `.property-content` cuts into, or null when it cuts plain text. Layout reads only, so a gradient pass can take it under the layout its width reads already forced. */
+/** The kind of link the ellipsis of a truncated `.property-value` cuts into, or null when it cuts plain text. Layout reads only, so a gradient pass can take it under the layout its width reads already forced. */
 export function readCutLinkKind(content: HTMLElement): CutLinkKind | null {
   const linkEls = content.querySelectorAll<HTMLElement>(
     'a.internal-link, a.external-link'

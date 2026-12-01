@@ -4,6 +4,8 @@ import {
   applyCardColorOverrides,
   applyColorSetting,
   clearColorSetting,
+  colorCustomMarkerClass,
+  colorCustomVar,
   colorPropertyClass,
   colorPropertyMarkerClass,
   colorPropertyName,
@@ -17,9 +19,7 @@ import { VALID_VIEW_VALUES } from '../../src/core/view-validation';
 import { VIEW_DEFAULTS } from '../../src/constants';
 import type { ResolvedSettings, SettingsTemplate } from '../../src/types';
 
-// applyColorSetting screens custom values through isCssColor, and the shared
-// setup stub rejects everything. Recognise the shapes these tests use so the
-// screen passes what it should and still rejects prose.
+// applyColorSetting screens custom values through isCssColor, and the shared setup stub rejects everything. Recognize the shapes these tests use so the screen passes what it should and still rejects prose.
 const realSupports = (globalThis as { CSS?: { supports?: unknown } }).CSS
   ?.supports;
 beforeAll(() => {
@@ -313,7 +313,7 @@ describe('applyColorSetting — Property', () => {
       true
     );
     expect(
-      el.style.getPropertyValue('--dynamic-views-card-background-color-custom')
+      el.style.getPropertyValue('--dynamic-views-card-background-custom')
     ).toBe('#aabbcc');
   });
 
@@ -400,8 +400,11 @@ describe('applyCardColorOverrides', () => {
 
   it('never writes a variable for a setting with no propertyKey', () => {
     const el = makeEl();
-    applyCardColorOverrides(el, undefined);
-    expect(el.getAttribute('style')).toBeNull();
+    applyCardColorOverrides(el, { [colorPropertyVar(shadowDepth)]: '#ff0000' });
+    expect(el.style.getPropertyValue(colorPropertyVar(shadowDepth))).toBe('');
+    expect(el.classList.contains(colorPropertyMarkerClass(shadowDepth))).toBe(
+      false
+    );
   });
 });
 
@@ -444,10 +447,27 @@ describe('clearColorSetting', () => {
 });
 
 describe('VIEW_COLOR_SETTINGS table', () => {
-  it('gives every custom-capable setting both a key and a variable', () => {
+  // The marker says the Custom field holds a color, so a setting with no Custom field has nothing to mark
+  it('marks Custom only on a setting with a Custom field', () => {
     for (const setting of [...VIEW_COLOR_SETTINGS, VIEW_BACKGROUND_SETTING]) {
-      expect(!!setting.customKey).toBe(!!setting.customVar);
+      if (setting.marksCustom) expect(setting.customKey).toBeDefined();
     }
+  });
+
+  // The names the stylesheet reads, spelled out so a change to the derivation fails here
+  it('derives each custom variable and marker from the stem', () => {
+    expect(colorCustomVar(cardBackground)).toBe(
+      '--dynamic-views-card-background-custom'
+    );
+    expect(colorCustomVar(VIEW_BACKGROUND_SETTING)).toBe(
+      '--dynamic-views-view-background-custom'
+    );
+    expect(colorCustomMarkerClass(shadowColor)).toBe(
+      'has-card-shadow-color-custom'
+    );
+    expect(colorCustomMarkerClass(VIEW_BACKGROUND_SETTING)).toBe(
+      'has-view-background-custom'
+    );
   });
 
   // The type check catches a missing entry at compile time, since PresetSettingKey is a subset of VALID_VIEW_VALUES's keys; this guards the runtime table against a cast or an `as const` regression, which would leave the dropdown validating against nothing and classGroup throwing.

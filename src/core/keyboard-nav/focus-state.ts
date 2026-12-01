@@ -5,12 +5,12 @@
  * - "DOM focus": The browser's native focus (document.activeElement)
  * - "Visible focus": When isKeyboardNavActive(container) is true, showing focus ring via CSS
  *
- * A card can have DOM focus without visible focus (e.g., after mouse click).
- * Visible focus requires explicit activation via keyboard interaction.
+ * A card can have DOM focus without visible focus (e.g., after mouse click). Visible focus requires explicit activation via keyboard interaction.
  */
 
 import { parseCssTimeMs } from '../../utils/css-time';
 import { getOwnerWindow } from '../../utils/owner-window';
+import { isViewerDismissing } from '../viewer-dismissal';
 import { cancelPendingRevealWithin } from './card-reveal';
 import { CARD_CLASS, CARD_SELECTOR } from './selectors';
 
@@ -58,32 +58,19 @@ export function readKeyboardNavHold(container: HTMLElement): {
   };
 }
 
-/** Class mirroring the container's active state so CSS can see it.
- *  The focus ring cannot key on `:focus-visible`: WebKit does not carry that
- *  state across a script-driven `focus()`, so arrow navigation — which is
- *  nothing but script-driven focus — drew no ring on iPadOS at all, except on
- *  cards at a grid edge where the arrow found no neighbor and focus never
- *  moved. Chromium carries it, which is why desktop looked correct. */
+/** Class mirroring the container's active state so CSS can see it. The focus ring cannot key on `:focus-visible`: WebKit does not carry that state across a script-driven `focus()`, so arrow navigation — which is nothing but script-driven focus — drew no ring on iPadOS at all, except on cards at a grid edge where the arrow found no neighbor and focus never moved. Chromium carries it, which is why desktop looked correct. */
 const KEYBOARD_NAV_CLASS = 'dynamic-views-keyboard-nav';
 
-/** Marks the window in which the ring is allowed to animate. The ring and the
- *  card border share one box-shadow on `.card::after`, so the CSS cannot give
- *  them separate timings — it suppresses the shared transition for as long as
- *  navigation is running, and this class lifts the suppression for the fade IN.
- *  The fade OUT needs no marker: deactivation removes KEYBOARD_NAV_CLASS, which
- *  stops the suppressing rule matching at all. */
+/** Marks the window in which the ring is allowed to animate. The ring and the card border share one box-shadow on `.card::after`, so the CSS cannot give them separate timings — it suppresses the shared transition for as long as navigation is running, and this class lifts the suppression for the fade IN. The fade OUT needs no marker: deactivation removes KEYBOARD_NAV_CLASS, which stops the suppressing rule matching at all. */
 const RING_FADE_CLASS = 'dynamic-views-keyboard-nav-fading';
 
-/** Fallback for the fade window when the duration custom property is missing or
- *  unparseable — the same 140ms the stylesheet falls back to. */
+/** Fallback for the fade window when the duration custom property is missing or unparseable — the same 140ms the stylesheet falls back to. */
 const RING_FADE_FALLBACK_MS = 140;
 
 /** Ceiling on a completed delete's hold, in case its render never replaces the container. Counted from the prompt settling, never from the keypress: Obsidian can follow the confirmation with a second prompt about unlinked attachments, and a ceiling that ran out while the user read the first let the second one's focusout switch navigation off. */
 const NAV_DELETE_HOLD_MS = 2000;
 
-/** The ring's fade length, in milliseconds, as the stylesheet resolves it. Read
- *  from the container rather than hardcoded so a theme overriding Obsidian's
- *  `--anim-duration-fast` moves the JS window with it. */
+/** The ring's fade length, in milliseconds, as the stylesheet resolves it. Read from the container rather than hardcoded so a theme overriding Obsidian's `--anim-duration-fast` moves the JS window with it. */
 function readRingFadeMs(container: HTMLElement): number {
   const fadeMs = parseCssTimeMs(
     getOwnerWindow(container)
@@ -93,8 +80,7 @@ function readRingFadeMs(container: HTMLElement): number {
   return fadeMs !== null && fadeMs > 0 ? fadeMs : RING_FADE_FALLBACK_MS;
 }
 
-/** Single writer for keyboard-nav visibility: the state drives JS decisions,
- *  the class drives the ring, and they must never disagree. */
+/** Single writer for keyboard-nav visibility: the state drives JS decisions, the class drives the ring, and they must never disagree. */
 export function setKeyboardNavActive(
   container: HTMLElement | null,
   active: boolean,
@@ -107,24 +93,17 @@ export function setKeyboardNavActive(
   container.classList.toggle(KEYBOARD_NAV_CLASS, active);
   if (active === wasActive) return;
 
-  // `window`, NOT getOwnerWindow(container): a timer scheduled on a popout window
-  // dies with that window, so its callback silently never runs. Timers are
-  // process-level and fire wherever they were scheduled from, so the main window
-  // is both correct and safe — see docs/patterns/popout-window-safety.md.
+  // `window`, NOT getOwnerWindow(container): a timer scheduled on a popout window dies with that window, so its callback silently never runs. Timers are process-level and fire wherever they were scheduled from, so the main window is both correct and safe — see docs/patterns/popout-window-safety.md.
   window.clearTimeout(state.ringFadeTimer);
   state.ringFadeTimer = undefined;
-  // Moving the ring between cards never reaches here — the flag is already true
-  // — so only the ring's first appearance opens a fade window. Removing the
-  // class mid-transition would cancel the fade, so the window outlasts it.
+  // Moving the ring between cards never reaches here — the flag is already true — so only the ring's first appearance opens a fade window. Removing the class mid-transition would cancel the fade, so the window outlasts it.
   if (!active) {
     container.classList.remove(RING_FADE_CLASS);
     // A ring switched off has nothing left to reveal, so Escape, a click or focus leaving the view stops this view's pending scroll and correction from pulling the pane after a card the user has left. Another view's reveal is not this one's to stop.
     cancelPendingRevealWithin(container);
     return;
   }
-  // A ring restored under the user rather than summoned by them must not fade in:
-  // after a delete the successor card is already where the eye is, and animating
-  // reads as a second event.
+  // A ring restored under the user rather than summoned by them must not fade in: after a delete the successor card is already where the eye is, and animating reads as a second event.
   if (options?.animate === false) return;
   container.classList.add(RING_FADE_CLASS);
   state.ringFadeTimer = window.setTimeout(() => {
@@ -135,10 +114,7 @@ export function setKeyboardNavActive(
 
 /** Keep keyboard-nav visibility alive across a delete's focus churn.
  *
- *  A confirmation modal takes focus off the card, and that focusout carries a
- *  null relatedTarget, so the container's own handler would deactivate nav —
- *  leaving a canceled delete's card ringless once the modal hands focus back.
- *  Holds for as long as the prompt is open. The cancel path releases it; a completed delete's render replaces the container instead, so completion only starts a ceiling — see lapseKeyboardNavHold. */
+ *  A confirmation modal takes focus off the card, and that focusout carries a null relatedTarget, so the container's own handler would deactivate nav — leaving a canceled delete's card ringless once the modal hands focus back. Holds for as long as the prompt is open. The cancel path releases it; a completed delete's render replaces the container instead, so completion only starts a ceiling — see lapseKeyboardNavHold. */
 export function holdKeyboardNavAcrossDelete(
   container: HTMLElement | null
 ): void {
@@ -178,17 +154,14 @@ export function setCardRingHeld(card: HTMLElement, held: boolean): void {
   card.classList.toggle(RING_HELD_CLASS, held);
 }
 
-/** Whether an element holds DOM focus, or contains what does. Virtual scroll
- *  uses it to leave the focused card mounted. */
+/** Whether an element holds DOM focus, or contains what does. Virtual scroll uses it to leave the focused card mounted. */
 export function holdsFocus(el: HTMLElement | null): boolean {
   if (!el?.isConnected) return false;
   return el.contains(el.ownerDocument.activeElement);
 }
 
 /**
- * Initialize focus management on a container element.
- * Sets up focusout handler and initializes state.
- * Call this when container is created/re-created.
+ * Initialize focus management on a container element. Sets up focusout handler and initializes state. Call this when container is created/re-created.
  * @returns Cleanup function to remove handlers
  */
 export function initializeContainerFocus(container: HTMLElement): () => void {
@@ -204,8 +177,7 @@ export function initializeContainerFocus(container: HTMLElement): () => void {
 
   // Reset keyboard nav mode when focus leaves this view's cards
   const handleFocusout = (e: FocusEvent) => {
-    // A delete in flight has parked focus on one of its prompts, so this
-    // would strip the ring from a card the user may yet decide to keep.
+    // A delete in flight has parked focus on one of its prompts, so this would strip the ring from a card the user may yet decide to keep.
     if (state.deleteHold) return;
     const relatedTarget = e.relatedTarget as HTMLElement | null;
     // Only a card in THIS container keeps nav on: a card in another view is that view's to activate. `contains` rather than an `instanceof Node` test, which is false for a popout's elements; optional chaining on classList because a relatedTarget need not be an element.
@@ -217,22 +189,14 @@ export function initializeContainerFocus(container: HTMLElement): () => void {
     }
   };
 
-  // Tab-focus is the one keyboard path that does not go through an arrow key,
-  // so it needs its own activation. :focus-visible is used as an INPUT here,
-  // never as the ring's selector — as a selector it also fires for the focus
-  // that lands on a card when an image viewer is dismissed with Escape, which
-  // is a genuine key press the user did not aim at the card.
+  // Tab-focus is the one keyboard path that does not go through an arrow key, so it needs its own activation. :focus-visible is used as an INPUT here, never as the ring's selector — as a selector it also fires for the focus that lands on a card when an image viewer is dismissed with Escape, which is a genuine key press the user did not aim at the card.
   const handleFocusin = (e: FocusEvent) => {
     const card = (e.target as HTMLElement | null)?.closest?.<HTMLElement>(
       CARD_SELECTOR
     );
     if (!card) return;
-    if (card.dataset.viewerDismissing) return;
-    try {
-      if (!card.matches(':focus-visible')) return;
-    } catch {
-      return;
-    }
+    if (isViewerDismissing(card)) return;
+    if (!card.matches(':focus-visible')) return;
     setKeyboardNavActive(container, true);
   };
 

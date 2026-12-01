@@ -1,5 +1,8 @@
 @use 'card/poster';
 
+// The property box's height: one line of the row's own text, resolved where it's used so each row takes its own line height.
+$property-value-height: 1lh;
+
 .dynamic-views {
   .property-pair {
     display: flex;
@@ -21,14 +24,12 @@
     max-width: 100% !important;
   }
 
-  /* Meta-field: scrollable container */
+  /* Property field: the value wrapper inside it scrolls, never the field */
   .property {
     display: flex;
     align-items: center;
     min-width: 0;
     max-width: 100%;
-    overflow-x: visible; /* Field doesn't scroll, wrapper does */
-    scrollbar-width: none;
     position: relative;
     direction: ltr;
     color: var(--dynamic-views-text-faint);
@@ -40,20 +41,20 @@
   }
 
   /* Vertical layout when property names are on top */
-  .property.has-name {
+  .property.has-name-above {
     flex-direction: column;
     align-items: stretch;
-    overflow-x: visible; /* Override overflow - names should not scroll */
   }
 
-  /* Property names should never scroll */
-  .property.has-name .property-name {
+  /* Property names should never scroll. Capped at the row, where the name rule's ellipsis then shows: allowed to overflow, a long name pushed past the card and under the URL button. Clipped on the inline axis only — clipping both cuts ink above and below the line box (measured: ﷽, Tibetan stacks and stacked combining marks lost 1–4px) — and clip, not hidden, which would make a scroll container a selection drag could scroll sideways. A right-to-left name loses its start at the clip, as it would without the cap. */
+  .property.has-name-above .property-name-above {
     flex-shrink: 0;
-    overflow: visible;
+    max-width: 100%;
+    overflow-x: clip;
   }
 
   /* Property content wrapper - handles scrolling and masking */
-  .property-content-wrapper {
+  .property-value-wrapper {
     display: flex;
     min-width: 0;
     overflow-x: auto;
@@ -61,99 +62,41 @@
     position: relative;
   }
 
-  .property-content-wrapper::-webkit-scrollbar {
+  .property-value-wrapper::-webkit-scrollbar {
     display: none;
   }
 
   /* A checkbox value is one 14px box that never needs to scroll, and the scroll container clipped its focus ring, which app.css draws 2px outside the box, at the wrapper's left edge in every name position (measured) */
-  .property-content-wrapper.has-checkbox {
+  .property-value-wrapper.has-checkbox {
     overflow: visible;
   }
 
   /* For inline names: wrapper takes remaining space after name */
-  .property.has-name-inline .property-content-wrapper {
+  .property.has-name-inline .property-value-wrapper {
     flex: 1 1 0;
     min-width: 0;
   }
 
   /* For property names above or no property names: wrapper takes full width */
-  .property.has-name .property-content-wrapper,
-  .property:not(.has-name):not(.has-name-inline) .property-content-wrapper {
+  .property.has-name-above .property-value-wrapper,
+  .property:not(.has-name-above):not(.has-name-inline) .property-value-wrapper {
     width: 100%;
   }
 
-  /* Column: two equal halves. Left and Right lay out the pairs of a card wide enough to pair on the grid below instead. */
+  /* Two equal halves, so the second field of a pair starts at the half line. */
   .property-pair .property {
     flex: 1 1 0;
     max-width: 50%;
   }
 
-  /* Column: an unpaired row lines up with the left half. Left and Right pairs have no fixed half line to line up with, and stacked compact cards have no halves. .has-pairs limits this to containers holding a pair — without it, every row would be held to half width when pairing is off. */
-  &.dynamic-views-paired-property-column
-    .card:not(.compact-mode)
-    .card-properties.has-pairs
-    > .property {
+  /* An unpaired row lines up with the left half; stacked compact cards have no halves. .has-pairs limits this to containers holding a pair — without it, every row would be held to half width when pairing is off. */
+  .card:not(.compact-mode) .card-properties.has-pairs > .property {
     /* A pair half is half the line after the pair's gap, so a bare 50% overshoots the left half by half the gap */
     max-width: calc((100% - var(--size-4-3)) / 2);
   }
 
-  /* Left and Right: each column may shrink to zero but grows only to its value's natural width, and grid shares free space equally and freezes a column once its value fits — so both fit at natural width, one that fits in half keeps its width and the other takes the rest, and two that do not both get half. */
-  &:is(
-      .dynamic-views-paired-property-left,
-      .dynamic-views-paired-property-right
-    )
-    .card:not(.compact-mode)
-    .property-pair {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, max-content));
-    column-gap: var(--size-4-3);
-  }
-
-  &.dynamic-views-paired-property-left .card:not(.compact-mode) .property-pair {
-    justify-content: start;
-  }
-
-  &.dynamic-views-paired-property-right
-    .card:not(.compact-mode)
-    .property-pair {
-    justify-content: space-between;
-  }
-
-  /* The track sizes the field now, so the equal-halves cap would cut a value the grid gave more room */
-  &:is(
-      .dynamic-views-paired-property-left,
-      .dynamic-views-paired-property-right
-    )
-    .card:not(.compact-mode)
-    .property-pair
-    .property {
-    max-width: none;
-  }
-
-  /* Right: the right field mirrors, value then inline name, so both sit against the card edge. A value narrower than its field (a wider name above it) hugs that edge through an auto margin rather than justify-content: flex-end, which would push an overflowing value's start out of scroll reach; the margin collapses to 0 instead. */
-  &.dynamic-views-paired-property-right
-    .card:not(.compact-mode)
-    .property-pair
-    .pair-right {
-    .property-content-wrapper {
-      order: 1;
-    }
-
-    .property-name-inline {
-      order: 2;
-    }
-
-    .property-name {
-      text-align: right;
-    }
-
-    .property-content {
-      margin-left: auto;
-    }
-  }
-
   /* Property name (above mode) */
-  .property-name {
+  .property-name-above {
     font-weight: var(--dynamic-views-font-weight);
     font-size: var(--dynamic-views-font-ui-smaller);
     color: var(--dynamic-views-text-faint);
@@ -162,7 +105,7 @@
     text-overflow: ellipsis;
   }
 
-  /* Property name inline - as sibling of property-content */
+  /* Property name inline - as sibling of property-value */
   .property-name-inline {
     font-weight: var(--dynamic-views-font-weight);
     font-size: var(--dynamic-views-font-ui-smaller);
@@ -171,9 +114,20 @@
     flex-shrink: 0;
     z-index: 2;
     background: inherit;
-    min-height: var(--dynamic-views-property-content-height, 1lh);
-    display: flex;
-    align-items: center;
+    min-height: $property-value-height;
+  }
+
+  /* An inline name takes at most 80% of its row and ends in an ellipsis, so a very long one cannot push its value off the card or run under the URL button. */
+  /* A block, not a flex box: on a flex label text-overflow draws no ellipsis, its text being an anonymous flex item (measured). align-content: center keeps the vertical centering a block can do, as the Truncate rule does for .property-value; the label's minimum height, $property-value-height, is one line, so flex centering would center nothing (measured: boxes identical to a child-span version in 128 states, and to a flex label for ordinary names). */
+  /* (0,4,0), to outrank the Open files from title rule in _text-selection.scss (width: fit-content; max-width: 100%, (0,3,0)), without which the cap never arrived in that mode. */
+  /* overflow-x: clip, not hidden: a hidden box is a scroll container, and a selection drag scrolled the name sideways (measured, scrollLeft sticks). Inline axis only, for the ink reason the names-above rule gives; the ellipsis still draws (Chromium 150, Safari 27.2). */
+  /* The label carries dir="auto" (renderPropertyContent in shared-renderer.ts), so a right-to-left name keeps its start and the ellipsis cuts its end in both engines: in the row's direction: ltr it lost its first letters to the clip, and unicode-bidi: plaintext fixes that in Chromium only, WebKit placing the ellipsis by the computed direction (measured, Safari 27.2). Every inline label matches this rule: it is always a direct child of a has-name-inline row. */
+  .property.has-name-inline > .property-name-inline {
+    display: block;
+    align-content: center;
+    max-width: 80%;
+    overflow-x: clip;
+    text-overflow: ellipsis;
   }
 }
 
@@ -208,13 +162,13 @@
     }
   }
 
-  /* Scoped to the property rows: a property-driven subtitle also renders .property-content and takes the subtitle's weight instead. Tags inherit this weight through their `all: unset` reset. */
-  .card-properties .property-content {
+  /* Scoped to the property rows: a property-driven subtitle also renders .property-value and takes the subtitle's weight instead. Tags inherit this weight through their `all: unset` reset. */
+  .card-properties .property-value {
     font-weight: var(--dynamic-views-font-weight);
   }
 
   /* Timestamp wrapper - flex container for icon positioning */
-  .property-content > span.has-timestamp-icon {
+  .property-value > span.has-timestamp-icon {
     display: inline-flex;
     align-items: center;
     gap: 0;
@@ -268,12 +222,12 @@
     height: 1lh;
   }
 
-  /* Preserve whitespace in text spans within flex containers. No :not() arms: links and tags are always `a`, so they filtered nothing, and at (0,2,1) this stays below every subtitle white-space rule in card/_title-area.scss, which loads earlier and must win whether the subtitle wraps or holds to one line. */
+  /* Preserve whitespace in text spans within flex containers. No :not() arms: links and tags are always `a`, so they would filter nothing, and at (0,2,1) this stays below every subtitle white-space rule in card/_title-area.scss, which loads earlier and must win whether the subtitle wraps or holds to one line. */
   .text-wrapper > span {
     white-space: pre;
   }
 
-  /* Path segment groups are atomic so a wrapping path never splits a segment from its separator. (Path segments are no longer draggable; an older note tied this to filename drag.) */
+  /* Path segment groups are atomic so a wrapping path never splits a segment from its separator. */
   .path-wrapper > span,
   .path-segment-wrapper {
     display: inline-block;
@@ -290,7 +244,7 @@
 
   .path-separator {
     color: inherit;
-    padding: 0 var(--dynamic-views-separator-spacing);
+    padding: 0 var(--dynamic-views-path-separator-padding);
     -webkit-user-select: none;
     user-select: none;
     opacity: 0.5;
@@ -304,7 +258,7 @@
 }
 
 /* Over an image, the path and list separators fade through their own color instead of through element opacity, at the same 70% that --dynamic-views-text-faint uses. Poster and backdrop composite card text over a photograph, and element opacity blends the glyph with whatever pixels sit behind it rather than with the text around it — so a separator read as a different weight from the faint text beside it depending on the image. A color alpha fades the glyph against the text it belongs to, which is what makes the two match. */
-/* currentColor on the `color` property itself resolves to the INHERITED color, so each separator lands at 70% of its own property's text — color presets are honoured for free, and this stays 70% of that rather than a fixed faint token. Keep this in step with the faint alpha in overlay-text-colors(): the two are matched on purpose, and a separator a step lighter than the faint text beside it is the mismatch this rule exists to prevent. */
+/* currentColor on the `color` property itself resolves to the INHERITED color, so each separator lands at 70% of its own property's text — color presets are honored for free, and this stays 70% of that rather than a fixed faint token. Keep this in step with the faint alpha in overlay-text-colors(): the two are matched on purpose, and a separator a step lighter than the faint text beside it is the mismatch this rule exists to prevent. */
 /* opacity: 1 is load-bearing: without it the generic 0.5 rules that .path-separator and .list-separator each carry still apply and the two dims multiply. */
 /* The two classes are nested as children rather than written as a trailing :is() list. Blink buckets a rule by its rightmost compound and only descends into :is() when the list is a single complex selector, so a bare multi-argument :is() with no class beside it lands the rule in the universal bucket, where it is tested against every element of every style recalc in every document. Specificity is unchanged: :is() scores its heaviest argument, and each arm is one class. The :is() on .card is fine — a non-rightmost :is() does not affect bucketing. */
 .dynamic-views
@@ -347,21 +301,16 @@
   }
 }
 
-/* Paired property layout */
+/* Property values: the value box every row and pair field shares, and what it holds */
 .dynamic-views {
-  /* Odd fields (left side) - left-aligned names */
-  .property-pair .pair-left .property-name {
-    text-align: left;
-  }
-
-  /* Universal property-content wrapper */
-  .property-content {
+  /* Universal property-value wrapper */
+  .property-value {
     display: flex;
     align-items: center;
     gap: var(--size-2-2);
     flex-shrink: 0;
     white-space: nowrap;
-    min-height: var(--dynamic-views-property-content-height, 1lh);
+    min-height: $property-value-height;
     color: inherit;
     min-width: 0;
     flex: 0 0 auto;
@@ -369,19 +318,19 @@
   }
 
   /* Empty value marker styling - 0.6 opacity of property value color */
-  .property-content > span.empty-value-marker {
+  .property-value > span.empty-value-marker {
     color: inherit;
     opacity: 0.6;
   }
 
   /* Checkbox property - remove extra padding */
-  .property-content > .metadata-input-checkbox {
+  .property-value > .metadata-input-checkbox {
     margin: 0;
     padding: 0;
   }
 
   /* Neutralizes Obsidian's own app.css .list-item — display: flex, vertical margins and a gap — whose class name these items share. Inline, the vertical margins no longer move the line and the gap has no flex box to act on. The wrapper, its spans and the separators need no rule: they are spans, inline already. */
-  .property-content .list-item {
+  .property-value .list-item {
     display: inline;
   }
 
@@ -394,7 +343,7 @@
   .property-image {
     /* image() property values, in rows, list items and the subtitle */
     /* The row's own box, so a value never grows the row */
-    height: var(--dynamic-views-property-content-height, 1lh);
+    height: $property-value-height;
     width: auto;
     /* Cap the width wherever the content box has a definite width (a truncating row, the subtitle); a scrolling row sizes to its content, so there the row scrolls instead */
     max-width: 100%;
@@ -413,7 +362,7 @@
     /* icon() property values: the timestamp icon's box, in the current text color */
     display: inline-flex;
     align-items: center;
-    height: var(--dynamic-views-property-content-height, 1lh);
+    height: $property-value-height;
     /* Without it a line holding only an icon grows past one row in standards-mode documents, as an image does (measured 18.8px against 16.9px) */
     vertical-align: top;
 
@@ -425,36 +374,14 @@
   }
 
   /* html() property values (renderHtmlValue), in rows and list items: the row's own box, so headings, inline font sizes and leftover blocks never grow the row (measured: `<h1>` 25.2px, an inline 40px font 52px, against 16.9px with the guard). overflow-y: clip rather than hidden: hidden computes overflow-x to auto and makes the row a scroll container (measured), where clip holds with Truncate long properties on and off. */
-  .property-content.has-html-value {
-    block-size: var(--dynamic-views-property-content-height, 1lh);
+  .property-value.has-html-value {
+    block-size: $property-value-height;
     overflow-y: clip;
   }
 
   .list-wrapper > .list-entry-picture-gap {
     /* A picture carries no separator on either side, so this gap alone spaces it from its neighbor. Trailing, so wrapped subtitle lines stay flush left, at the cost of a line breaking up to 4px early; logical, so right-to-left subtitles get it between their pictures. */
     margin-inline-end: var(--size-2-2);
-  }
-
-  /* Odd fields (left side) */
-  .property-pair .pair-left .property-content {
-    justify-content: flex-start;
-  }
-
-  /* Stacked layout (unpaired properties are direct children of card-properties) */
-  .card-properties > .property .property-content {
-    justify-content: flex-start;
-  }
-
-  /* Hide scrollbar for side-by-side fields */
-  .property-pair .property::-webkit-scrollbar {
-    display: none;
-  }
-}
-
-/* Hide empty fields */
-.dynamic-views {
-  .property:empty {
-    display: none;
   }
 }
 
@@ -534,7 +461,7 @@
   /* The row's own box, as an image() value takes. pointer-events: none because the card's image viewer guard refuses a click on a picture, so the press would otherwise not open the note. */
   img,
   svg {
-    max-block-size: var(--dynamic-views-property-content-height, 1lh);
+    max-block-size: $property-value-height;
     inline-size: auto;
     vertical-align: bottom;
     pointer-events: none;
@@ -543,7 +470,7 @@
   /* As img and svg, but keeping their own width: inline-size: auto collapses a gauge to zero (measured 130 → 0px) */
   progress,
   meter {
-    max-block-size: var(--dynamic-views-property-content-height, 1lh);
+    max-block-size: $property-value-height;
     vertical-align: bottom;
     pointer-events: none;
   }
@@ -569,7 +496,7 @@
 }
 
 /* The image area sizes its text by the text's width measured in its own font, so every element that would draw in another font, size or box takes the span's, and the text measured is the text drawn (measured: `<kbd>Ctrl</kbd> + <kbd>P</kbd>` and `<code>` overflowed the fitted size). Not the `font` shorthand, which also resets weight and style (measured: `<b>` drew at 400). */
-.dynamic-views .dynamic-views-image-emoji .dynamic-views-html-value {
+.dynamic-views .dynamic-views-image-text .dynamic-views-html-value {
   code,
   kbd,
   samp,
@@ -599,13 +526,13 @@
 
 /* Truncate long values: a value that does not fit stops at the field's edge instead of scrolling. Scoped to .card-properties: the subtitle reuses this structure and keeps its own one-line rules in card/_title-area.scss. Every arm is (0,4,1) or more, above the (0,2,0) standard rules and the (0,2,0) compact container query wrap. */
 body.dynamic-views-truncate-property-values .dynamic-views .card-properties {
-  /* No longer a scroller, and no clip of its own: .property-content below clips the value and never outgrows the wrapper. Visible rather than hidden keeps each row at one scroll container instead of two. */
-  .property-content-wrapper {
+  /* No longer a scroller, and no clip of its own: .property-value below clips the value and never outgrows the wrapper. Visible rather than hidden keeps each row at one scroll container instead of two. */
+  .property-value-wrapper {
     overflow-x: visible;
   }
 
-  /* The one box that clips and draws the ellipsis. A block, because text-overflow acts only on a block's own line boxes, so the value inside is laid out inline — one ellipsis at the true end of a value that mixes text and links. Clipping here rather than deeper keeps scrollWidth reporting the whole value, which the scroll gradient pass reads to set each row's fade for when the setting is turned off again — the icon timestamp below is the one exception. The standard .property-content rule's min-width: 0 lets the block shrink to the wrapper, so the wrapper's own justify-content places a value that fits, and one that overflows fills the wrapper anyway. align-content centers a block-level checkbox as the flex centering did. */
-  .property-content {
+  /* The one box that clips and draws the ellipsis. A block, because text-overflow acts only on a block's own line boxes, so the value inside is laid out inline — one ellipsis at the true end of a value that mixes text and links. Clipping here rather than deeper keeps scrollWidth reporting the whole value, which the scroll gradient pass reads to set each row's fade for when the setting is turned off again — the icon timestamp below is the one exception. The standard .property-value rule's min-width: 0 lets the block shrink to the wrapper, so the wrapper's own justify-content places a value that fits, and one that overflows fills the wrapper anyway. align-content centers a block-level checkbox as the flex centering did. */
+  .property-value {
     display: block;
     flex-shrink: 1;
     overflow: hidden;
@@ -614,22 +541,22 @@ body.dynamic-views-truncate-property-values .dynamic-views .card-properties {
   }
 
   /* A checkbox has no text to cut, and this clip would take its focus ring's outer strip */
-  .has-checkbox > .property-content {
+  .has-checkbox > .property-value {
     overflow: visible;
   }
 
   /* The ellipsis paints with the block's text fill, so the block takes the color of the link the cut lands in and the value's wrappers reset theirs. color stays untouched, so every Property value color option holds. */
   /* The ellipsis keeps the resting link color while the link is hovered, deliberately: nothing hover-driven reaches the block. */
-  .property-content.cut-in-internal-link {
+  .property-value.cut-in-internal-link {
     -webkit-text-fill-color: var(--dynamic-views-link-color);
   }
 
-  .property-content.cut-in-external-link {
+  .property-value.cut-in-external-link {
     -webkit-text-fill-color: var(--dynamic-views-link-external-color);
   }
 
   /* An unresolved link dims through its own opacity, which never reaches the block's ellipsis, so the fill carries that alpha instead */
-  .property-content.cut-in-unresolved-link {
+  .property-value.cut-in-unresolved-link {
     -webkit-text-fill-color: color-mix(
       in srgb,
       var(--dynamic-views-link-unresolved-color)
@@ -639,7 +566,7 @@ body.dynamic-views-truncate-property-values .dynamic-views .card-properties {
   }
 
   /* An html value's own anchors carry internal-link or external-link, so its span resets too, or all its text would take the link color when the cut lands in one (measured -webkit-text-fill-color 92,92,92 → 138,92,245) */
-  .property-content:is(
+  .property-value:is(
     .cut-in-internal-link,
     .cut-in-external-link,
     .cut-in-unresolved-link
@@ -658,13 +585,13 @@ body.dynamic-views-truncate-property-values .dynamic-views .card-properties {
     display: inline;
   }
 
-  /* Tag pills are atomic, so they are clipped at the field's edge with no ellipsis. The compact container query sets this row wrapping, and as a block-level box filling .property-content it would now wrap. */
+  /* Tag pills are atomic, so they are clipped at the field's edge with no ellipsis. The compact container query sets this row wrapping, and as a block-level box filling .property-value it would now wrap. */
   .tags-wrapper {
     flex-wrap: nowrap;
   }
 
-  /* The icon lays out beside the date through flex, and the optical offset is measured against that layout, so the wrapper stays inline-flex. Capped at the line so it is never hidden whole, and top-aligned: its baseline is the icon's bottom edge, which would lift it out of the line. The date ellipsizes instead — the one value clipped below .property-content, so its scrollWidth reads the cut width and the gradient pass run while this is on marks it not scrollable; the pass the settings listener runs when this is turned off restores its fade. */
-  .property-content > span.has-timestamp-icon {
+  /* The icon lays out beside the date through flex, and the optical offset is measured against that layout, so the wrapper stays inline-flex. Capped at the line so it is never hidden whole, and top-aligned: its baseline is the icon's bottom edge, which would lift it out of the line. The date ellipsizes instead — the one value clipped below .property-value, so its scrollWidth reads the cut width and the gradient pass run while this is on marks it not scrollable; the pass the settings listener runs when this is turned off restores its fade. */
+  .property-value > span.has-timestamp-icon {
     max-width: 100%;
     vertical-align: top;
   }
@@ -676,7 +603,7 @@ body.dynamic-views-truncate-property-values .dynamic-views .card-properties {
   }
 
   /* Block-level so align-content centers it: inline, its baseline would sit it on the text baseline and lift it off center */
-  .property-content > .metadata-input-checkbox {
+  .property-value > .metadata-input-checkbox {
     display: block;
   }
 }
@@ -686,11 +613,11 @@ body.dynamic-views-truncate-property-values
   .dynamic-views
   #{poster.$over-image-card}
   .card-properties {
-  .property-content:is(.cut-in-internal-link, .cut-in-external-link) {
+  .property-value:is(.cut-in-internal-link, .cut-in-external-link) {
     -webkit-text-fill-color: currentColor;
   }
 
-  .property-content.cut-in-unresolved-link {
+  .property-value.cut-in-unresolved-link {
     -webkit-text-fill-color: color-mix(
       in srgb,
       currentColor calc(var(--dynamic-views-link-unresolved-opacity) * 100%),

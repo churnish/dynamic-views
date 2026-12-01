@@ -98,7 +98,7 @@
 // Background-color for body/app-container/workspace is applied via
 // applyBackgroundInlines() — the leaf-scoped class can't reach ancestors.
 
-// iOS + Android: mask-image on .workspace-split.mod-root is managed via inline styles in JS (hide swaps in an opaque gradient, show swaps the cached gradient back, a settle or unmount removes it). Previously used a CSS :has() selector here, but :has() upward invalidation kills iOS momentum scroll — WebKit re-evaluates ancestor :has() during compositor scroll, preventing UIScrollView from resuming. Can't use CSS custom property because the restore value (Obsidian's gradient) is unknown.
+// iOS + Android: mask-image on .workspace-split.mod-root is managed via inline styles in JS (hide swaps in an opaque gradient, show swaps the cached gradient back, a settle or unmount removes it). Not a CSS :has() selector: :has() upward invalidation kills iOS momentum scroll — WebKit re-evaluates ancestor :has() during compositor scroll, preventing UIScrollView from resuming. Can't use CSS custom property because the restore value (Obsidian's gradient) is unknown.
 
 // Android: ::after hidden by default during full-screen-active; shown via
 // data-dynamic-views-show attribute during show transition.
@@ -337,8 +337,8 @@ $lift-scroller-motion: transform 300ms ease-in-out;
   pointer-events: none !important;
 }
 
-// Spacer: in-flow element inside scrollEl that replaces the transform bridge
-// on Android. Height changes absorbed by overflow-anchor. Must be excluded
+// Spacer: Android's in-flow element inside scrollEl. Height changes
+// absorbed by overflow-anchor. Must be excluded
 // from anchor selection so the container (cards) is the anchor target.
 .dynamic-views-spacer {
   overflow-anchor: none;

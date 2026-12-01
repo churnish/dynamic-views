@@ -192,8 +192,8 @@ describe('planViewConfigRepair', () => {
     expect(result.cardSize).toBe(400);
   });
 
-  // Both left VIEW_DEFAULTS, so RETIRED_VIEW_KEYS lists them and the generic
-  // filter strips them with every other key an earlier version wrote.
+  // RETIRED_VIEW_KEYS lists both, so the generic filter strips them with every
+  // other retired key.
   it('strips the retired display toggles', () => {
     const result = repairedGrid({
       ...baseView,
@@ -242,9 +242,9 @@ describe('planViewConfigRepair', () => {
     expect(result.titleColor).toBe('normal');
   });
 
-  // The propertyNames default is now 'inline', in VIEW_DEFAULTS directly —
-  // an invalid value resets to it like any other enum, then the sparse pass
-  // drops the now-default-equal key exactly as it would for any other field.
+  // An invalid propertyNames resets to its VIEW_DEFAULTS default, 'inline',
+  // like any other enum, then the sparse pass drops the default-equal key
+  // exactly as it would for any other field.
   it('drops an invalid propertyNames, which resolves to the default', () => {
     const result = repairedGrid({
       ...baseView,
@@ -274,25 +274,6 @@ describe('planViewConfigRepair', () => {
     expect(result.imagePosition).toBe('top');
   });
 
-  // The invalid value resets to column, the default, which the sparse pass then strips
-  it('drops an invalid rightSidePropertyPosition', () => {
-    const result = repairedGrid({
-      ...baseView,
-      rightSidePropertyPosition: 'center',
-    });
-
-    expect(result).not.toHaveProperty('rightSidePropertyPosition');
-  });
-
-  it.each(['left', 'right'])(
-    'keeps a stored rightSidePropertyPosition of %s',
-    (rightSidePropertyPosition) => {
-      const result = repairedGrid({ ...baseView, rightSidePropertyPosition });
-
-      expect(result.rightSidePropertyPosition).toBe(rightSidePropertyPosition);
-    }
-  );
-
   it('removes keys matching VIEW_DEFAULTS (sparse cleanup)', () => {
     const result = repairedGrid({
       ...baseView,
@@ -304,7 +285,7 @@ describe('planViewConfigRepair', () => {
     expect(result.imageFormat).toBe('cover');
   });
 
-  // 'inline' is the plain VIEW_DEFAULTS default now, so 'hide' is a genuine
+  // 'inline' is the VIEW_DEFAULTS default, so 'hide' is a genuine
   // non-default choice and survives sparse cleanup like any other key;
   // titleLines: 2 still matches its own default and is still removed.
   it('preserves a non-default propertyNames while removing a default-equal key', () => {
@@ -447,6 +428,12 @@ describe('planViewConfigRepair', () => {
     });
 
     expect(result).not.toHaveProperty('titleProperty');
+  });
+
+  it('leaves a new view titleless when the template clears the title', () => {
+    const result = repairedGrid({}, { titleProperty: '' });
+
+    expect(result.titleProperty).toBe('');
   });
 
   it('lets a template title win over the seed', () => {
@@ -614,7 +601,7 @@ describe('planViewConfigRepair — card gap keys', () => {
   });
 
   // cardGap is dropped as sparse (matches its default); cardGapPhone is
-  // dropped as a retired key, since the phone gap is no longer a setting.
+  // dropped as a retired key.
   it('drops a default desktop gap and the retired phone gap', () => {
     const view = repairedGrid({ ...baseView, cardGap: 8, cardGapPhone: 6 });
 
@@ -793,7 +780,7 @@ describe('planViewConfigRepair — embedded height', () => {
     expect('embeddedHeight' in view).toBe(false);
   });
 
-  /** A view with no `newView` key has never been rendered, which is how planViewConfigRepair recognises a new one. */
+  /** A view with no `newView` key has never been rendered, which is how planViewConfigRepair recognizes a new one. */
   const newView = {};
 
   // Templates store the cap as a number, so injection writes the one type the

@@ -375,13 +375,13 @@ const MIN_ESTIMATE_SAMPLES = 3;
 export function hasCardImage(
   cardData: Pick<
     CardData,
-    'imageUrl' | 'imageColor' | 'imageIcon' | 'imageEmoji' | 'imageHtml'
+    'imageUrl' | 'imageColor' | 'imageIcon' | 'imageText' | 'imageHtml'
   >
 ): boolean {
   if (
     cardData.imageColor ||
     cardData.imageIcon ||
-    cardData.imageEmoji ||
+    cardData.imageText ||
     cardData.imageHtml
   ) {
     return true;

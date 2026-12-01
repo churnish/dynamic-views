@@ -14,6 +14,7 @@ import {
   markStaleResponsiveClasses,
 } from '../../src/core/content-visibility';
 import { COMPACT_BREAKPOINT } from '../../src/core/constants';
+import { rect } from '../helpers/scroll-port';
 import {
   hasStaleScrollGradients,
   initializeScrollGradientsForCards,
@@ -88,20 +89,6 @@ interface PinStub {
   syncVirtualScroll: () => void;
 }
 
-function rect(top: number, height: number, left: number, width: number) {
-  return {
-    top,
-    bottom: top + height,
-    left,
-    right: left + width,
-    width,
-    height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect;
-}
-
 function makeScrollEl(scrollTop: number): ScrollElStub {
   let value = scrollTop;
   return {
@@ -117,7 +104,7 @@ function makeScrollEl(scrollTop: number): ScrollElStub {
     paneWidth: PANE_WIDTH,
     writes: 0,
     getBoundingClientRect() {
-      return rect(0, PANE_HEIGHT, 0, this.paneWidth);
+      return rect(0, 0, this.paneWidth, PANE_HEIGHT);
     },
   };
 }
@@ -146,10 +133,10 @@ function makeView(options: {
         boxes.set(card, box);
         card.getBoundingClientRect = () =>
           rect(
-            box.top - scrollEl.scrollTop,
-            box.height,
             column * CARD_WIDTH,
-            CARD_WIDTH
+            box.top - scrollEl.scrollTop,
+            CARD_WIDTH,
+            box.height
           );
         el = card;
       }

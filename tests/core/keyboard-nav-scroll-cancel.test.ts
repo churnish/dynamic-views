@@ -22,7 +22,7 @@ describe('post-reveal correction cancellation', () => {
     // Side by side: ArrowRight from card 0 lands on card 1, whose bottom the
     // port clips, so its plan is 'nearest' — the reveal path that schedules a
     // correction synchronously, with no frame delay to drive in this test.
-    const { cards, rects } = makeGridRects(
+    const grid = makeGridRects(
       [
         { x: 0, y: 300 },
         { x: 100, y: 350, h: 100 },
@@ -34,10 +34,10 @@ describe('post-reveal correction cancellation', () => {
     const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
     const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
 
-    pressArrow('ArrowRight', cards[0], rects);
+    pressArrow('ArrowRight', grid, 0);
 
-    expect(cards[1].scrollIntoView).toHaveBeenCalledWith({
-      block: 'nearest',
+    expect(port.scrollTo).toHaveBeenCalledWith({
+      top: 50,
       behavior: 'smooth',
     });
     expect(setTimeoutSpy).toHaveBeenCalled();

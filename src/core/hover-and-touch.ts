@@ -6,6 +6,7 @@ import {
   TOUCH_PRESS_MIN_VISIBLE_MS,
   computeHoverScale,
 } from './constants';
+import { isViewerDismissing, VIEWER_ACTIVE_CLASS } from './viewer-dismissal';
 import { getOwnerWindow } from '../utils/owner-window';
 import { hasBodyClass } from '../utils/body-class';
 
@@ -36,9 +37,7 @@ export const SCRUB_SURFACE_SELECTOR =
 /**
  * Surfaces where touch navigates images instead of pressing the card.
  *
- * Slide-mode covers carry `card-cover-slide` rather than `multi-image`, so
- * both spellings belong here — listing only the latter let a Slide swipe hold
- * the press highlight for the whole gesture.
+ * Slide-mode covers carry `card-cover-slide` rather than `multi-image`, so both spellings belong here — listing only the latter let a Slide swipe hold the press highlight for the whole gesture.
  */
 const SWIPE_SURFACE_SELECTOR = `${SCRUB_SURFACE_SELECTOR}, .card-cover-slide`;
 
@@ -77,23 +76,20 @@ export function isTouchPointer(e: PointerEvent): boolean {
 }
 
 /**
- * Whether a pointer event may swipe a multi-image cover or thumbnail to
- * another image. On mobile, only a finger may swipe — a mouse, trackpad, or
- * pen already hover-scrubs the same surface there, and letting it swipe too
- * would fight the scrub. Off mobile, matches isTouchPointer exactly.
+ * Whether a pointer event may swipe a multi-image cover or thumbnail to another image. On mobile, only a finger may swipe — a mouse, trackpad, or pen already hover-scrubs the same surface there, and letting it swipe too would fight the scrub. Off mobile, matches isTouchPointer exactly.
  */
 export function canPointerSwipe(e: PointerEvent, mobile: boolean): boolean {
   if (mobile) return e.pointerType === 'touch';
   return isTouchPointer(e);
 }
 
-/** How long after the last touch lifts a mouse event still counts as synthesised from it — native's window. */
+/** How long after the last touch lifts a mouse event still counts as synthesized from it — the window native's image viewer shows. */
 const TOUCH_SYNTHESIS_WINDOW_MS = 400;
 
 /**
- * Whether a mouse event was synthesised from touch rather than made by a mouse, from the touches still down and the time since the last one lifted — native's test for a plain `MouseEvent`, which its image viewer's double-click handler uses to leave a double-tap to the touch path that already handled it.
+ * Whether a mouse event was synthesized from touch rather than made by a mouse, from the touches still down and the time since the last one lifted — as native's image viewer tells a plain `MouseEvent` apart, so the image viewer's double-click leaves a double-tap to the touch path that already handled it, as native's does.
  *
- * Native's `PointerEvent` branch is not ported: `dblclick` is a plain `MouseEvent` in both Chromium and WebKit (measured), so it is unreachable. Its third clause, a mouse event within 100ms of an iOS scroll, is moot for the image viewer: nothing scrolls under the full-window clone.
+ * No `PointerEvent` test: `dblclick` is a plain `MouseEvent` in both Chromium and WebKit (measured), so one would be unreachable. Native also ignores a mouse event within 100ms of an iOS scroll, which is moot for the image viewer: nothing scrolls under the full-window clone.
  */
 export function isTouchSynthesizedMouseEvent(
   touchesDown: number,
@@ -106,9 +102,7 @@ export function isTouchSynthesizedMouseEvent(
 export type InteractSource = 'hover' | 'press' | 'reveal';
 
 /**
- * One flag class per source. `interact-hover` predates the ownership model and
- * is read directly by CSS as the hover-only zoom gate, so it keeps its name —
- * the other two exist only as bookkeeping for the union below.
+ * One flag class per source. `interact-hover` is also read directly by CSS as the hover-only zoom gate — the other two exist only as bookkeeping for the union below.
  */
 const INTERACT_SOURCE_CLASSES: Record<InteractSource, string> = {
   hover: 'interact-hover',
@@ -121,17 +115,9 @@ const INTERACT_SOURCE_CLASS_LIST = Object.values(INTERACT_SOURCE_CLASSES);
 /**
  * Record one source's claim on a card and recompute `.interact` from all of them.
  *
- * `.interact` means "hovered OR pressed OR revealed", and the three sources run
- * concurrently: a tablet with a trackpad wires hover intent and touch press to
- * the same card, so a finger tap and a stationary trackpad pointer can hold the
- * card at once. Writing `.interact` directly makes every exit unconditional —
- * the tap's release strips the class while the pointer still hovers, and the
- * card cannot recover because setupHoverIntent's `hasMoved` latch only re-arms
- * on a pointerleave/pointerenter round trip. Deriving the class as the union of
- * the source flags is what makes each exit answer for its own source only.
+ * `.interact` means "hovered OR pressed OR revealed", and the three sources run concurrently: a tablet with a trackpad wires hover intent and touch press to the same card, so a finger tap and a stationary trackpad pointer can hold the card at once. Writing `.interact` directly makes every exit unconditional — the tap's release strips the class while the pointer still hovers, and the card cannot recover because setupHoverIntent's `hasMoved` latch only re-arms on a pointerleave/pointerenter round trip. Deriving the class as the union of the source flags is what makes each exit answer for its own source only.
  *
- * `.interact` is never written anywhere else. `interact-restore` is unrelated —
- * it suppresses transitions, it is not a source.
+ * `.interact` is never written anywhere else. `interact-restore` is unrelated — it suppresses transitions, it is not a source.
  */
 export function setInteractSource(
   el: Element,
@@ -148,11 +134,7 @@ export function setInteractSource(
 /**
  * Hover activation that requires a pointermove after pointerenter.
  *
- * A card scrolling under a stationary pointer fires pointerenter without the
- * user having aimed at anything, so entry alone is not intent — the move is.
- * Entry and move are filtered through isHoverPointer, so a finger never
- * activates this path. onDeactivate fires on pointerleave and re-arms the next
- * entry.
+ * A card scrolling under a stationary pointer fires pointerenter without the user having aimed at anything, so entry alone is not intent — the move is. Entry and move are filtered through isHoverPointer, so a finger never activates this path. onDeactivate fires on pointerleave and re-arms the next entry.
  */
 export function setupHoverIntent(
   el: HTMLElement,
@@ -197,7 +179,62 @@ export function setupHoverIntent(
   }
 }
 
-/** Touch press feedback: activates on pointerdown (touch/pen contact), deactivates on pointerup/cancel after TOUCH_PRESS_MIN_VISIBLE_MS. */
+/** What a card's hover intent drives besides its own hover source: run in subscription order on the first hover move after entry, and on the leave the intent honors. */
+export interface CardHoverSubscriber {
+  onActivate: () => void;
+  onDeactivate?: () => void;
+}
+
+/** One card's hover intent: the renderer's own end hook and the surfaces subscribed to it. */
+interface CardHoverRecord {
+  onEnd: () => void;
+  subscribers: CardHoverSubscriber[];
+}
+
+const cardHoverRecords = new WeakMap<HTMLElement, CardHoverRecord>();
+
+/** The card's one hover intent: claims and releases the hover source, runs `onStart`/`onEnd`, then fans out to every subscriber. The leave the open image viewer's overlay fires is not an end: the card keeps its hover source, and a Slide cover keeps its wheel listener, so a wheel gesture right after the image viewer closes still navigates. */
+export function setupCardHoverIntent(
+  cardEl: HTMLElement,
+  hooks: { onStart: () => void; onEnd: () => void },
+  signal: AbortSignal
+): void {
+  const record: CardHoverRecord = { onEnd: hooks.onEnd, subscribers: [] };
+  cardHoverRecords.set(cardEl, record);
+  setupHoverIntent(
+    cardEl,
+    () => {
+      // interact-hover is the hover-only half of interact, and setupHoverIntent filters every event through isHoverPointer, so reaching here proves a mouse or a pen in hover range — never a finger; image zoom keys on that class so the gate is the input, not the device: a tablet's trackpad zooms, a finger on that same tablet does not, because the press source never claims 'hover'.
+      setInteractSource(cardEl, 'hover', true);
+      hooks.onStart();
+      for (const subscriber of record.subscribers) subscriber.onActivate();
+    },
+    () => {
+      if (cardEl.classList.contains(VIEWER_ACTIVE_CLASS)) return;
+      endCardHover(cardEl);
+    },
+    signal
+  );
+}
+
+/** Subscribe to `cardEl`'s hover intent. A card with no intent wired (no hover-capable input) takes no subscriber, since nothing would ever run it. Every subscriber is made in the same render as the card's intent and shares its signal, so the list needs no removal. */
+export function subscribeCardHoverIntent(
+  cardEl: HTMLElement,
+  subscriber: CardHoverSubscriber
+): void {
+  cardHoverRecords.get(cardEl)?.subscribers.push(subscriber);
+}
+
+/** End `cardEl`'s hover as its leave would, for an exit that produces no leave. */
+export function endCardHover(cardEl: HTMLElement): void {
+  const record = cardHoverRecords.get(cardEl);
+  setInteractSource(cardEl, 'hover', false);
+  if (!record) return;
+  record.onEnd();
+  for (const subscriber of record.subscribers) subscriber.onDeactivate?.();
+}
+
+/** Touch press feedback: activates on pointerdown (touch/pen contact), deactivates on pointerup/cancel — or the pressed pointer leaving the card — after TOUCH_PRESS_MIN_VISIBLE_MS. */
 export function setupTouchPress(
   el: HTMLElement,
   onActivate: () => void,
@@ -211,6 +248,8 @@ export function setupTouchPress(
   let deferTimer: number | null = null;
   let startX = 0;
   let startY = 0;
+  // The pointer the press follows, so its own pointerleave can end the press: a finger is captured by the element it presses, so its lift always reaches the card, but a pen is not, and one slid off the card and lifted elsewhere sends the card no pointerup
+  let pressPointerId: number | null = null;
 
   const cancelPendingPress = () => {
     if (deferTimer === null) return;
@@ -223,9 +262,10 @@ export function setupTouchPress(
     (e) => {
       if (!isTouchPointer(e)) return;
       // Suppress interact from image viewer dismiss tap (cooldown set by closeImageViewer)
-      if (el.dataset.viewerDismissing) return;
+      if (isViewerDismissing(el)) return;
       // Caller may restrict which part of the element responds to a press
       if (shouldActivate && !shouldActivate(e)) return;
+      pressPointerId = e.pointerId;
 
       const activate = () => {
         // A press landing inside the previous press's min-visible window finds that window's timer still pending. Only deactivate() clears it, and a press does not go through deactivate, so without this the old timer fires on schedule and strips the new press's highlight almost immediately.
@@ -268,6 +308,7 @@ export function setupTouchPress(
   );
 
   const deactivate = () => {
+    pressPointerId = null;
     // A lift or cancel before the defer elapsed means the press never happened
     cancelPendingPress();
     if (!activatedAt) return;
@@ -294,6 +335,16 @@ export function setupTouchPress(
 
   el.addEventListener('pointerup', deactivate, { signal, passive: true });
   el.addEventListener('pointercancel', deactivate, { signal, passive: true });
+  // Only the pressed pointer's own leave: any other pointer leaving — a trackpad pointer on a hybrid device — says nothing about the press. A finger's leave arrives after its lift, which already ended the press.
+  el.addEventListener(
+    'pointerleave',
+    (e) => {
+      if (e.pointerId === pressPointerId) deactivate();
+    },
+    { signal, passive: true }
+  );
+  // A press that turns into a drag of the card or its links ends there: once the drag takes the pointer, Chromium sends a pen no pointerleave, pointerup or pointercancel, so nothing else would clear the press
+  el.addEventListener('dragstart', deactivate, { signal, passive: true });
   // Once, so a signal something still holds after the abort — an open image viewer holds the card's — does not keep this closure, and the card with it, reachable
   signal.addEventListener(
     'abort',

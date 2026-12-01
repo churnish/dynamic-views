@@ -117,6 +117,8 @@ export function createViewStub(
     data: { groupedData: [], data: [] },
     isLoading: false,
     pendingDataUpdate: false,
+    // The class default: no field initializer runs on the stub, and undefined would read as an expand loading
+    expandLoading: null,
     pendingHiddenRender: false,
     hiddenRenderRevealObserver: null,
     collapsedGroups: new Set<string>(),
@@ -143,11 +145,11 @@ export function createViewStub(
     },
     contentCache: { textPreviews: new WeakMap(), images: new WeakMap() },
     virtualItems: [],
+    virtualItemsByGroup: new Map(),
     pendingShuffleScroll: null,
     pendingDeleteFocus: null,
     scrollPreservation: null,
-    feedContainerRef: { current: null },
-    masonryContainer: null,
+    cardContainerRef: { current: null },
     // No search, filter edit or vault delete: the real ones read state a field initializer sets, and the filter check counts a first update as a change
     consumeSearchChange: () => false,
     consumeQueryScopeChange: () => false,
@@ -159,4 +161,18 @@ export function createViewStub(
     Object.assign(stub, { isPaneHidden: () => false });
   }
   return stub;
+}
+
+/** createViewStub's view, driven through onDataUpdated: its own processDataUpdate is a spy, so the queued render stays out of the way, and everything up to it, the CSS fast path included, runs synchronously. */
+export function createFastPathStub(
+  proto: object,
+  options: ViewStubOptions = {}
+): ViewStub {
+  const view = createViewStub(proto, options);
+  return Object.assign(view, {
+    currentDoc: view.containerEl.ownerDocument,
+    recordEmbedContext: vi.fn(),
+    handleTemplateToggle: vi.fn(),
+    processDataUpdate: vi.fn(),
+  });
 }

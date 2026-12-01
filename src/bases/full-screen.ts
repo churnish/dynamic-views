@@ -82,7 +82,7 @@ const SHIELD_CLASS = 'dynamic-views-full-screen-shield';
 const SHIFT_VAR = '--dynamic-views-full-screen-shift';
 const PANE_VAR = '--dynamic-views-full-screen-pane';
 
-/** What native restoreNavigation passes to StatusBar.show() (app.js 1.14.2); the iOS calls match it. */
+/** The status bar returns with a fade, as it does when Obsidian brings its own bars back (Obsidian 1.14.2); the iOS calls match it. */
 const STATUS_BAR_FADE = { animation: 'FADE' } as const;
 
 export interface FullScreenElements {
@@ -92,7 +92,7 @@ export interface FullScreenElements {
   navbarEl: HTMLElement; // .mobile-navbar
 }
 
-// Capacitor StatusBar plugin — hides/shows the system status bar on iOS and Android. Obsidian registers it at app init, before any community plugin loads, so this load-time capture is the proxy a call-time lookup would return.
+// Capacitor StatusBar plugin — hides/shows the system status bar on iOS and Android. It is already registered when a community plugin loads, so this load-time capture is the proxy a call-time lookup would return.
 const capacitorStatusBar = (
   window as {
     Capacitor?: {
@@ -214,7 +214,7 @@ export class FullScreenController {
   private barAnims: Animation[] = [];
   private capacitorRafId: number | null = null;
 
-  // In-flow spacer inside scrollEl — replaces transform-based offset on Android.
+  // In-flow spacer inside scrollEl on Android, not a transform-based offset (docs/dev/full-screen.md: transforms inside the scroller cannot work).
   // Height changes absorbed by overflow-anchor (container is the anchor target).
   private spacerEl: HTMLElement | null = null;
   private spacerActive = false;
@@ -396,7 +396,7 @@ export class FullScreenController {
       // synthesis on header children (title, triple-dot button).
       this.viewHeaderEl.addEventListener('touchend', this.onHeaderTapBound);
       // Block drop events on the tap shield header — pointer-events: auto
-      // makes it a valid drop target, and Obsidian's workspace handleDrop
+      // makes it a valid drop target, and Obsidian's workspace drop handling
       // opens the file when drop target is inside headerEl.
       this.viewHeaderEl.addEventListener('drop', this.onDropBound);
     }
@@ -497,7 +497,7 @@ export class FullScreenController {
     return true;
   }
 
-  /** iOS: whether the soft keyboard is up, from the height Obsidian writes on the document element at keyboardWillShow and keyboardWillHide. */
+  /** iOS: whether the soft keyboard is up, from the height Obsidian sets on the document element as the keyboard opens and clears as it closes. */
   private isKeyboardUp(): boolean {
     const keyboardHeight =
       parseFloat(
@@ -534,7 +534,7 @@ export class FullScreenController {
       this.accumulatedDelta = 0;
     }, FULL_SCREEN_TOGGLE_COOLDOWN_MS);
 
-    // Inline: dynamic navbar height. Native's own navbar transition animates it.
+    // Inline: dynamic navbar height. Obsidian's own `.mobile-navbar` transition animates it.
     setStyles(this.navbarEl, [
       ['transform', `translateY(${navbarHeight}px)`, 'important'],
       ['opacity', '0', 'important'],
@@ -570,7 +570,7 @@ export class FullScreenController {
       INSTANT_CLASS
     );
     void capacitorStatusBar?.show(STATUS_BAR_FADE);
-    // Native's own navbar transition animates the return.
+    // Obsidian's own `.mobile-navbar` transition animates the return.
     this.clearNavbarInlines();
     this.restoreMaskImage();
     this.isActiveHider = false;
@@ -713,7 +713,7 @@ export class FullScreenController {
     const hadClass = this.classTarget.classList.contains('full-screen-active');
     if (hadClass) {
       // visibility:hidden holds the hidden visual state while the class is off,
-      // preventing a one-frame flash when WAAPI is cancelled but settle hasn't
+      // preventing a one-frame flash when WAAPI is canceled but settle hasn't
       // applied. GBR reads layout geometry regardless of visibility.
       setStyle(this.classTarget, 'visibility', 'hidden');
       this.classTarget.classList.remove('full-screen-active');
@@ -755,7 +755,7 @@ export class FullScreenController {
       this.applyShowOverlays();
     }
 
-    // Re-queue cancelled settle if bars are hidden but not yet settled.
+    // Re-queue canceled settle if bars are hidden but not yet settled.
     // onResize clears pendingLayout to prevent stale-value settle; now that
     // totalShift/originalMarginTop are fresh, re-queue so the settle
     // completes with correct values on next scroll idle.
@@ -840,7 +840,7 @@ export class FullScreenController {
 
   // ---------------------------------------------------------------------------
   // Android spacer — in-flow element inside scrollEl whose height
-  // changes are absorbed by overflow-anchor. Replaces the transform-based offset.
+  // changes are absorbed by overflow-anchor, in place of a transform-based offset.
   // ---------------------------------------------------------------------------
 
   private ensureSpacerChrome(): void {
@@ -876,7 +876,7 @@ export class FullScreenController {
     // CSS calc expression for toolbar top — resolves at paint time using
     // live CSS variable values. Eliminates the JS/CSS mismatch during
     // Android orientation changes where env(safe-area-inset-top) oscillates:
-    // the scrim ::before (CSS-driven) and toolbar (inline-driven) now use
+    // the scrim ::before (CSS-driven) and toolbar (inline-driven) use
     // the same variable, oscillating in lockstep with zero visual gap.
     // headerToContentGap is the constant gap between header bottom and
     // viewContent start (empirically 8px, computed once at mount).
@@ -968,7 +968,7 @@ export class FullScreenController {
     this.clearOverlayBars();
     this.applyHideSpacerCover();
 
-    // Persist navbar hidden state via inlines (WAAPI cancelled above).
+    // Persist navbar hidden state via inlines (WAAPI canceled above).
     // Inline opacity: navbar-hidden class is added during WAAPI — !important CSS would override animation (invariant #10).
     setStyles(this.navbarEl, [
       ['transform', `translateY(${this.navbarHeight}px)`, 'important'],
@@ -1420,7 +1420,7 @@ export class FullScreenController {
       this.prevScrollTop = this.scrollEl.scrollTop;
 
       // Don't cancelAnimations() — hide WAAPI wins over show WAAPI
-      // by composite ordering (newer wins, WAAPI §4.6). Cancelling
+      // by composite ordering (newer wins, WAAPI §4.6). Canceling
       // show WAAPI first removes fill:forwards, flashing navbar/header
       // to CSS initial state for one frame before hide WAAPI starts.
       const oldAnims = [...this.barAnims];
@@ -1548,8 +1548,8 @@ export class FullScreenController {
       this.prevScrollTop = this.scrollEl.scrollTop;
       this.settled = true;
 
-      // Start hide WAAPI BEFORE cancelling old anims. Hide wins by
-      // composite ordering (newer wins, WAAPI sec 4.6). Cancelling first
+      // Start hide WAAPI BEFORE canceling old anims. Hide wins by
+      // composite ordering (newer wins, WAAPI sec 4.6). Canceling first
       // removes fill:forwards, flashing to CSS initial state.
       const oldAnims = [...this.barAnims];
       this.barAnims = [];
@@ -1619,7 +1619,7 @@ export class FullScreenController {
       // (triggers scroll layer repaint that flashes .workspace background).
       this.programmaticScroll = true;
 
-      // Replace tap-shield class with inline equivalents that maintain the hidden visual state. Without this, removing the class after settle (WAAPI cancelled, no fill:forwards) exposes the header at opacity:1 for one frame before the show rAF starts WAAPI. Inline transform uses the hide position (not tap-shield's translateY(0)) so WAAPI reads the correct "from" value for the slide-in.
+      // Replace tap-shield class with inline equivalents that maintain the hidden visual state. Without this, removing the class after settle (WAAPI canceled, no fill:forwards) exposes the header at opacity:1 for one frame before the show rAF starts WAAPI. Inline transform uses the hide position (not tap-shield's translateY(0)) so WAAPI reads the correct "from" value for the slide-in.
       // Inline: transient — one-frame bridge until WAAPI starts.
       if (this.viewHeaderEl) {
         setStyle(this.viewHeaderEl, 'opacity', '0', 'important');
@@ -1742,7 +1742,7 @@ export class FullScreenController {
           return;
         }
         // Cancel WAAPI fill:forwards — holds final frame indefinitely and
-        // blocks CSS transitions on those elements until cancelled.
+        // blocks CSS transitions on those elements until canceled.
         this.cancelAnimations();
       };
       this.armIdleSettle();
@@ -1830,7 +1830,7 @@ export class FullScreenController {
    *  2. Deferred timer — queues a 100ms timer. If downward scroll events
    *     exceed REVEAL_CANCEL_DELTA within this window (e.g., desktop or
    *     platforms that preserve momentum), onScroll cancels the timer.
-   *  Matches native Obsidian's emergent behavior where fast momentum
+   *  Matches native Obsidian, where fast momentum
    *  suppresses reveal but slow/dying momentum allows it. */
   private onHeaderTap(e: TouchEvent): void {
     if (!this.barsHidden) return;
@@ -1845,10 +1845,9 @@ export class FullScreenController {
     // Both paths below also install a click-eater, but neither covers the
     // window before the timer they schedule.
     //
-    // A tap in the shield zone always means "reveal the bars". It used to
-    // hit-test behind the header first and forward the tap to a group heading
-    // pinned under the status bar; headings scroll away with their cards now,
-    // so anything under the shield is merely passing through.
+    // A tap in the shield zone always means "reveal the bars": group headings
+    // scroll away with their cards, so anything under the shield is merely
+    // passing through.
     e.preventDefault();
 
     // Mobile browsers kill fling momentum on touch contact, so the

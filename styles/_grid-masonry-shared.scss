@@ -4,7 +4,7 @@
 @use 'selectors' as *;
 
 // Named color-scheme backgrounds: light value, then dark. One map feeds the two
-// theme blocks and the consumption gate, so a scheme can no longer reach one
+// theme blocks and the consumption gate, so a scheme cannot reach one
 // without the others — half-listed it either loses its dark value or sets the
 // variable with nothing consuming it.
 $view-bg-schemes: (
@@ -120,6 +120,12 @@ $view-bg-schemes: (
   overflow: hidden !important;
 }
 
+/* Tab glide hold on desktop — see holdGlideForTab() in card-view-shared.ts. overscroll-behavior: contain keeps a gesture that begins under the hold latched to this scroller, so it scrolls once the hold lifts; without it Chromium hands that gesture to the note around an embed, or to nothing (measured, Chrome 150). !important: .bases-view is Obsidian-owned. */
+.bases-view.dynamic-views-glide-hold {
+  overflow: hidden !important;
+  overscroll-behavior: contain;
+}
+
 /* View background theme presets — standalone Bases files only (not embeds).
    Declared on .bases-view rather than body: the preset is a per-view setting
    written by applyColorSetting(), so two views in one window can differ. Each
@@ -205,7 +211,7 @@ $view-bg-schemes: (
 }
 
 /* Divider and end-of-view lines tint to the view background instead of the theme
-   border grey, so a colored view does not carry a stray neutral line across it.
+   border gray, so a colored view does not carry a stray neutral line across it.
    Consumed through a var() fallback at each line rule rather than declared with a
    default here: these rules live on descendants of .bases-view, and a default
    declared lower down would outrank the inherited value from this one.
@@ -357,7 +363,8 @@ $embed-fade-distance: 28px;
 /* Only `top` is overridden — right/bottom/left keep app.css's zeros, which now
    resolve against the wrapper. The wrapper spans the toolbar, search row and
    error row as well as the scroller, and the drop target is the scroller alone;
-   shared-renderer.ts measures that chrome per render. */
+   measureEmbedChrome() in shared-renderer.ts measures that chrome as a drag
+   enters the view. */
 .bases-embed.dynamic-views-embed > .bases-view.is-being-dragged-over::after {
   top: var(--dynamic-views-embed-chrome, 0px);
 }
@@ -454,6 +461,14 @@ $embed-fade-distance: 28px;
     }
   }
 
+  /* The rows above the title, and the text preview when its property is one of them: a column like the body's, sized to its content. No flex-grow, unlike the body: the title stays right under it, and the body below takes the card's spare height. */
+  .card .card-lead {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex-shrink: 0;
+  }
+
   /* Override vanilla Bases absolute positioning - we use static flow layout */
   .bases-cards-group {
     position: static;
@@ -535,12 +550,14 @@ $embed-fade-distance: 28px;
     background-color: var(--card-bg);
     /* Placeholder bg */
     --dynamic-views-image-background-dimmed: rgb(
-      from var(--card-bg) calc(r - 15) calc(g - 15) calc(b - 15)
+      from var(--card-bg) calc(r - 15) calc(g - 15) calc(b - 15) /
+        var(--dynamic-views-image-background-alpha, 1)
     );
 
     .theme-dark & {
       --dynamic-views-image-background-dimmed: rgb(
-        from var(--card-bg) calc(r - 10) calc(g - 10) calc(b - 10)
+        from var(--card-bg) calc(r - 10) calc(g - 10) calc(b - 10) /
+          var(--dynamic-views-image-background-alpha, 1)
       );
     }
 

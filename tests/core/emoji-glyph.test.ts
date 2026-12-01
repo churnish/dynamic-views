@@ -96,7 +96,7 @@ describe('appendEmojiGlyph', () => {
 });
 
 describe('appendSymbolGlyph', () => {
-  it('draws the symbol as centred text in the title font, filled with the slot color', async () => {
+  it('draws the symbol as centered text in the title font, filled with the slot color', async () => {
     const { appendSymbolGlyph } = await loadModule();
     const parent = document.createElement('span');
     appendSymbolGlyph(parent, '★');
@@ -116,7 +116,7 @@ describe('appendGlyphRun', () => {
   it('draws the whole text as one span in the calibrated font and scale', async () => {
     const { appendGlyphRun } = await loadModule();
     const parent = document.createElement('span');
-    appendGlyphRun(parent, '★ Favorite');
+    appendGlyphRun(parent, (run) => run.setText('★ Favorite'));
 
     expect(parent.children).toHaveLength(1);
     const run = parent.firstElementChild as HTMLElement;
@@ -129,12 +129,20 @@ describe('appendGlyphRun', () => {
     expect(run.style.getPropertyValue('--dynamic-views-emoji-scale')).toBe('1');
   });
 
-  // An html value's run is created from its text, then filled with the formatted text
-  it('returns the run it appended', async () => {
+  // An html value's run is filled with its formatted text, so the font and scale must already be on the run its fill receives
+  it('hands the appended run, font and scale written, to its fill', async () => {
     const { appendGlyphRun } = await loadModule();
     const parent = document.createElement('span');
+    const fill = vi.fn((run: HTMLElement) => {
+      expect(run.parentElement).toBe(parent);
+      expect(run.style.getPropertyValue('--dynamic-views-emoji-scale')).toBe(
+        '1'
+      );
+    });
 
-    expect(appendGlyphRun(parent, 'x')).toBe(parent.firstElementChild);
+    appendGlyphRun(parent, fill);
+
+    expect(fill).toHaveBeenCalledExactlyOnceWith(parent.firstElementChild);
   });
 });
 

@@ -2,10 +2,10 @@
  * The multi-image preload queue.
  *
  * Which frames it warms, how many it warms at once, what an abort stops, and
- * what a preemption stops. The window matters on a phone: the whole set used
- * to start together, and the frame the user was about to reach competed with
- * every other frame for the same radio — a swipe landed before index 1 had
- * arrived and showed a placeholder. A frame the user navigates to jumps that
+ * what a preemption stops. The window matters on a phone: started together,
+ * the whole set would make the frame the user is about to reach compete with
+ * every other frame for the same radio, and a swipe would land before index 1
+ * had arrived and show a placeholder. A frame the user navigates to jumps that
  * order: `focusFrame` makes it the demand the next free slot takes.
  *
  * A worker loads every frame through an `Image` built on the card's window, which `DeferredImage` stands in for: a load the test has not settled holds one slot open, which is what makes the concurrency window and the abort observable. `requestUrl` is the seam of the status probe behind a failed native load, reached through `probeExternalImageStatus`'s module-local binding, so a spy on that export never sees the call.
@@ -22,9 +22,16 @@ vi.mock('obsidian', async (importOriginal) => ({
 
 import {
   brokenImageUrls,
+  createReserveRefill,
   forgetBrokenUrls,
   markImageBroken,
 } from '../../../src/core/image-loader';
+import { YOUTUBE_RUNG_TIMEOUT_MS } from '../../../src/core/constants';
+import {
+  clearYouTubeThumbnailCache,
+  recordMissingRung,
+} from '../../../src/core/youtube-preview';
+import { youtubeThumbnailUrl } from '../../helpers/thumbnail-urls';
 import {
   claimPreload,
   createPreloadBrokenHandler,
@@ -34,10 +41,12 @@ import {
   markShownNatively,
   outwardOrder,
   releaseFocus,
+  setupImagePreload,
   showFrameUnclaimed,
   type FrameRequest,
   type FrameResult,
 } from '../../../src/core/multi-image/preload';
+import { setupCardHoverIntent } from '../../../src/core/hover-and-touch';
 import {
   createSlideNavigator,
   setupSwipeGestures,
@@ -55,6 +64,8 @@ import {
   type StatusResponse,
 } from '../../helpers/preload-fixtures';
 import {
+  firePointer,
+  fireTouch,
   flushMicrotasks,
   mainWindowPreloadState,
   mountDualImageEmbed,
@@ -507,6 +518,52 @@ describe('createPreloadBrokenHandler', () => {
     expect(cardEl.classList.contains('no-valid-images')).toBe(true);
   });
 
+  // The broken set is every card's: another card's failure of a shared picture says nothing about the copy this card already shows
+  describe('with the surface whose frame on screen holds the last frame', () => {
+    /** A surface whose frame on screen holds `raw`, its load ended with `naturalWidth` pixels across. */
+    const surfaceShowing = (raw: string, naturalWidth: number): HTMLElement => {
+      const surface = document.createElement('div');
+      const { currImg } = mountDualImageEmbed(surface, raw);
+      Object.defineProperty(currImg, 'complete', { value: true });
+      Object.defineProperty(currImg, 'naturalWidth', { value: naturalWidth });
+      return surface;
+    };
+
+    it('keeps a last frame another card marked broken while this card shows it loaded', () => {
+      const urls = ['a.png', 'b.png'];
+      brokenImageUrls.add('a.png');
+      const onBroken = createPreloadBrokenHandler(
+        urls,
+        cardEl,
+        onReduced,
+        undefined,
+        surfaceShowing('a.png', 400)
+      );
+
+      onBroken('b.png');
+
+      expect(urls).toEqual(['a.png']);
+      expect(cardEl.classList.contains('no-valid-images')).toBe(false);
+    });
+
+    it('drops it once this card’s own load of it failed', () => {
+      const urls = ['a.png', 'b.png'];
+      brokenImageUrls.add('a.png');
+      const onBroken = createPreloadBrokenHandler(
+        urls,
+        cardEl,
+        onReduced,
+        undefined,
+        surfaceShowing('a.png', 0)
+      );
+
+      onBroken('b.png');
+
+      expect(urls).toEqual([]);
+      expect(cardEl.classList.contains('no-valid-images')).toBe(true);
+    });
+  });
+
   it('marks the card no-valid-images when the last frame goes', () => {
     const urls = ['a.png'];
 
@@ -515,6 +572,198 @@ describe('createPreloadBrokenHandler', () => {
     expect(urls).toEqual([]);
     expect(onReduced).toHaveBeenCalledTimes(1);
     expect(cardEl.classList.contains('no-valid-images')).toBe(true);
+  });
+
+  // The next picture the note holds takes the broken frame's slot, so a card whose 4th picture fails still shows ten
+  it('gives the broken frame’s slot to the next reserve picture, and splices only once the reserve is spent', () => {
+    const urls = ['a.png', 'b.png', 'c.png'];
+    const onBroken = createPreloadBrokenHandler(
+      urls,
+      cardEl,
+      onReduced,
+      createReserveRefill(['a.png', 'r1.png'])
+    );
+
+    // a.png is live, so the reserve's own copy of it is skipped
+    onBroken('b.png');
+    expect(urls).toEqual(['a.png', 'r1.png', 'c.png']);
+
+    brokenImageUrls.add('r1.png');
+    onBroken('r1.png');
+    expect(urls).toEqual(['a.png', 'c.png']);
+    expect(onReduced).not.toHaveBeenCalled();
+  });
+
+  // The second place a frame leaves the set refills the same way
+  it('refills a broken index 0 once it is the only frame left, rather than emptying the set', () => {
+    const urls = ['a.png', 'b.png'];
+    brokenImageUrls.add('a.png');
+    // Nothing for b's slot, then one picture for a's
+    const refill = vi
+      .fn<(live: readonly string[]) => string | null>()
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce('r1.png');
+
+    createPreloadBrokenHandler(urls, cardEl, onReduced, refill)('b.png');
+
+    expect(urls).toEqual(['r1.png']);
+    expect(onReduced).toHaveBeenCalledTimes(1);
+    expect(cardEl.classList.contains('no-valid-images')).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A YouTube frame: the worker loads the start rung and steps down on the stand-in, and its failure splits on the missing-rung memo instead of a status probe
+// ---------------------------------------------------------------------------
+
+describe('claimPreload on a YouTube frame', () => {
+  /** Every worker image built, a real jsdom img so the step-down's capture listener and stopImmediatePropagation run as in the browser. */
+  let built: HTMLImageElement[];
+  let controller: AbortController;
+  let onBroken: Mock;
+
+  /** Decode the worker image as `width` wide and fire its load. */
+  const loadAt = (img: HTMLImageElement, width: number): void => {
+    Object.defineProperty(img, 'naturalWidth', {
+      configurable: true,
+      value: width,
+    });
+    img.dispatchEvent(new Event('load'));
+  };
+
+  beforeEach(() => {
+    built = [];
+    vi.stubGlobal(
+      'Image',
+      class {
+        constructor() {
+          const img = document.createElement('img');
+          built.push(img);
+          return img;
+        }
+      }
+    );
+    controller = new AbortController();
+    onBroken = vi.fn();
+    requestUrl.mockReset();
+    brokenImageUrls.clear();
+    clearYouTubeThumbnailCache();
+  });
+
+  afterEach(() => {
+    controller.abort();
+    vi.unstubAllGlobals();
+    brokenImageUrls.clear();
+  });
+
+  it('loads the first rung not known missing, the one the element shown it later is given', () => {
+    const entry = youtubeThumbnailUrl('preloadStrt');
+    recordMissingRung(entry);
+    const state = mainWindowPreloadState(
+      ['app://local/0.png', entry],
+      controller.signal,
+      onBroken
+    );
+
+    claimPreload(state);
+
+    expect(built.map((img) => img.getAttribute('src'))).toEqual([
+      youtubeThumbnailUrl('preloadStrt', 'sddefault'),
+    ]);
+  });
+
+  it('keeps a frame whose stepped rung loads, reporting nothing', async () => {
+    const entry = youtubeThumbnailUrl('preloadReal', 'hqdefault');
+    const state = mainWindowPreloadState(
+      ['app://local/0.png', entry],
+      controller.signal,
+      onBroken
+    );
+
+    claimPreload(state);
+    loadAt(built[0], 120);
+    expect(built[0].getAttribute('src')).toBe(
+      youtubeThumbnailUrl('preloadReal', 'mqdefault')
+    );
+    loadAt(built[0], 320);
+    await flushMicrotasks();
+
+    expect(isFrameReady(state, entry)).toBe(true);
+    expect(onBroken).not.toHaveBeenCalled();
+    expect(requestUrl).not.toHaveBeenCalled();
+  });
+
+  // A video without mqdefault has no rung at all, so the worker reports it ahead of the user, as a dead external picture is reported
+  it('reports a frame whose last rung answered the stand-in, without asking for its status', async () => {
+    const entry = youtubeThumbnailUrl('preloadDead', 'hqdefault');
+    const state = mainWindowPreloadState(
+      ['app://local/0.png', entry],
+      controller.signal,
+      onBroken
+    );
+
+    claimPreload(state);
+    loadAt(built[0], 120);
+    loadAt(built[0], 120);
+    await flushMicrotasks();
+
+    expect(onBroken).toHaveBeenCalledExactlyOnceWith(entry);
+    expect(brokenImageUrls.has(entry)).toBe(true);
+    expect(requestUrl).not.toHaveBeenCalled();
+  });
+
+  // The status probe would ask about the entry's own rung, which answers 404 for a video lacking it, and remember a transient failure as a dead picture
+  it('defers a frame that failed on the network, without asking for its status, and loads it again on the next claim', async () => {
+    const entry = youtubeThumbnailUrl('preloadNetw');
+    const state = mainWindowPreloadState(
+      ['app://local/0.png', entry],
+      controller.signal,
+      onBroken
+    );
+
+    claimPreload(state);
+    built[0].dispatchEvent(new Event('error'));
+    await flushMicrotasks();
+
+    expect(onBroken).not.toHaveBeenCalled();
+    expect(brokenImageUrls.has(entry)).toBe(false);
+    expect(requestUrl).not.toHaveBeenCalled();
+
+    claimPreload(state);
+    expect(built).toHaveLength(2);
+    expect(built[1].getAttribute('src')).toBe(entry);
+  });
+
+  // An unreachable host takes 42–141s to fire error: the worker gives the rung the elements' own limit, and an unanswered one is a network failure
+  it('settles a rung unanswered at the time limit as a network failure: deferred, unreported and unrecorded', async () => {
+    vi.useFakeTimers();
+    try {
+      const entry = youtubeThumbnailUrl('preloadHold', 'hqdefault');
+      const state = mainWindowPreloadState(
+        ['app://local/0.png', entry],
+        controller.signal,
+        onBroken
+      );
+
+      claimPreload(state);
+      vi.advanceTimersByTime(YOUTUBE_RUNG_TIMEOUT_MS - 1);
+      await flushMicrotasks();
+      expect(isFrameReady(state, entry)).toBe(true);
+
+      vi.advanceTimersByTime(1);
+      await flushMicrotasks();
+
+      expect(isFrameReady(state, entry)).toBe(false);
+      expect(onBroken).not.toHaveBeenCalled();
+      expect(brokenImageUrls.has(entry)).toBe(false);
+      expect(requestUrl).not.toHaveBeenCalled();
+      // Nothing recorded missing: the next claim asks for the same rung again
+      claimPreload(state);
+      expect(built).toHaveLength(2);
+      expect(built[1].getAttribute('src')).toBe(entry);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -737,9 +986,8 @@ describe('focusFrame', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Nearest the new focus, the failed frame would be retried first; held back,
-  // it goes behind the frames the claim found cold.
-  it('holds a preload frame that failed without an HTTP status back until the next claim, then retries it last', async () => {
+  // Every hover scrub frame change is such a focus move: retrying at each one would request every held-back frame again per change
+  it('holds a preload frame that failed without an HTTP status back through the slot holder’s focus moves, and retries it on the next engagement', async () => {
     const urls = webCard('held', 6);
     const state = mainWindowPreloadState(urls, controller.signal);
     claimPreload(state);
@@ -753,6 +1001,17 @@ describe('focusFrame', () => {
     focusFrame(state, urls[2], false);
     await settleLoad(urls[3], true);
     await settleLoad(urls[4], true);
+    await settleLoad(urls[5], true);
+    expect(DeferredImage.srcs).toEqual([
+      urls[1],
+      urls[2],
+      urls[3],
+      urls[4],
+      urls[5],
+    ]);
+
+    // A new hover session on the card engages it again
+    claimPreload(state);
 
     expect(DeferredImage.srcs).toEqual([
       urls[1],
@@ -762,6 +1021,22 @@ describe('focusFrame', () => {
       urls[5],
       urls[1],
     ]);
+  });
+
+  // The slot holder's focus moves no longer drain the held-back frames, so a demand on one has to take it out itself, or no worker would ever pick it
+  it('loads a held-back frame the user navigates to', async () => {
+    const urls = webCard('held-demand', 4);
+    const state = mainWindowPreloadState(urls, controller.signal);
+    claimPreload(state);
+    await settleLoad(urls[2], true);
+    await settleLoad(urls[1], false);
+    await settleLoad(urls[3], true);
+    expect(DeferredImage.srcs).toEqual([urls[1], urls[2], urls[3]]);
+
+    const request = focusFrame(state, urls[1], false);
+
+    expect(DeferredImage.srcs).toEqual([urls[1], urls[2], urls[3], urls[1]]);
+    await expect(pendingOf(request)).resolves.toEqual({ kind: 'native' });
   });
 
   // Across cards, only the card the user is on starts preloads — but a card
@@ -1207,15 +1482,6 @@ describe('slide-mode preload trigger', () => {
   let controller: AbortController;
   let cover: HTMLElement;
 
-  /** jsdom builds no TouchEvent, and the handlers read only `touches[0]`. */
-  function fireTouch(el: HTMLElement, type: string, clientX: number): void {
-    const event = new Event(type, { bubbles: true, cancelable: true });
-    Object.defineProperty(event, 'touches', {
-      value: [{ clientX, clientY: 0 }],
-    });
-    el.dispatchEvent(event);
-  }
-
   /** A cover wired exactly as the renderer wires one on a touch-primary device: navigator and swipe gestures over the same card, with its preload state. */
   function mountCover(): void {
     const card = document.createElement('div');
@@ -1264,5 +1530,77 @@ describe('slide-mode preload trigger', () => {
 
     // The swipe steps to slide 1, a vault frame shown at once, and the claim warms outward from it: slide 2, as slide 0 is on screen already
     expect(DeferredImage.srcs).toEqual([SLIDE[2]]);
+  });
+});
+
+describe('hover-intent preload trigger', () => {
+  let cardController: AbortController;
+  let stateController: AbortController;
+  let card: HTMLElement;
+
+  /** A bare card with its own hover intent wired, as the renderer wires it before any surface subscribes. */
+  function mountCard(): void {
+    card = document.createElement('div');
+    card.className = 'card';
+    setupCardHoverIntent(
+      card,
+      { onStart: () => {}, onEnd: () => {} },
+      cardController.signal
+    );
+  }
+
+  function hover(): void {
+    firePointer(card, 'pointerenter', { pointerType: 'mouse' });
+    firePointer(card, 'pointermove', { pointerType: 'mouse' });
+  }
+
+  beforeEach(() => {
+    DeferredImage.reset();
+    vi.stubGlobal('Image', DeferredImage);
+    cardController = new AbortController();
+    stateController = new AbortController();
+  });
+
+  afterEach(() => {
+    // Releases the slot so a leftover claim cannot leak into the next test
+    stateController.abort();
+    cardController.abort();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("claims the slot on the card's hover intent, not on entry alone", () => {
+    mountCard();
+    const state = mainWindowPreloadState(INTERNAL, stateController.signal);
+    setupImagePreload(card, state, true);
+
+    // Entry alone is a card scrolled under a still pointer
+    firePointer(card, 'pointerenter', { pointerType: 'mouse' });
+    expect(DeferredImage.instances).toHaveLength(0);
+
+    firePointer(card, 'pointermove', { pointerType: 'mouse' });
+    expect(DeferredImage.srcs).toContain(INTERNAL[1]);
+  });
+
+  it('claims nothing where no hover-capable input exists', () => {
+    mountCard();
+    const state = mainWindowPreloadState(INTERNAL, stateController.signal);
+    setupImagePreload(card, state, false);
+
+    hover();
+
+    expect(DeferredImage.instances).toHaveLength(0);
+  });
+
+  // Its own controller, so the card's intent still runs and the claim's own abort check is what holds
+  it("claims nothing once the preload state's signal aborts", () => {
+    mountCard();
+    const state = mainWindowPreloadState(INTERNAL, stateController.signal);
+    setupImagePreload(card, state, true);
+
+    stateController.abort();
+    hover();
+
+    expect(DeferredImage.instances).toHaveLength(0);
   });
 });

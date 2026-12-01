@@ -192,7 +192,7 @@ describe('Grid syncVirtualScroll cold-start fill order', () => {
     expectZoneMountedOnce(mountOrder, 1000);
   });
 
-  // Home, ⌘↑, or an input-less landing on WebKit: an edge jump fills forward whichever way it travelled
+  // Home, ⌘↑, or an input-less landing on WebKit: an edge jump fills forward whichever way it traveled
   it('fills the landing screen of an upward jump onto the top edge top to bottom, left to right', () => {
     const { stub, mountOrder } = makeFillStub({
       scrollTop: 0,

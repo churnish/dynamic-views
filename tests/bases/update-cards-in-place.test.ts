@@ -2,7 +2,9 @@
  * updateCardsInPlace, the content-refresh path both views take instead of a
  * full re-render when only some files changed. Private but touches only a
  * handful of instance fields, so it is invoked off the prototype with a
- * minimal stub as `this` — the same pattern mount-roundtrip.test.ts uses.
+ * minimal stub as `this` — the same pattern mount-roundtrip.test.ts uses. A
+ * last suite drives updatePropertyOrder, the property reorder fast path, the
+ * same way.
  *
  * loadContentForEntries, basesEntryToCardData and the trailing measurement
  * passes are mocked: the question here is only which entries the method hands
@@ -22,6 +24,7 @@ import {
 } from '../../src/core/virtual-scroll';
 import type { ResolvedSettings } from '../../src/types';
 import { isKeyboardNavActive } from '../../src/core/keyboard-nav/focus-state';
+import { contentHiddenReveal } from '../helpers/card-view-harness';
 
 const loadContentForEntries = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('../../src/bases/utils', async (importOriginal) => ({
@@ -61,10 +64,13 @@ interface UpdateStub {
   app: unknown;
   devicePixelRatio: number;
   containerEl: HTMLElement;
-  focusState: { hoveredEl: HTMLElement | null };
+  cardNavMemory: { hoveredCard: HTMLElement | null };
   forgetHovered: (el: HTMLElement) => void;
   captureCardFocus: () => unknown;
   restoreCardFocus: (snapshot: unknown) => void;
+  unhideFocusTarget: (el: HTMLElement) => void;
+  focusCardWithRing: (el: HTMLElement) => void;
+  lastRenderedSettings: ResolvedSettings | null;
   focusedCardIn: () => unknown;
   sameControls: () => HTMLElement[];
   isKeyboardNavVisible: () => boolean;
@@ -97,6 +103,8 @@ const focusRestore = CardViewShared.prototype as unknown as Pick<
   UpdateStub,
   | 'captureCardFocus'
   | 'restoreCardFocus'
+  | 'unhideFocusTarget'
+  | 'focusCardWithRing'
   | 'focusedCardIn'
   | 'sameControls'
   | 'isKeyboardNavVisible'
@@ -104,24 +112,31 @@ const focusRestore = CardViewShared.prototype as unknown as Pick<
 
 function makeStub(): UpdateStub {
   const containerEl = document.createElement('div');
-  return {
+  const stub: UpdateStub = {
+    ...contentHiddenReveal,
     virtualItems: [],
     contentCache: { textPreviews: new WeakMap(), images: new WeakMap() },
     app: {},
     devicePixelRatio: 1,
     containerEl,
-    focusState: { hoveredEl: null },
-    // The shipped hover reset Masonry runs on a card it replaces
+    cardNavMemory: { hoveredCard: null },
+    // The shipped hover reset both views run on a card they replace
     forgetHovered: (
       CardViewShared.prototype as unknown as Pick<UpdateStub, 'forgetHovered'>
     ).forgetHovered,
     captureCardFocus: focusRestore.captureCardFocus,
     restoreCardFocus: focusRestore.restoreCardFocus,
+    unhideFocusTarget: focusRestore.unhideFocusTarget,
+    focusCardWithRing: focusRestore.focusCardWithRing,
+    lastRenderedSettings: null,
     focusedCardIn: focusRestore.focusedCardIn,
     sameControls: focusRestore.sameControls,
     isKeyboardNavVisible: focusRestore.isKeyboardNavVisible,
     getKeyboardNavContainer: () => containerEl,
-    mountVirtualItemByIndex: vi.fn(() => null),
+    // As both views': a mounted item's card comes straight back
+    mountVirtualItemByIndex: vi.fn(
+      (index: number) => stub.virtualItems[index]?.el ?? null
+    ),
     cardRenderer: {
       updateCardContent: vi.fn(),
       abortCardRerenderControllers: vi.fn(),
@@ -136,6 +151,7 @@ function makeStub(): UpdateStub {
     // Grid's row seed on a replaced card; mount-roundtrip.test.ts drives the real one
     seedRowRatiosFromModel: vi.fn(),
   };
+  return stub;
 }
 
 function makeEntry(path: string): BasesEntry {
@@ -213,6 +229,31 @@ describe.each([
     );
   });
 
+  // Positional, so a dropped argument would leave a failed slot nothing to refill from
+  it('rebuilds the card with the reserve its fresh outcome holds', async () => {
+    const stub = makeStub();
+    stub.virtualItems = [makeItem('note.md', document.createElement('div'))];
+    const entry = makeEntry('note.md');
+    stub.contentCache.images.set(entry.file, {
+      images: ['a.png'],
+      reserveImages: ['b.png'],
+    } as { images?: unknown });
+
+    await updateCardsInPlace.call(
+      stub,
+      new Set(['note.md']),
+      [entry],
+      SETTINGS,
+      '',
+      []
+    );
+
+    // The tenth argument, after the html stand-in
+    expect((basesEntryToCardData.mock.calls[0] as unknown[])[9]).toEqual([
+      'b.png',
+    ]);
+  });
+
   it('loads nothing for a changed file with no card in the loaded window', async () => {
     const stub = makeStub();
     const entry = makeEntry('other.md');
@@ -270,6 +311,33 @@ describe.each([
     expect(slot.children.length).toBe(1);
   });
 
+  // No pointerleave clears the record once the old card's listeners are aborted, so it would keep a detached card
+  it('forgets the hovered card the image change replaced', async () => {
+    vi.spyOn(SharedCardRenderer, 'hasImageChanged').mockReturnValue(true);
+    const stub = makeStub();
+    const slot = stub.containerEl.appendChild(document.createElement('div'));
+    slot.className = CARD_SLOT_CLASS;
+    const el = slot.appendChild(document.createElement('div'));
+    el.className = 'card';
+    stub.virtualItems = [makeItem('note.md', el)];
+    stub.cardNavMemory.hoveredCard = el;
+    stub.renderCard.mockImplementation((container: HTMLElement) => ({
+      el: container.appendChild(document.createElement('div')),
+      cleanup: vi.fn(),
+    }));
+
+    await updateCardsInPlace.call(
+      stub,
+      new Set(['note.md']),
+      [makeEntry('note.md')],
+      SETTINGS,
+      '',
+      []
+    );
+
+    expect(stub.cardNavMemory.hoveredCard).toBeNull();
+  });
+
   // Removing the focused card drops focus to body; the restore puts it on the card that replaced it
   it('puts focus back on a focused card the image change replaced', async () => {
     vi.spyOn(SharedCardRenderer, 'hasImageChanged').mockReturnValue(true);
@@ -304,5 +372,101 @@ describe.each([
     expect(fresh).not.toBe(el);
     expect(document.activeElement).toBe(fresh);
     expect(isKeyboardNavActive(stub.containerEl)).toBe(false);
+  });
+});
+
+type UpdatePropertyOrder = (
+  this: object,
+  visibleProperties: string[],
+  settings: ResolvedSettings,
+  sortMethod: string
+) => void;
+
+describe.each([
+  ['Grid', DynamicViewsGridView.prototype],
+  ['Masonry', DynamicViewsMasonryView.prototype],
+] as const)('%s updatePropertyOrder', (_name, proto) => {
+  const updatePropertyOrder = (
+    proto as unknown as { updatePropertyOrder: UpdatePropertyOrder }
+  ).updatePropertyOrder;
+
+  afterEach(() => document.body.replaceChildren());
+
+  // The reorder rebuilds CardData by hand, field by field, so a field it drops is gone until the next full render
+  it('keeps each card’s reserve through the rebuild', () => {
+    basesEntryToCardData.mockClear();
+    const item = makeItem('note.md', null);
+    item.cardData = {
+      path: 'note.md',
+      reserveImageUrls: ['b.png'],
+    } as unknown as VirtualItem['cardData'];
+
+    updatePropertyOrder.call(
+      {
+        virtualItems: [item],
+        app: {},
+        cardRenderer: { rerenderProperties: vi.fn() },
+        cardContainerRef: { current: null },
+        masonryContainer: null,
+        restoreEphemeralScroll: () => true,
+        scrollPreservation: null,
+        deferredMountState: null,
+      },
+      [],
+      SETTINGS,
+      ''
+    );
+
+    // The tenth argument, after the html stand-in
+    expect((basesEntryToCardData.mock.calls[0] as unknown[])[9]).toEqual([
+      'b.png',
+    ]);
+  });
+
+  // The row rebuild destroys the row carrying the URL clearance mark, so the structural classes are derived again for every rebuilt card
+  it('marks the new first row of a card with a URL button after the rows are rebuilt', () => {
+    const el = document.body.appendChild(document.createElement('div'));
+    el.className = 'card';
+    const contentEl = el.appendChild(document.createElement('div'));
+    contentEl.className = 'card-content';
+    const bodyEl = contentEl.appendChild(document.createElement('div'));
+    bodyEl.className = 'card-body';
+    const iconEl = el.appendChild(document.createElement('a'));
+    iconEl.className = 'card-url-button';
+    const buildRows = () => {
+      const rowsEl = bodyEl.appendChild(document.createElement('div'));
+      rowsEl.className = 'card-properties card-properties-bottom';
+      const rowEl = rowsEl.appendChild(document.createElement('div'));
+      rowEl.className = 'property property-1';
+      return rowEl;
+    };
+    const oldRow = buildRows();
+    oldRow.classList.add('url-clear');
+    let newRow: HTMLElement | null = null;
+    // What the real rebuild does to the DOM: the old containers go, new ones take their place
+    const rerenderProperties = vi.fn(() => {
+      bodyEl.replaceChildren();
+      newRow = buildRows();
+    });
+
+    updatePropertyOrder.call(
+      {
+        virtualItems: [makeItem('note.md', el)],
+        app: {},
+        cardRenderer: { rerenderProperties },
+        cardContainerRef: { current: null },
+        masonryContainer: null,
+        restoreEphemeralScroll: () => true,
+        scrollPreservation: null,
+        deferredMountState: null,
+      },
+      [],
+      SETTINGS,
+      ''
+    );
+
+    expect(rerenderProperties).toHaveBeenCalledTimes(1);
+    expect(newRow!.classList.contains('url-clear')).toBe(true);
+    expect(el.classList.contains('has-properties-bottom')).toBe(true);
   });
 });

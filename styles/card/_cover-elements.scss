@@ -2,7 +2,7 @@
 
 /* Single-image covers and thumbnails: the multi-image surfaces already set this
    (card/_previews.scss, card/_multi-image.scss) for gesture handling; matched here
-   so every image surface declares the same touch behaviour. Whether pan-y is
+   so every image surface declares the same touch behavior. Whether pan-y is
    enough to stop WebKit's long-press image drag is unconfirmed — `touch-action`
    is the only property that reaches it at all, but our notes only establish
    that for `none`, which would also kill vertical scrolling started on an
@@ -104,9 +104,9 @@ body:is(#{$grid-covers-untrimmed})
    ratio in the row and is deliberately raw — equalizeRowHeights is shared by
    cover and poster and knows neither slider — so every consumer has to apply
    the cap itself or trimming stretches the row past the height the slider asked
-   for. Measured before the cap at a slider of 0.5 with a row ratio of 0.9:
+   for. Measured without the cap at a slider of 0.5 with a row ratio of 0.9:
    cover-top 100px, cover-bottom 180px. Matches cover-top in _grid-view.scss and
-   poster in _poster.scss, both of which have carried the cap.
+   poster in _poster.scss, both of which carry the cap.
    Until its row or its own image has a known shape the cover is 0 tall — Masonry's collapse in card/_cover.scss, keyed on the same variable, made row-aware by the row variable. */
 body:not(#{$grid-covers-untrimmed})
   .dynamic-views.image-fit-contain
@@ -177,8 +177,8 @@ body:not(#{$grid-covers-untrimmed})
     height: 100%;
     z-index: 1;
     object-fit: cover;
-    /* Snippet hook for where the image sits in its box, replacing the removed Crop alignment setting */
-    object-position: var(--dynamic-views-cover-object-position, center);
+    /* Snippet hook for which part of a cropped image stays in view */
+    object-position: var(--dynamic-views-cover-crop-position, center);
     border-radius: 0; /* Override theme styles; container handles border-radius */
     opacity: 0;
     transition: opacity var(--dynamic-views-anim-duration-moderate) ease;
@@ -214,7 +214,7 @@ body:not(#{$grid-covers-untrimmed})
 }
 
 /* Cover hover zoom — desktop only, enabled by default, disabled via the
-   Disable image zoom toggle. Uses interact-hover, the hover-only card class, so a finger
+   Disable hover zoom toggle. Uses interact-hover, the hover-only card class, so a finger
    press never zooms; a trackpad or hovering pen zooms only on desktop, never
    on mobile even though both can set interact-hover there too. */
 body:not(.dynamic-views-disable-hover-zoom):not(.is-mobile)
@@ -243,8 +243,8 @@ body:not(.dynamic-views-disable-hover-zoom):not(.is-mobile)
 .dynamic-views {
   &.image-fit-contain .card.image-format-cover .card-cover img {
     object-fit: contain;
-    /* Snippet hook for where the image sits in its box, replacing the removed Crop alignment setting */
-    object-position: var(--dynamic-views-cover-object-position, center);
+    /* Snippet hook for where a contained image sits in its box; separate from the crop hook so one snippet can set both fits */
+    object-position: var(--dynamic-views-cover-contain-position, center);
     position: relative;
     border-radius: 0; /* Override theme styles; container handles border-radius */
   }

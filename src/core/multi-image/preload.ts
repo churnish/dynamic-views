@@ -1,19 +1,35 @@
 /**
- * Preloading for every multi-image cover and thumbnail, in Slide and Scrub mode alike: the one-card-at-a-time preload slot and its workers, the display paths a frame the user navigated to is shown through, the external image status probe a failed worker load falls back on, and the module-level image state plugin load and unload reset.
+ * Preloading for every multi-image cover and thumbnail, in Slide and Scrub mode alike: the one-card-at-a-time preload slot and its workers, the display paths a frame the user navigated to is shown through, and the external image status probe a failed worker load falls back on, whose state plugin load and unload reset.
  */
 
 import { requestUrl } from 'obsidian';
 import { isExternalUrl } from '../image';
-import { setupHoverIntent } from '../hover-and-touch';
-import { brokenImageUrls, markImageBroken } from '../image-loader';
-import { assignFrame, awaitingFrame, awaitsFrame } from './frame-state';
+import { subscribeCardHoverIntent } from '../hover-and-touch';
+import {
+  brokenImageUrls,
+  markImageBroken,
+  type ReserveRefill,
+} from '../image-loader';
+import {
+  isThumbnailKnownDead,
+  isYouTubeThumbnailUrl,
+  startThumbnailUrl,
+} from '../youtube-preview';
+import { armRungTimeout, watchThumbnailStepDown } from '../youtube-step-down';
+import {
+  assignFrame,
+  awaitingFrame,
+  awaitsFrame,
+  heldFrame,
+  roleElements,
+} from './frame-state';
 import type { OwnerWindow } from '../../utils/owner-window';
 
 // Status probe for the external frames whose native load failed. The preload workers load every frame through an Image built on the card's own window, and only after that fails ask the host for the frame's HTTP status through requestUrl.
 //
 // The probe answers what a native error cannot: whether the image is dead (an HTTP error status) or the failure lies elsewhere — a dropped connection, or a host that answers requestUrl yet refuses browser image requests, which send Sec-Fetch-Dest: image and Sec-Fetch-Site: cross-site where requestUrl sends Sec-Fetch-Dest: empty (measured). Only a dead frame is spliced out of a card's set.
 //
-// It never shows a frame: a picture that will not load natively is not shown, as in Obsidian's own embeds. Serving the fetched bytes back as a blob: URL, as this once did, rescued no real image across 20 hosts measured on desktop and Android.
+// It never shows a frame: a picture that will not load natively is not shown, as in Obsidian's own embeds. Serving the fetched bytes back as a blob: URL rescued no real image across 20 hosts measured on desktop and Android.
 /** What a status probe found. `broken` means the host answered with an HTTP error status, so the image itself is gone and is never retried; `transient` covers everything else — a 2xx or 3xx answer for an image the engine still would not load, a network failure with no status, or a probe cut short by unload — so the frame stays and the next claim retries it natively. Every answer that carried a status is remembered for the plugin session, so the host is asked about a URL once; a network failure is not, since the same request may succeed later. */
 export type ExternalImageStatus = { kind: 'broken' } | { kind: 'transient' };
 // Deduplicate concurrent probes of the same URL
@@ -28,44 +44,66 @@ let isCleanedUp = false;
 const HEAD_UNSUPPORTED_STATUSES: ReadonlySet<number> = new Set([405, 501]);
 
 /**
- * Create the onBroken callback for a PreloadState: splices the broken URL out of the live set, calls onReduced once one frame or none is left, and marks the card no-valid-images once none is.
+ * Create the onBroken callback for a PreloadState: gives the broken URL's slot in the live set to the next picture the note holds (`refill`), or splices it out when none is left, calls onReduced once one frame or none is left, and marks the card no-valid-images once none is.
  *
- * A frame can be marked broken and still sit in the set: the Slide navigator marks the frames it shows without splicing them, as do another card sharing a frame and the image viewer. Most often it is the first frame, whose failure only its element reports — no worker loads a frame an element was given raw. So the last frame left is checked against the broken set too.
+ * Every multi-image entry leaves the set here — scrub's frame recovery through `spliceBroken` and the preload workers' `reportBroken`, for Slide and scrub covers alike — so this is the one place a slot is refilled.
+ *
+ * A frame can be marked broken and still sit in the set: the Slide navigator marks the frames it shows without splicing them, as do another card sharing a frame and the image viewer. Most often it is the first frame, whose failure only its element reports — no worker loads a frame an element was given raw. So the last frame left is checked against the broken set too — unless `surface`'s frame on screen holds it loaded: the broken set is every card's, and another card's failure of a shared picture says nothing about the copy this card already shows.
  */
 export function createPreloadBrokenHandler(
   urls: string[],
   cardEl: HTMLElement,
-  onReduced: () => void
+  onReduced: () => void,
+  refill?: ReserveRefill,
+  surface?: ParentNode
 ): (url: string) => void {
+  // In place, so the picture that takes the slot keeps the set's order, and a splice only when the reserve has nothing left
+  const removeAt = (index: number): void => {
+    const replacement = refill?.(urls) ?? null;
+    if (replacement === null) urls.splice(index, 1);
+    else urls[index] = replacement;
+  };
+  // Whether the surface's element on screen shows `url` with its pixels: it holds the frame, and its load ended with some
+  const showsLoaded = (url: string): boolean => {
+    const shownEl = surface ? roleElements(surface)?.currImg : undefined;
+    return (
+      !!shownEl &&
+      heldFrame(shownEl) === url &&
+      shownEl.complete &&
+      shownEl.naturalWidth > 0
+    );
+  };
   return (url) => {
     const idx = urls.indexOf(url);
-    if (idx !== -1) urls.splice(idx, 1);
+    if (idx !== -1) removeAt(idx);
     // Marked broken without a splice — most often the first frame, which only its element reports
-    if (urls.length === 1 && brokenImageUrls.has(urls[0])) {
-      urls.splice(0, 1);
+    if (
+      urls.length === 1 &&
+      brokenImageUrls.has(urls[0]) &&
+      !showsLoaded(urls[0])
+    ) {
+      removeAt(0);
     }
     if (urls.length <= 1) onReduced();
     if (urls.length === 0) cardEl.classList.add('no-valid-images');
   };
 }
 
-/** Reset the module-level image state for a fresh plugin load: the status probe's cleanup flag and the session's broken-URL set. Call on plugin load. */
-export function initImageCaches(): void {
+/** Ready the status probe for a fresh plugin load: clear its cleanup flag. Call on plugin load. */
+export function initStatusProbe(): void {
   isCleanedUp = false;
-  brokenImageUrls.clear();
 }
 
 /**
- * Tear down the module-level image state: drop the status probe's in-flight records and remembered answers, and clear the broken-URL set. Call on plugin unload.
+ * Tear down the status probe: drop its in-flight records and remembered answers. Call on plugin unload.
  *
  * Sets the cleanup flag first, so a probe still in flight records nothing once it answers.
  */
-export function cleanupImageCaches(): void {
+export function cleanupStatusProbe(): void {
   isCleanedUp = true;
   pendingProbes.clear();
   brokenStatusUrls.clear();
   transientStatusUrls.clear();
-  brokenImageUrls.clear();
 }
 
 /** The HTTP status the host answers `url` with: HEAD first, so the image itself is not downloaded, and GET once, its body unread, when the host does not support HEAD. Rejects on a network failure. */
@@ -94,7 +132,7 @@ export async function probeExternalImageStatus(
     try {
       status = await requestImageStatus(url);
     } catch (e) {
-      // Obsidian's requestUrl throws an Error carrying a numeric `status` for every HTTP status >= 400 unless `throw: false` hands that status back on the response, as here (app.js "Request failed, status"), while a network failure — timeout, dropped connection, DNS — rejects without one (desktop rejects with a bare string). Only a status means the image itself is unusable.
+      // Obsidian's requestUrl throws an Error carrying a numeric `status` for every HTTP status >= 400 unless `throw: false` hands that status back on the response, as here (its message reads "Request failed, status …"), while a network failure — timeout, dropped connection, DNS — rejects without one (desktop rejects with a bare string). Only a status means the image itself is unusable.
       status = (e as { status?: unknown })?.status;
     } finally {
       pendingProbes.delete(url);
@@ -117,7 +155,7 @@ export async function probeExternalImageStatus(
 /**
  * How many preloads may be in flight at once.
  *
- * The whole set used to start together, which on a phone buys nothing: the frame the user is about to reach competes with every other frame for the same radio. Measured on an iPhone against an 8-image card — the preload started on touch, yet the swipe landed before index 1 had arrived, and showed the placeholder instead of the image. A narrow window keeps the near frames first while still overlapping a little.
+ * Starting the whole set together buys nothing on a phone: the frame the user is about to reach competes with every other frame for the same radio. Measured on an iPhone against an 8-image card — the preload started on touch, yet the swipe landed before index 1 had arrived, and showed the placeholder instead of the image. A narrow window keeps the near frames first while still overlapping a little.
  */
 const PRELOAD_CONCURRENCY = 2;
 
@@ -128,7 +166,7 @@ const PRELOAD_CONCURRENCY = 2;
  *
  * A popout closing mid-prefetch leaves `loadNatively` unsettled too, with neither `load` nor `error` (measured). The stall frees that slot, while the card's `signal` aborts with the leaf.
  *
- * Only the slot is released: the load is never cancelled, so it keeps running and a late result is still used. Accepted outcome: a load that never settles leaves its frame stalled — and, when that is the frame on screen, its element, which streams that same download, blank until the card re-renders.
+ * Only the slot is released: the load is never canceled, so it keeps running and a late result is still used. Accepted outcome: a load that never settles leaves its frame stalled — and, when that is the frame on screen, its element, which streams that same download, blank until the card re-renders.
  */
 const PRELOAD_STALL_MS = 30_000;
 
@@ -166,7 +204,7 @@ interface PreloadWork {
   native: Set<string>;
   /** Frames whose load outlived `PRELOAD_STALL_MS`. Their slot is free, but the load still runs, so they are not picked again until it settles. */
   stalled: Set<string>;
-  /** Preload frames whose native load failed while an element held them, or whose status probe found no HTTP error. Held back until the next claim, which retries them after its other frames, so one host that timed out cannot hold the nearest slots. */
+  /** Preload frames whose native load failed while an element held them, or whose status probe found no HTTP error. Held back until the next claim that starts an engagement, which retries them after its other frames, so one host that timed out cannot hold the nearest slots; a frame the user navigates to leaves it at once, as the card's demand. */
   deferred: Set<string>;
   /** Display requests waiting for a worker to take their frame, keyed by frame. */
   demands: Map<string, FrameDemand>;
@@ -281,10 +319,11 @@ function pickPreloadUrl(
   return undefined;
 }
 
-/** The frames cold right now, nearest the focus first, then the ones held back by a transient failure. The focus frame itself is never among them: it is either ready, or the demand fetches it. */
+/** The frames cold right now, nearest the focus first, then — when `retryDeferred` — the ones held back by a transient failure, drained from `deferred`. The focus frame itself is never among them: it is either ready, or the demand fetches it. */
 function collectPendingFrames(
   state: PreloadState,
-  work: PreloadWork
+  work: PreloadWork,
+  retryDeferred: boolean
 ): string[] {
   const { imageUrls } = state;
   const focusIndex = work.focus ? imageUrls.indexOf(work.focus.url) : -1;
@@ -294,6 +333,7 @@ function collectPendingFrames(
   const pending = outwardOrder(anchorIndex, imageUrls.length, wraps)
     .map((index) => imageUrls[index])
     .filter((url) => isPreloadPickable(url, work));
+  if (!retryDeferred) return pending;
   const heldBack = [...work.deferred];
   work.deferred.clear();
   for (const url of heldBack) {
@@ -322,9 +362,11 @@ export function claimPreload(
   if (!work || state.signal.aborted) {
     return false;
   }
+  // A claim that takes the slot from another holder, or carries no focus — the hover session's — starts an engagement with the card. Only those retry the frames `deferred` held back: a focus move by the card already holding the slot, which every hover scrub frame change is, keeps them held, or each change would request every one of them again.
+  const engages = activePreload !== state || !focus;
   if (focus) work.focus = focus;
-  // A snapshot, not a live scan: it carries the frames `deferred` held back, drained here so each gets one retry per claim after the rest while this claim's own transient failures wait for the next, and it keeps the outward order taken at the claim, which a live scan would re-anchor after a splice. Revisiting is not its job: while this card holds the slot, every frame its loads settle stays unpickable — loaded, held in `nativeLoads`, deferred or broken.
-  work.pending = collectPendingFrames(state, work);
+  // A snapshot, not a live scan: it carries the frames `deferred` held back when the claim engages, drained here so each gets one retry per engagement after the rest while this one's own transient failures wait for the next, and it keeps the outward order taken at the claim, which a live scan would re-anchor after a splice. Revisiting is not its job: while this card holds the slot, every frame its loads settle stays unpickable — loaded, held in `nativeLoads`, deferred or broken.
+  work.pending = collectPendingFrames(state, work, engages);
   // Only the card holding the slot keeps its loads once they finish, so the finished frames pinned in memory are never more than one card's
   if (activePreload !== null && activePreload !== state) {
     releaseNativeLoads(activePreload);
@@ -346,7 +388,7 @@ export function claimPreload(
 }
 
 // Order matters more than raw throughput — the frame on screen, then the ones nearest it, are what the gesture is racing. Workers pull from the front, so they are always taken first.
-// The slot check sits between dequeues, never mid-load: a load in flight runs to its end, since its result is still used. Each claim snapshots the frames cold at that moment and fetches each once; a frame whose native load fails while an element holds it, or whose status probe finds no HTTP error, during the claim waits for the next one.
+// The slot check sits between dequeues, never mid-load: a load in flight runs to its end, since its result is still used. Each claim snapshots the frames cold at that moment and fetches each once; a frame whose native load fails while an element holds it, or whose status probe finds no HTTP error, waits for the next claim that engages the card.
 async function runWorker(
   state: PreloadState,
   work: PreloadWork
@@ -389,12 +431,13 @@ async function loadWithinStallLimit(
   void load.then(() => work.stalled.delete(url));
 }
 
-/** Resolve and drop the display request waiting on `url`, if one is. */
+/** Resolve and drop the display request waiting on `url`, if one is, and stop taking `url` ahead of the queue. */
 function settleDemand(
   work: PreloadWork,
   url: string,
   result: FrameResult
 ): void {
+  if (work.demandUrl === url) work.demandUrl = null;
   const demand = work.demands.get(url);
   if (!demand) return;
   work.demands.delete(url);
@@ -411,7 +454,7 @@ function reportBroken(
   if (!state.signal.aborted) work.onBroken?.(url);
 }
 
-/** Start loading `url` through an `Image` built on `win`: `loaded` settles true on its `load` and false on its `error`. */
+/** Start loading `url` through an `Image` built on `win`: `loaded` settles true on its `load` and false on its `error`. A YouTube entry loads from the first rung not known missing, the one `assignFrame` gives the element shown it later, so the two ask for the same URL; the step-down then resolves the load true on a real rung, and false on the last rung's stand-in or a rung unanswered past its time limit. */
 function loadNatively(
   url: string,
   win: OwnerWindow
@@ -421,8 +464,14 @@ function loadNatively(
     img.onload = () => resolve(true);
     img.onerror = () => resolve(false);
   });
+  const shown = startThumbnailUrl(url);
+  const ladder = isYouTubeThumbnailUrl(shown);
+  // Only for a ladder URL: no worker load records the rung it steps to, and the step-down's listener would be the only one on every other load
+  if (ladder) watchThumbnailStepDown(img, () => {});
   // Last, so neither outcome can land before its handler is attached
-  img.src = url;
+  img.src = shown;
+  // A rung unanswered at the limit settles false with no rung recorded missing, so loadPreloadUrl takes it as a network failure and defers it, and the worker outlives no draw waiting on an unreachable host
+  if (ladder) armRungTimeout(img);
   return { img, loaded };
 }
 
@@ -445,7 +494,6 @@ async function loadPreloadUrl(
   work.nativeLoads.set(url, img);
   // The element waiting on this frame takes its raw URL now and joins this download, rather than waiting for it to finish
   settleDemand(work, url, { kind: 'native' });
-  if (work.demandUrl === url) work.demandUrl = null;
   if (await loaded) {
     // The card lost the slot while the frame loaded, and the claim that took it released only the loads already complete
     if (activePreload !== state) work.nativeLoads.delete(url);
@@ -453,12 +501,15 @@ async function loadPreloadUrl(
   }
   work.nativeLoads.delete(url);
   if (work.native.has(url)) {
-    // An element holds or held the raw URL, so the failure is its to report: one that reported it put the frame in brokenImageUrls, which pick and ready check first, and one that moved on leaves it to a background retry on the next claim — whichever error event fired first
+    // An element holds or held the raw URL, so the failure is its to report: one that reported it put the frame in brokenImageUrls, which pick and ready check first, and one that moved on leaves it to a background retry on the next claim that engages the card — whichever error event fired first
     work.native.delete(url);
     work.deferred.add(url);
     return;
   }
-  const result = await probeExternalImageStatus(url);
+  // A YouTube rung's status says nothing about the video: the set entry's own rung answers 404 for a video lacking it, which the probe would record as a dead picture for the session (brokenStatusUrls). The missing-rung memo answers instead: a video without mqdefault has no rung of the ladder (measured, one that exists but has no thumbnail at all included), so it is dead and reported ahead of the user as any dead external picture is; any other failure is the network's, and deferred.
+  const result: ExternalImageStatus = isYouTubeThumbnailUrl(url)
+    ? { kind: isThumbnailKnownDead(url) ? 'broken' : 'transient' }
+    : await probeExternalImageStatus(url);
   if (result.kind === 'broken') {
     reportBroken(state, work, url);
   } else {
@@ -466,7 +517,6 @@ async function loadPreloadUrl(
   }
   // A demand only waits here when the user reached the frame while its probe ran
   settleDemand(work, url, result);
-  if (work.demandUrl === url) work.demandUrl = null;
 }
 
 /** Whether a frame can be shown right now without waiting on a worker: a vault image, one an element was already given, or one a worker of this card is loading or has loaded natively — the element given its raw URL then fetches it itself, or shares that load's download in the same document. Never a broken frame. */
@@ -514,6 +564,8 @@ export function focusFrame(
         work.demands.set(url, demand);
       }
       work.demandUrl = url;
+      // A frame held back by a transient failure is unpickable, and a claim by the slot holder no longer drains the held-back frames, so the demand takes it out itself
+      work.deferred.delete(url);
     } else {
       // The frame on screen needs no download, so an earlier frame the user has left must not keep jumping the outward order
       work.demandUrl = null;
@@ -556,9 +608,15 @@ export function showFrameUnclaimed(
 /** Hand an element an external frame's raw URL to stream. */
 function streamFrame(el: HTMLImageElement, raw: string): void {
   // An element holding a picture keeps painting it until the new one is complete (Blink and WebKit, measured); emptied first, it paints the new frame's own rows from the first bytes and never the previous picture, and a memory-cached frame still reads complete at once
-  // The one src write outside frame-state.ts's writers, followed at once by assignFrame, which records the frame
+  // A src write outside frame-state.ts's writers — listed in that module's header — followed at once by assignFrame, which records the frame
   el.removeAttribute('src');
   assignFrame(el, raw);
+}
+
+/** Give an element a frame's raw URL by kind: an external one streams into the emptied element, a vault one is assigned as it is. */
+function showRawFrame(el: HTMLImageElement, raw: string): void {
+  if (isExternalUrl(raw)) streamFrame(el, raw);
+  else assignFrame(el, raw);
 }
 
 /**
@@ -574,8 +632,7 @@ export function showRequestedFrame(
   onBroken: (raw: string, el: HTMLImageElement) => void
 ): void {
   if ('ready' in request) {
-    if (isExternalUrl(raw)) streamFrame(el, raw);
-    else assignFrame(el, raw);
+    showRawFrame(el, raw);
     return;
   }
   awaitingFrame(el, raw);
@@ -587,8 +644,7 @@ export function showRequestedFrame(
       return;
     }
     markExternalShown(state, raw);
-    if (isExternalUrl(raw)) streamFrame(el, raw);
-    else assignFrame(el, raw);
+    showRawFrame(el, raw);
   });
 }
 
@@ -601,8 +657,7 @@ export function releaseFocus(state: PreloadState): void {
 }
 
 /**
- * Claim the preload slot on hover intent.
- * Every frame loads through an `Image` built on the card's window; an external one has its HTTP status probed only after a native failure.
+ * Claim the preload slot on hover intent, subscribed to the card's own (`setupCardHoverIntent`). Every frame loads through an `Image` built on the card's window; an external one has its HTTP status probed only after a native failure.
  *
  * `hoverCapable` is `canHoverInput()` for the card, which the renderer reads once per render rather than per card.
  */
@@ -611,14 +666,11 @@ export function setupImagePreload(
   preloadState: PreloadState,
   hoverCapable: boolean
 ): void {
-  // Hover intent is the only trigger wired here, and a finger-only device never delivers a hover pointer, so its listeners would only ever filter events out
+  // Where no hover-capable input exists the card's intent is not wired, so a subscription would never run
   if (!hoverCapable) return;
-  setupHoverIntent(
-    cardEl,
-    () => {
+  subscribeCardHoverIntent(cardEl, {
+    onActivate: () => {
       claimPreload(preloadState);
     },
-    undefined,
-    preloadState.signal
-  );
+  });
 }

@@ -26,8 +26,8 @@ describe('swapExclusiveClass', () => {
   });
 
   // The early return documented in swapExclusiveClass: once `next` is already
-  // present it returns before the removal loop, so a sibling group member left
-  // over from an earlier bug is not cleaned up by a no-op call.
+  // present it returns before the removal loop, so a stray sibling group
+  // member is not cleaned up by a no-op call.
   it('skips the removal loop entirely once next is already present', () => {
     const el = document.createElement('div');
     el.classList.add('a', 'b');

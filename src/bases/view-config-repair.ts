@@ -139,6 +139,7 @@ export const RETIRED_VIEW_KEYS: ReadonlySet<string> = new Set<string>([
   'propertyLabels',
   'queryHeight',
   'rightPropertyPosition',
+  'rightSidePropertyPosition',
   'showPropertiesAbove',
   'showTextPreview',
   'showThumbnails',

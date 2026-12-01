@@ -155,6 +155,29 @@ describe('link-parser', () => {
       expect(firstLink('![](image.png)').caption).toBe('image.png');
     });
 
+    // The text of the link an external embed renders as
+    it('caption falls back to the URL for an external embed with empty alt text', () => {
+      expect(firstLink('![](https://example.com/img.png)').caption).toBe(
+        'https://example.com/img.png'
+      );
+    });
+
+    it.each([
+      '![](https://example.com/img.png "Sunset")',
+      "![](https://example.com/img.png 'Sunset')",
+      '![](<https://example.com/img.png> "Sunset")',
+    ])('drops the title from the URL and the caption: %s', (text) => {
+      const link = firstLink(text);
+      expect(link.url).toBe('https://example.com/img.png');
+      expect(link.caption).toBe('https://example.com/img.png');
+      expect(link.type).toBe('external');
+    });
+
+    // An angle-bracketed destination may hold spaces, so nothing inside the brackets is read as a title
+    it('keeps a quoted part inside an angle-bracketed destination', () => {
+      expect(firstLink('![](<my "draft".png>)').url).toBe('my "draft".png');
+    });
+
     it('url is the decoded path', () => {
       expect(firstLink('![Alt](image.png)').url).toBe('image.png');
     });
@@ -201,6 +224,12 @@ describe('link-parser', () => {
       expect(firstLink('[Example](https://example.org)').url).toBe(
         'https://example.org'
       );
+    });
+
+    it('url drops the title', () => {
+      const link = firstLink('[Example](https://example.org "Home")');
+      expect(link.url).toBe('https://example.org');
+      expect(link.caption).toBe('Example');
     });
 
     it('isWebUrl is true for https URL', () => {
@@ -336,6 +365,30 @@ describe('link-parser', () => {
       const last = segments[segments.length - 1];
       expect(last.type).toBe('text');
       if (last.type === 'text') expect(last.content).toBe('.');
+    });
+
+    // An html() value's raw markup reaches the row as text: the quote closing an attribute is not part of the URL
+    it.each([
+      ["<a href='https://obsidian.md'>Obsidian</a>", "'"],
+      ['<a href="https://obsidian.md">Obsidian</a>', '"'],
+      ["'https://obsidian.md'.", "'."],
+      ['“https://obsidian.md”', '”'],
+      ['«https://obsidian.md»', '»'],
+      ['{https://obsidian.md}', '}'],
+    ])('keeps closing punctuation out of the URL: %s', (text, after) => {
+      const segments = findLinksInText(text);
+      const linkIndex = segments.findIndex((s) => s.type === 'link');
+      const link = segments[linkIndex];
+      if (link.type !== 'link') throw new Error(`No link in: ${text}`);
+      expect(link.link.url).toBe('https://obsidian.md');
+      expect(link.raw).toBe('https://obsidian.md');
+      expect(segments[linkIndex + 1]).toEqual({ type: 'text', content: after });
+    });
+
+    it('keeps a quote inside the URL', () => {
+      expect(firstLink("https://example.org/it's'").url).toBe(
+        "https://example.org/it's"
+      );
     });
 
     it('does not strip punctuation that is part of query string', () => {
@@ -579,9 +632,11 @@ describe('link-parser', () => {
       );
     });
 
-    it('keeps an embedded image, which never executes its src', () => {
-      const link = firstLink('![x](data:image/png;base64,AAAA)');
-      expect(link.isEmbed).toBe(true);
+    // An external embed renders as the same anchor a Markdown link does
+    it('Markdown image embed form, external and internal', () => {
+      expect(noLinks('![x](javascript://%0Aalert(1))')).toBe(true);
+      expect(noLinks('![](<javascript://%0Aalert(1)>)')).toBe(true);
+      expect(noLinks('![x](data:image/png;base64,AAAA)')).toBe(true);
     });
   });
 });

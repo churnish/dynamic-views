@@ -103,10 +103,17 @@ export function resolveNavigateOpenPlan(
   if (!sourceLeaf)
     return { target: { kind: 'pane', paneType: false }, retainFocus: false };
   const ownGroup = sourceLeaf.parent;
+  // Same window and same root: every popout's root is the one shared floating split, so the root alone would count another popout's tabs, while the container alone would count the sidebars (measured in 1.15.1).
   const root = sourceLeaf.getRoot();
+  const container = sourceLeaf.getContainer();
   let counterpart: LeafParent | null = null;
   app.workspace.iterateAllLeaves((leaf) => {
-    if (counterpart || leaf.getRoot() !== root) return;
+    if (
+      counterpart ||
+      leaf.getRoot() !== root ||
+      leaf.getContainer() !== container
+    )
+      return;
     const group = leaf.parent as LeafParent;
     if (group && group !== ownGroup) counterpart = group;
   });
@@ -142,9 +149,13 @@ export async function openFileAtTarget(
   const parent = sourceLeaf.parent as LeafParent;
   const index = (parent.children?.indexOf(sourceLeaf) ?? -1) + 1;
   const leaf = app.workspace.createLeafInParent(parent, index);
+  // Native new tabs come to the front only while "Always focus new tabs" (`focusNewTab`) is on. createLeafInParent activates its leaf regardless, so activity goes back to the base before the open; without `focus`, which leaves DOM focus on the card (measured), so keyboard navigation keeps going.
+  const focusNewTab =
+    openViewState?.active !== false && !!app.vault.getConfig('focusNewTab');
+  if (!focusNewTab) app.workspace.setActiveLeaf(sourceLeaf);
   await leaf.openFile(file, openViewState);
-  // revealLeaf focuses what it reveals, which would undo an inactive open.
-  if (openViewState?.active !== false) await app.workspace.revealLeaf(leaf);
+  // revealLeaf focuses what it reveals, which would undo a background open.
+  if (focusNewTab) await app.workspace.revealLeaf(leaf);
 }
 
 /** URL opens: native's isModEvent mapping, with the same pinned downgrade on the

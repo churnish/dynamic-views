@@ -1,4 +1,5 @@
 @use 'backdrop' as *;
+@use '../color-presets' as *;
 
 /* Poster setup: position, overflow, card-content scroll, poster element */
 /* Scrollable card content exists only outside `poster-static` — that is, only
@@ -33,7 +34,8 @@
       }
 
       /* Prevent flex children from shrinking — maintain natural size so overflow-y triggers */
-      /* Named rather than `> *`, which Blink files in its universal bucket and tests against every element on every style recalc. These are the only children .card-content is given, so a new one must be added here. */
+      /* Named rather than `> *`, which Blink files in its universal bucket and tests against every element on every style recalc. These are the only children .card-content is given — the lead above the title, the title area, the body, a Left marker row and a Top one above a lead — so a new one must be added here. */
+      > .card-lead,
       > .card-title-area,
       > .card-body,
       > .card-title-markers {
@@ -47,10 +49,7 @@
          the card's padding box — which coincides with its border box. The
          `− card-padding` term is therefore an outward bleed to the card edge,
          clipped by .card's overflow: hidden, and is what makes the poster reach
-         the edge rather than sit inside the padding.
-         It reads the card-padding *variable*, not the used padding, so the URL
-         icon give-back (which lowers used padding-block-end on title-only icon
-         cards) never moves this box. */
+         the edge rather than sit inside the padding. */
       inset: calc(var(--poster-inset) - var(--dynamic-views-card-padding, 8px));
       z-index: 0;
       pointer-events: none;
@@ -66,23 +65,20 @@
 
   &.image-fit-contain .card.image-format-poster .card-poster img {
     object-fit: contain;
+    /* Snippet hook for where a contained image sits in its box; separate from the crop hook so one snippet can set both fits */
+    object-position: var(--dynamic-views-poster-contain-position, center);
   }
 
-  /* Clip-box strips for the URL button's hover background. The icon's negative
-     margins keep its footprint glyph-sized (20px desktop, 28px mobile) so the
-     title keeps its width, which leaves its border box poking one --size-2-2
-     past the header on every side; the strips reserve exactly that, same token
-     as the icon's own margin so the two cannot drift apart.
-     Only poster clips that away — card-content is a scroll container here, and
-     a scroll container clips at its PADDING box. Growing the padding by exactly
-     the overhang and pulling it back with equal negative margins moves the clip
-     boundary without moving anything else: every child position, the title
-     width, and scrollHeight - clientHeight are all unchanged. */
+  /* Room for the property block's inline bleed. .card-properties takes
+     --size-2-1 of inline padding pulled back by an equal negative margin, so a
+     checkbox's focus ring survives its clip (_properties.scss). Here
+     .card-content is a scroll container, which clips at its padding box: the
+     bleed made every poster card scroll sideways by 2px and cut the ring's
+     start strip. A matching padding pulled back by equal negative margins
+     moves the clip boundary out by exactly the bleed and moves nothing else. */
   .card.image-format-poster .card-content {
-    padding-block-start: var(--size-2-2);
-    padding-inline-end: var(--size-2-2);
-    margin-block-start: calc(-1 * var(--size-2-2));
-    margin-inline-end: calc(-1 * var(--size-2-2));
+    padding-inline: var(--size-2-1);
+    margin-inline: calc(-1 * var(--size-2-1));
   }
 }
 
@@ -146,8 +142,8 @@ body:not(.dynamic-views-disable-hover-zoom):not(.is-mobile)
    interact-hover rather than interact so a finger press never zooms; a
    trackpad or hovering pen zooms only on desktop, never on mobile even though
    both can set interact-hover there too. This is the ONLY poster zoom:
-   tap-to-reveal had a second one keyed on poster-revealed, removed so the
-   zoom is hover-driven on desktop, matching cover. */
+   tap-to-reveal has none, so the zoom is hover-driven on desktop, matching
+   cover. */
 body:not(.dynamic-views-disable-hover-zoom):not(.is-mobile)
   .dynamic-views
   .card.image-format-poster.interact-hover
@@ -163,7 +159,7 @@ body:not(.dynamic-views-disable-hover-zoom):not(.is-mobile)
    WebKit compositor layer creation flash on virtual scroll remount — ::after
    pseudo-elements force async layer creation on fresh DOM insertion, causing
    1-3 frame blank flash on iOS. A real element in the initial render tree
-   avoids this. The -webkit-mask-image for corner AA is also removed (WebKit
+   avoids this. iOS also skips the -webkit-mask-image for corner AA (WebKit
    doesn't need it; .card-poster already has overflow:hidden + border-radius).
    ============================================ */
 
@@ -182,46 +178,32 @@ body.is-ios
   -webkit-mask-image: none;
 }
 
-/* Fade tint palette. The Tint view setting always writes exactly one tint-*
-   class onto the container, so no absence fallback is needed — the explicit arm
-   and the theme-gated adapt arm cover every state. */
-.dynamic-views.tint-dark.poster-mode-fade .card.image-format-poster.has-poster,
+/* Fade tint palette, and the text colored to contrast it (overlay-text-colors() in _backdrop.scss). The Tint view setting always writes exactly one tint-* class onto the container, so no absence fallback is needed — the explicit arm and the theme-gated adapt arm cover every state. */
+#{$dark-veil-poster-fade},
 body.theme-dark
   .dynamic-views.tint-adapt.poster-mode-fade
   .card.image-format-poster.has-poster {
   --dynamic-views-poster-fade-rgb: 0 0 0;
   --dynamic-views-poster-fade-alpha-near: 85%;
   --dynamic-views-poster-fade-alpha-mid: 36.55%;
-  /* See the rule at overlay-text-colors() in _backdrop.scss. */
-  --dynamic-views-poster-fade-text: var(
-    --dynamic-views-scale-light-10,
-    #fafafa
-  );
-  --dynamic-views-poster-fade-text-secondary: var(
-    --dynamic-views-scale-light-30,
-    #e4e4e4
-  );
+  @include overlay-text-colors('dark');
 }
 
 /* Light fade: white gradient with dark text for contrast. Alphas run higher
-   than dark — a white veil lifts a photo toward mid-grey long before it reaches
+   than dark — a white veil lifts a photo toward mid-gray long before it reaches
    paper white, so the same opacity reads as thinner and leaves dark text
    fighting the image underneath. */
-.dynamic-views.tint-light.poster-mode-fade .card.image-format-poster.has-poster,
+#{$light-veil-poster-fade},
 body.theme-light
   .dynamic-views.tint-adapt.poster-mode-fade
   .card.image-format-poster.has-poster {
   --dynamic-views-poster-fade-rgb: 255 255 255;
   --dynamic-views-poster-fade-alpha-near: 99%;
   --dynamic-views-poster-fade-alpha-mid: 88%;
-  --dynamic-views-poster-fade-text: var(--dynamic-views-scale-dark-10, #232323);
-  --dynamic-views-poster-fade-text-secondary: var(
-    --dynamic-views-scale-dark-30,
-    #333333
-  );
+  @include overlay-text-colors('light');
 }
 
-/* Fade gradient overlay (real DOM element, replaces ::after) */
+/* Fade gradient overlay (real DOM element rather than ::after) */
 .dynamic-views.poster-mode-fade
   .card.image-format-poster
   .card-poster
@@ -287,33 +269,9 @@ body.theme-light
   );
 }
 
-/* Fade: bottom-align content where tint provides contrast, with text colored to
-   contrast the fade tint. Every preset is pushed toward the contrast ceiling on
-   purpose — over a photograph legibility outranks preset separation, which is
-   why Normal and Muted sit close together here. The ICON deliberately escapes
-   this: it reads the body-level --dynamic-views-icon-* tokens instead, so a
-   glyph keeps the theme's ordinary three-step scale (on a dark-veil card in
-   light mode the title's Normal and the dark theme's Muted and Faint, see
-   _property-colors.scss). */
+/* Fade: bottom-align content where the tint provides contrast; the tint arms above color the text. */
 .dynamic-views.poster-mode-fade .card.image-format-poster.has-poster {
   justify-content: flex-end;
-  --text-normal: var(--dynamic-views-poster-fade-text, #fafafa);
-  --text-muted: var(--dynamic-views-poster-fade-text-secondary, #e4e4e4);
-  --text-faint: color-mix(
-    in srgb,
-    var(--dynamic-views-poster-fade-text-secondary, #e4e4e4) 70%,
-    transparent
-  );
-  --dynamic-views-text-normal: var(--dynamic-views-poster-fade-text, #fafafa);
-  --dynamic-views-text-muted: var(
-    --dynamic-views-poster-fade-text-secondary,
-    #e4e4e4
-  );
-  --dynamic-views-text-faint: color-mix(
-    in srgb,
-    var(--dynamic-views-poster-fade-text-secondary, #e4e4e4) 70%,
-    transparent
-  );
 }
 
 /* Overlay stacks from the top, so the two rules that push the last property row
@@ -339,13 +297,13 @@ body.theme-light
   }
 }
 
-/* Both over-image formats share this whole block. Backdrop re-points the same text tokens as poster through `overlay-text-colors`, sits its text over a photograph, and takes the same Tint setting — so the reason the accent has to go is identical, and so is every hover consequence that follows from removing it. Enumerated once rather than duplicated per format: the two drifted apart before when the URL button split them.
-   The `:is()` keeps specificity EXACTLY where the poster-only selectors had it — `:is()` scores its heaviest argument, and both arms carry two classes, so the (0,6,1) resting and (0,8,1) hover figures the comments below depend on are unchanged. */
+/* Both over-image formats share this whole block. Backdrop re-points the same text tokens as poster through `overlay-text-colors`, sits its text over a photograph, and takes the same Tint setting — so the reason the accent has to go is identical, and so is every hover consequence that follows from removing it. Enumerated once rather than duplicated per format, so the two cannot drift apart.
+   `:is()` scores its heaviest argument, and both arms carry two classes, so the (0,6,1) resting and (0,8,1) hover figures the comments below depend on hold for both formats. */
 $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backdrop.has-backdrop)';
 
 /* Property links drop the accent color on these cards: over an image it reads as low contrast against the light card text, and the accent is the one color the tint cannot adapt to. The underline carries the link affordance instead. */
 /* text-decoration is set explicitly rather than through --link-decoration because themes that null that variable (Minimal) would otherwise leave links indistinguishable from plain property text once the color matches. */
-/* color: inherit resolves through .property-content to the property color presets, so per-preset property colors are honoured for free. */
+/* color: inherit resolves through .property-value to the property color presets, so per-preset property colors are honored for free. */
 /* card/poster is @use'd BEFORE properties and property-colors in main.scss, so these must EXCEED the generic link rules, not tie them: (0,6,1) here beats the (0,3,1) resting rule, and the hover arm below needs (0,8,1) to beat the (0,6,1) .interact rule. */
 .dynamic-views
   #{$over-image-card}
@@ -393,7 +351,7 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
 
 /* Unresolved links hover the OTHER way — up to full strength, landing where a resolved link sits at rest. They are the one link type with headroom to brighten, because they rest at 0.7, so hover can gain legibility here instead of spending it. */
 /* Dimming them instead compounds against their own opacity (0.7 x 0.7 = 0.49) and lands the faintest text on the card at the moment it is being read. */
-/* Repointing the dim variable to currentColor is what opts them out: whichever rule wins the color — a hover rule reading one of the variables repointed above, or the direct one above — resolves through this variable, so neutralising it here beats out-specifying either. */
+/* Repointing the dim variable to currentColor is what opts them out: whichever rule wins the color — a hover rule reading one of the variables repointed above, or the direct one above — resolves through this variable, so neutralizing it here beats out-specifying either. */
 .dynamic-views #{$over-image-card} .property a.internal-link.is-unresolved {
   --dynamic-views-tinted-hover-dim: currentColor;
   /* Obsidian gives every `a` a `transition: opacity`, and this is the one link whose hover moves opacity rather than color — so alone among them it faded in and out instead of switching. Cleared on the RESTING rule, not the hover one, or only the hover-in would be instant and the fade would return on the way out. */
@@ -424,11 +382,7 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
   .card.image-format-poster.has-poster
   .card-content {
   flex: 0 1 auto;
-  /* Compensates the clip-box strip's padding-block-start — box-sizing is
-     border-box, so without it the strip would eat that much content capacity.
-     Same token as the strip, so capacity stays exactly 70% whatever it resolves
-     to. */
-  max-height: calc(70% + var(--size-2-2));
+  max-height: 70%;
 }
 
 /* ============================================
@@ -478,7 +432,7 @@ body.theme-dark
   filter: none;
 }
 
-/* Light overlay defaults (unrevealed — double invert = identity) */
+/* Light overlay defaults (unrevealed — double invert = identity). No trailing blur(0px): interpolation pads the shorter list with the missing function's identity, so the reveal still eases into the blur, and a blur at rest, even 0px, makes the filter pixel-moving in Blink on every resting poster image. */
 .dynamic-views.tint-light.poster-mode-overlay
   .card.image-format-poster
   .card-poster
@@ -488,8 +442,8 @@ body.theme-light
   .card.image-format-poster
   .card-poster
   img {
-  /* Not none: padded from none, each invert eases up from invert(0) and passes invert(0.5), a grey flash */
-  filter: invert(1) brightness(1) invert(1) blur(0px);
+  /* Not none: padded from none, each invert eases up from invert(0) and passes invert(0.5), a gray flash */
+  filter: invert(1) brightness(1) invert(1);
 }
 
 /* Dark overlay revealed (tap/press) */
@@ -589,12 +543,12 @@ body.theme-light
       transform var(--dynamic-views-anim-duration-moderate);
   }
 
-  /* The pinned URL button is parented to .card, so it no longer inherits
+  /* The pinned URL button is parented to .card, so it does not inherit
      .card-content's opacity and needs the same reveal gating of its own. Kept
      beside the rules it mirrors so the pair cannot drift. Opacity only — it sits
      at a fixed corner and has no slide to match. Each arm's specificity is matched
      to the .card-content rule it pairs with; see the static arm for why. */
-  .card.image-format-poster.has-poster > .card-title-url-icon {
+  .card.image-format-poster.has-poster > .card-url-button {
     opacity: 0;
     pointer-events: none;
     transition: opacity var(--dynamic-views-anim-duration-moderate);
@@ -611,7 +565,7 @@ body.theme-light
     transform: translateY(0);
   }
 
-  .card.image-format-poster.poster-revealed.has-poster > .card-title-url-icon {
+  .card.image-format-poster.poster-revealed.has-poster > .card-url-button {
     opacity: 1;
     pointer-events: auto;
   }
@@ -635,7 +589,7 @@ body.theme-light
     }
 
     .card.image-format-poster.poster-hover-active.has-poster
-      > .card-title-url-icon {
+      > .card-url-button {
       opacity: 1;
       pointer-events: auto;
     }
@@ -662,7 +616,7 @@ body.theme-light
      card/_url-button.scss that blinds a non-.interact button to hit-testing is
      (0,6,1), so a higher-specificity pointer-events here would silently override
      it and undo #430's fix. */
-  .card.image-format-poster.has-poster > .card-title-url-icon {
+  .card.image-format-poster.has-poster > .card-url-button {
     opacity: 1;
     pointer-events: auto;
   }
@@ -748,9 +702,8 @@ body:is(
    image, causing uneven row heights. Capped at the slider so trimming can only
    ever shrink a row, never stretch it past the height the slider asked for — the
    row ratio is the tallest ACTUAL ratio in the row and is otherwise unbounded.
-   The cap used to live on a second `.image-fit-contain` rule below this one; it
-   is folded in here instead, with the fit gate on the selector so crop takes the
-   slider arm above rather than an uncapped row ratio. */
+   The fit gate on the selector makes crop take the slider arm above rather
+   than an uncapped row ratio. */
 body:not(
     .dynamic-views-trim-letterbox-bars-masonry,
     .dynamic-views-trim-letterbox-bars-none
@@ -801,16 +754,13 @@ body:is(
 
 /* Overlay: text color overrides (light tint → dark text).
 
-   The forced arm excludes icon and emoji cards: the overlay tint is an img
+   The forced arm excludes icon and text cards: the overlay tint is an img
    filter, and their surface is the plain card background with no img, so a
    forced tint would re-point the text over a surface nothing dimmed (a backdrop
    tints such a surface itself, see card/_backdrop.scss; the poster does not). Fade mode is
    unaffected: it paints its own veil in .poster-gradient regardless of what is
    underneath. */
-.dynamic-views.tint-light.poster-mode-overlay
-  .card.image-format-poster.has-poster:not(.has-image-icon):not(
-    .has-image-emoji
-  ),
+#{$light-veil-poster-overlay},
 body.theme-light
   .dynamic-views.tint-adapt.poster-mode-overlay
   .card.image-format-poster.has-poster {
@@ -818,11 +768,8 @@ body.theme-light
 }
 
 /* Overlay: text color overrides (dark tint → light text). See the light arm
-   above for why the forced selector excludes icon and emoji cards. */
-.dynamic-views.tint-dark.poster-mode-overlay
-  .card.image-format-poster.has-poster:not(.has-image-icon):not(
-    .has-image-emoji
-  ),
+   above for why the forced selector excludes icon and text cards. */
+#{$dark-veil-poster-overlay},
 body.theme-dark
   .dynamic-views.tint-adapt.poster-mode-overlay
   .card.image-format-poster.has-poster {

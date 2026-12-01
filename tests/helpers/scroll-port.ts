@@ -29,9 +29,11 @@ export interface ScrollPortOptions {
   scrollHeight?: number;
   /** Starting scroll offset, writable afterwards; 0 when omitted. */
   scrollTop?: number;
+  /** Where the port goes, such as an outer port; `document.body` when omitted. */
+  parent?: HTMLElement;
 }
 
-/** A port `findScrollPort` accepts — `overflow-y: auto`, `scrollHeight` past `clientHeight` — appended to `document.body`, with `scrollTo` stubbed since jsdom has none. */
+/** A port `findScrollPort` accepts — `overflow-y: auto`, `scrollHeight` past `clientHeight` — appended to `parent`, with `scrollTo` stubbed since jsdom has none. A `scrollHeight` no taller than the port gives a box that does not overflow, which `findScrollPort` walks past. */
 export function makeScrollPort(options: ScrollPortOptions = {}): HTMLElement {
   const portRect = options.rect ?? rect(0, 0, 800, 400);
   const port = document.createElement('div');
@@ -52,7 +54,7 @@ export function makeScrollPort(options: ScrollPortOptions = {}): HTMLElement {
   });
   port.getBoundingClientRect = () => portRect;
   port.scrollTo = vi.fn() as typeof port.scrollTo;
-  document.body.appendChild(port);
+  (options.parent ?? document.body).appendChild(port);
   return port;
 }
 
@@ -69,4 +71,11 @@ export function makeCard(
   card.scrollIntoView = vi.fn();
   parent.appendChild(card);
   return card;
+}
+
+/** Makes `el` answer `:focus-visible` as a keyboard focus does, since jsdom never matches it. */
+export function matchFocusVisible(el: HTMLElement): void {
+  const matches = el.matches.bind(el);
+  el.matches = (selector: string) =>
+    selector === ':focus-visible' || matches(selector);
 }

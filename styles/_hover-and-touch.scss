@@ -2,9 +2,9 @@
    the theme. `custom` and `property` accept any color, so a card can contradict
    its theme — black under a light theme, white under a dark one — and a
    theme-keyed sign pushes exactly those cards into the channel clamp, leaving no
-   feedback at all. Measured before this fix: #000000 and #050505 under a light
-   theme both hovered to rgb(0, 0, 0), #ffffff and #fcfcfc under a dark theme both
-   to rgb(255, 255, 255).
+   feedback at all. Measured with a theme-keyed sign: #000000 and #050505 under
+   a light theme both hovered to rgb(0, 0, 0), #ffffff and #fcfcfc under a dark
+   theme both to rgb(255, 255, 255).
    Rec. 709 luma over the gamma-encoded channels, the usual quick brightness test.
    It is not perceptually exact and neither is the shorter (r + g + b) / 3 average:
    luma calls #00ff00 light where the average calls it dark, and the average calls
@@ -13,17 +13,17 @@
    way the sign lands. Every stock preset is a 7% tint over --background-primary,
    hence near-neutral, where the two agree.
    Pivot 127.4999 not 127.5, because the ramp returns 0 at its pivot and a zero
-   step is the very absence of feedback this fixes — and 127.5 is exactly what
+   step is the very absence of feedback this prevents — and 127.5 is exactly what
    `rgb(50% 50% 50%)` resolves to in the Custom color field.
    clamp() not sign(): sign() is Chromium 138 while the relative color syntax
    these rules are already written in is 119, so Electron 28 through 36 have one
    and not the other.
-   Sign only. The magnitudes stay the hand-tuned RGB steps they were, because they
-   are coupled to the placeholder depths in _grid-masonry-shared.scss and all six
-   were settled by eye. */
+   Sign only. The magnitudes are hand-tuned RGB steps, because they are coupled
+   to the placeholder depths in _grid-masonry-shared.scss and all six were
+   settled by eye. */
 $hover-dir: 'clamp(-1, (127.4999 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 100000, 1)';
 
-/* Card background on hover — hardcoded, no longer a setting.
+/* Card background on hover, hardcoded.
    A stock card has no shadow, so background and border are the ONLY hover
    feedback it has.
    Scoped to open-on-card: in open-on-title the title link carries the affordance
@@ -38,13 +38,13 @@ $hover-dir: 'clamp(-1, (127.4999 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 100
 /* Strengthen shifts the resting --card-bg instead of replacing it, so it composes
    with whichever background preset is active. It sets background-color directly
    rather than --card-bg, because reading a variable while setting it would cycle. */
-/* The two theme arms now differ in MAGNITUDE only (8 light, 5 dark) — $hover-dir
-   supplies the direction from the surface. A light card in either theme still
-   darkens and a dark card in either theme still lifts, so the stock palettes are
-   byte-identical to the theme-keyed version they replace.
+/* The two theme arms differ in MAGNITUDE only (8 light, 5 dark) — $hover-dir
+   supplies the direction from the surface. A light card in either theme
+   darkens and a dark card in either theme lifts, so on the stock palettes the
+   step moves the way a theme-keyed sign would.
    Flat needs no cancel rule: the step always moves away from the surface's own
-   end of the range, into the direction that has headroom, so it cannot overshoot
-   the way weakening did. */
+   end of the range, into the direction that has headroom, so it cannot
+   overshoot. */
 /* Placeholder offset = initial placeholder depth + hover card step, written out
    rather than folded into one constant so the coupling is visible. The depths
    (-15 light, -10 dark) are set in _grid-masonry-shared.scss; change one and the
@@ -58,7 +58,8 @@ $hover-dir: 'clamp(-1, (127.4999 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 100
   );
   --dynamic-views-image-background-dimmed: rgb(
     from var(--card-bg) calc(r - 15 + #{$hover-dir} * 8)
-      calc(g - 15 + #{$hover-dir} * 8) calc(b - 15 + #{$hover-dir} * 8)
+      calc(g - 15 + #{$hover-dir} * 8) calc(b - 15 + #{$hover-dir} * 8) /
+      var(--dynamic-views-image-background-alpha, 1)
   );
 }
 body.theme-dark .dynamic-views.dynamic-views-open-on-card .card.interact {
@@ -68,7 +69,8 @@ body.theme-dark .dynamic-views.dynamic-views-open-on-card .card.interact {
   );
   --dynamic-views-image-background-dimmed: rgb(
     from var(--card-bg) calc(r - 10 + #{$hover-dir} * 5)
-      calc(g - 10 + #{$hover-dir} * 5) calc(b - 10 + #{$hover-dir} * 5)
+      calc(g - 10 + #{$hover-dir} * 5) calc(b - 10 + #{$hover-dir} * 5) /
+      var(--dynamic-views-image-background-alpha, 1)
   );
 }
 
@@ -123,9 +125,9 @@ body.theme-dark .dynamic-views.dynamic-views-open-on-card .card.interact {
     .card-text-preview p,
     .card-title,
     .card-subtitle,
-    .property-name,
+    .property-name-above,
     .property-name-inline,
-    .property-content {
+    .property-value {
       cursor: default;
     }
   }

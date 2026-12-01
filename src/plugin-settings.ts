@@ -17,6 +17,9 @@ import type {
   CoverNavigationPreset,
   RevealInNotebookNavigatorPreset,
 } from './types';
+import { sidebarSwipeGuardApplies } from './bases/utils';
+import { hasBodyClass } from './utils/body-class';
+import { HELP_URL } from './constants';
 import { getOwnerWindow } from './utils/owner-window';
 import { showNotice } from './utils/notice';
 
@@ -120,6 +123,20 @@ function desktopOnly(
   item: SettingGroupItem<SettingKey>
 ): SettingGroupItem<SettingKey>[] {
   return Platform.isMobile ? [] : [item];
+}
+
+/** A group that exists on phones and tablets only, the mirror of desktopOnly(): left out on desktop, where none of its settings does anything. */
+function mobileOnly(
+  group: SettingDefinitionItem<SettingKey>
+): SettingDefinitionItem<SettingKey>[] {
+  return Platform.isMobile ? [group] : [];
+}
+
+/** A row that exists on phones only, left out elsewhere for the same reason as desktopOnly(): Full screen does nothing on a tablet or on desktop. */
+function phoneOnly(
+  item: SettingGroupItem<SettingKey>
+): SettingGroupItem<SettingKey>[] {
+  return Platform.isPhone ? [item] : [];
 }
 
 /** Configures one button of a buttonRow. The row's Setting comes along for a button that needs the row's own element. */
@@ -350,7 +367,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             items: [
               {
                 name: 'Open files from title',
-                desc: 'Open files by pressing the card title. Turn this on to select card text.',
+                desc: "Open files only from the card title, so you can select the rest of the card's text.",
                 control: { type: 'toggle', key: 'openFilesFromTitle' },
               },
               {
@@ -366,7 +383,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             items: [
               {
                 name: 'List separator',
-                desc: 'What to show between items in list-type properties. Whitespace is preserved.',
+                desc: 'What to show between items of list properties. Whitespace is preserved.',
                 control: {
                   type: 'text',
                   key: 'listSeparator',
@@ -418,23 +435,23 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
           },
           {
             name: 'Disable image viewer',
-            desc: 'Do not expand thumbnails and covers to fill the window.',
+            desc: 'Do not expand a selected thumbnail or cover to fill the window.',
             control: { type: 'toggle', key: 'disableImageViewer' },
           },
           ...desktopOnly({
             name: 'Disable hover zoom',
-            desc: 'Do not zoom cover and poster images on hover.',
+            desc: 'Do not zoom cover and poster images when hovering over them.',
             control: { type: 'toggle', key: 'disableHoverZoom' },
           }),
           {
             name: 'Disable image navigation',
-            desc: 'Do not cycle through thumbnail and cover images.',
+            desc: 'Do not flip through thumbnail and cover images.',
             control: { type: 'toggle', key: 'disableImageNavigation' },
           },
           // Last on the page, so hiding it with the toggle above moves no other row
           ...desktopOnly({
             name: 'Cover navigation mode',
-            desc: 'How multi-image covers move between images.',
+            desc: "How to flip through a cover's images.",
             visible: () => !this.liveSetting('disableImageNavigation'),
             control: {
               type: 'dropdown',
@@ -491,7 +508,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
               {
                 name: 'Date & time format',
                 desc: momentFormatDesc(
-                  " format for date & time properties. Leave empty to use your locale's format."
+                  ' format for date & time properties. Leave empty to use the format for your language and region.'
                 ),
                 control: {
                   type: 'text',
@@ -502,7 +519,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
               {
                 name: 'Date format',
                 desc: momentFormatDesc(
-                  " format for date-only properties. Leave empty to use your locale's format."
+                  ' format for date-only properties. Leave empty to use the format for your language and region.'
                 ),
                 control: {
                   type: 'text',
@@ -513,7 +530,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
               {
                 name: 'Time format',
                 desc: momentFormatDesc(
-                  " format for time-only display. Leave empty to use your locale's format."
+                  ' format for time-only display. Leave empty to use the format for your language and region.'
                 ),
                 // Only today's timestamps under Shorten recent timestamps print with it, so it would do nothing while that is off
                 visible: () => this.liveSetting('shortenRecentTimestamps'),
@@ -560,22 +577,33 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             ]
           ),
 
-          {
+          ...mobileOnly({
             type: 'group',
             heading: 'Mobile',
             items: [
-              {
+              ...phoneOnly({
                 name: 'Full screen',
                 desc: 'Automatically hide interface elements when scrolling down on a phone.',
                 control: { type: 'toggle', key: 'fullScreen' },
-              },
+                // Works only on top of Obsidian's own Full screen, whose fixed header and navigation bar the hide slides away (full-screen.ts), so the row would do nothing while that is off
+                visible: () => hasBodyClass('auto-full-screen'),
+              }),
               {
                 name: 'Disable sidebar swipe',
                 desc: 'Prevent sidebars from opening when swiping across cards.',
                 control: { type: 'toggle', key: 'disableSidebarSwipe' },
+                visible: () =>
+                  sidebarSwipeGuardApplies({
+                    truncateLongProperties: this.liveSetting(
+                      'truncateLongProperties'
+                    ),
+                    disableImageNavigation: this.liveSetting(
+                      'disableImageNavigation'
+                    ),
+                  }),
               },
             ],
-          },
+          }),
 
           {
             type: 'group',
@@ -670,7 +698,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 name: `Reveal in ${PLUGIN_NOTEBOOK_NAVIGATOR}`,
                 desc: createFragment((frag) => {
                   frag.appendText(
-                    'When pressing tags or file path segments, reveal in '
+                    'When you select a tag or a file path segment, reveal it in '
                   );
                   this.createPluginLink(
                     frag,
@@ -698,10 +726,11 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
         type: 'group',
         heading: 'Support',
         items: [
-          // Placeholder until Dynamic Views Help is published: the button is
-          // disabled so the row can ship before its link exists.
           buttonRow('Help', 'Read guides and tips on using Dynamic Views.', [
-            (button) => button.setButtonText('Open').setDisabled(true),
+            (button, setting) =>
+              button.setButtonText('Open').onClick(() => {
+                getOwnerWindow(setting.settingEl).open(HELP_URL, '_blank');
+              }),
           ]),
           buttonRow('Discuss', 'Browse discussions or ask a question.', [
             (button, setting) =>

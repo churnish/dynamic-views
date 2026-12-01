@@ -401,7 +401,7 @@ describe('plugin link clicks', () => {
   const URI = 'obsidian://show-plugin?id=notebook-navigator';
 
   // The pane shares the main window, so closing it would lose the user's place
-  // for nothing. This is the case the `settingsPopoutWindow` preference got
+  // for nothing. This is the case the `settingsPopoutWindow` preference gets
   // wrong on mobile, where the key stays true but settings never pops out.
   it('leaves the settings pane open when it shares the main window', () => {
     const openWindow = vi.spyOn(window, 'open').mockReturnValue(null);
@@ -474,12 +474,19 @@ describe('Support group', () => {
     ]);
   });
 
-  it('shows the Help button disabled until the help site is published', () => {
+  it('opens Dynamic Views Help when the Help button is clicked', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
     const [row] = getSupportGroup().items;
 
     const [button] = captureButtons(row.render);
     expect(button.text).toBe('Open');
-    expect(button.disabled).toBe(true);
+    expect(button.disabled).toBeFalsy();
+
+    void button.clickHandler?.();
+    expect(open).toHaveBeenCalledWith(
+      'https://churnish.github.io/dynamic-views/',
+      '_blank'
+    );
   });
 
   it('opens the discussions board when the Discuss button is clicked', () => {
@@ -594,20 +601,81 @@ describe('tab root structure', () => {
     ]);
   });
 
-  it('holds Other as the Reset row, then Mobile, Commands and Integrations groups, Mobile rows in order', () => {
+  it('holds Other as the Reset row, then Commands and Integrations groups, on desktop', () => {
     const { tab } = createHarness();
     const page = getDefinitions(tab).find((def) => def.name === 'Other');
 
     expect(summarizeItems(page?.items)).toEqual([
       { label: 'Reset default settings' },
-      { type: 'group', label: 'Mobile' },
       { type: 'group', label: 'Commands' },
       { type: 'group', label: 'Integrations' },
     ]);
-    expect(summarizeItems(findGroup(page, 'Mobile')?.items)).toEqual([
-      { label: 'Full screen', key: 'fullScreen' },
-      { label: 'Disable sidebar swipe', key: 'disableSidebarSwipe' },
-    ]);
+  });
+
+  it('adds the Mobile group on phones, with Full screen then Disable sidebar swipe', () => {
+    Platform.isMobile = true;
+    Platform.isPhone = true;
+    try {
+      const { tab } = createHarness();
+      const page = getDefinitions(tab).find((def) => def.name === 'Other');
+      expect(summarizeItems(page?.items)).toEqual([
+        { label: 'Reset default settings' },
+        { type: 'group', label: 'Mobile' },
+        { type: 'group', label: 'Commands' },
+        { type: 'group', label: 'Integrations' },
+      ]);
+      expect(summarizeItems(findGroup(page, 'Mobile')?.items)).toEqual([
+        { label: 'Full screen', key: 'fullScreen' },
+        { label: 'Disable sidebar swipe', key: 'disableSidebarSwipe' },
+      ]);
+    } finally {
+      Platform.isMobile = false;
+      Platform.isPhone = false;
+    }
+  });
+
+  it('leaves Full screen out of the Mobile group on tablets, where it does nothing', () => {
+    Platform.isMobile = true;
+    try {
+      const { tab } = createHarness();
+      const page = getDefinitions(tab).find((def) => def.name === 'Other');
+      expect(summarizeItems(findGroup(page, 'Mobile')?.items)).toEqual([
+        { label: 'Disable sidebar swipe', key: 'disableSidebarSwipe' },
+      ]);
+    } finally {
+      Platform.isMobile = false;
+    }
+  });
+
+  it("shows Full screen only while Obsidian's own Full screen is on", () => {
+    Platform.isMobile = true;
+    Platform.isPhone = true;
+    try {
+      const { tab } = createHarness();
+      const row = findRowByKey(getDefinitions(tab), 'fullScreen');
+      expect(isVisible(row)).toBe(false);
+      document.body.classList.add('auto-full-screen');
+      expect(isVisible(row)).toBe(true);
+    } finally {
+      document.body.classList.remove('auto-full-screen');
+      Platform.isMobile = false;
+      Platform.isPhone = false;
+    }
+  });
+
+  it('hides Disable sidebar swipe once long properties are truncated and image navigation is off', async () => {
+    Platform.isMobile = true;
+    try {
+      const { tab, setPluginSettings } = createHarness();
+      const row = findRowByKey(getDefinitions(tab), 'disableSidebarSwipe');
+      expect(isVisible(row)).toBe(true);
+      await setPluginSettings({ truncateLongProperties: true });
+      expect(isVisible(row)).toBe(true);
+      await setPluginSettings({ disableImageNavigation: true });
+      expect(isVisible(row)).toBe(false);
+    } finally {
+      Platform.isMobile = false;
+    }
   });
 
   it('holds Date and time as plain timestamp rows, then a Formats group', () => {
@@ -717,5 +785,49 @@ describe('visibility predicates', () => {
     } finally {
       Platform.isMobile = false;
     }
+  });
+});
+
+describe('Reset default settings', () => {
+  /** The Reset row's button, over a harness whose template clear does what `clear` does. */
+  function resetButton(clear: () => Promise<void>): CapturedButton {
+    const { tab } = createHarness();
+    (
+      tab.plugin.persistenceManager as unknown as {
+        clearSettingsTemplates: () => Promise<void>;
+      }
+    ).clearSettingsTemplates = clear;
+    const page = getDefinitions(tab).find((def) => def.name === 'Other');
+    const row = page?.items?.find(
+      (item) => item.name === 'Reset default settings'
+    ) as unknown as RenderRow;
+    return captureButtons(row.render)[0];
+  }
+
+  it('confirms once the clear is saved', async () => {
+    resetNoticeLog();
+
+    await resetButton(() => Promise.resolve()).clickHandler?.();
+
+    expect(noticeLog).toEqual([
+      'Cleared the saved defaults for new plugin views.',
+    ]);
+  });
+
+  // User-initiated, so a failed write gets a notice rather than only a console line
+  it('reports a failed save instead of confirming', async () => {
+    const consoleError = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+    resetNoticeLog();
+
+    await resetButton(() =>
+      Promise.reject(new Error('locked'))
+    ).clickHandler?.();
+
+    expect(noticeLog).toEqual([
+      'Failed to clear the saved defaults for new plugin views.',
+    ]);
+    expect(consoleError).toHaveBeenCalledTimes(1);
   });
 });

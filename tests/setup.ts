@@ -23,8 +23,8 @@
 // is not enough, the object has to exist. Rejecting everything is the safe
 // default apart from `wheat`, which is both a CSS color keyword and a Lucide
 // icon name and has to answer true here or the color-wins-over-icon precedence
-// cannot be tested at all; a test that needs a wider recogniser installs its own
-// `supports`. isCssColor memoises per value at module scope, so `wheat` must not
+// cannot be tested at all; a test that needs a wider recognizer installs its own
+// `supports`. isCssColor memoizes per value at module scope, so `wheat` must not
 // be evaluated under a narrower stub anywhere in the same file.
 (global as any).CSS = {
   supports: (property: string, value: string): boolean =>
@@ -33,9 +33,9 @@
 
 // Polyfill Obsidian's DOM helpers, which jsdom has no equivalent of. Without
 // them any production path that builds DOM through createEl/createDiv/createSpan
-// throws, which is why renderer code was previously untestable.
+// throws.
 //
-// No production path uses createElement any more. Detached creation goes
+// No production path uses createElement. Detached creation goes
 // through the window-level createDiv — getOwnerWindow(el).createDiv() — which
 // is why the globalThis forms below exist alongside the Node.prototype ones.
 //
@@ -102,7 +102,7 @@ function applyElementInfo(
     el.textContent = info.text;
   }
   if (info.href !== undefined) el.setAttribute('href', info.href);
-  // enhance.js sets `type` as a property on inputs and as an attribute on
+  // Obsidian's createEl sets `type` as a property on inputs and as an attribute on
   // <style>. shared-renderer builds its checkbox with { type: 'checkbox' }, so
   // dropping this renders a text input under jsdom and any assertion on that
   // checkbox would pass or fail for the wrong reason.
@@ -119,7 +119,7 @@ function applyElementInfo(
   }
 }
 
-// Mirrors enhance.js's window.createEl: create, apply the info, run the
+// Mirrors Obsidian's global createEl: create, apply the info, run the
 // callback, and only then parent the element — taking the parent from
 // info.parent, which is how the global form works. Node.prototype.createEl
 // supplies parent itself; the window-level form leaves it unset, which is how
@@ -188,7 +188,7 @@ Node.prototype.createSpan = function (
   return createChild(this, 'span', info, callback);
 };
 
-// Mirrors enhance.js's createSvg the way buildEl mirrors createEl: an SVG-namespace element in the parent's document (the global document for the detached form), with cls, attr, parent and prepend applied.
+// Mirrors Obsidian's global createSvg the way buildEl mirrors createEl: an SVG-namespace element in the parent's document (the global document for the detached form), with cls, attr, parent and prepend applied.
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 
 function buildSvg<K extends keyof SVGElementTagNameMap>(

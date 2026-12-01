@@ -28,6 +28,12 @@ import type { ImageOutcome, ResolvedSettings } from '../../src/types';
 import { CONTENT_HIDDEN_CLASS } from '../../src/core/content-visibility';
 import { SCROLL_IDLE_SYNC_MS } from '../../src/core/constants';
 import { initializeScrollGradientsForCards } from '../../src/core/scroll-gradient';
+import { contentHiddenReveal } from '../helpers/card-view-harness';
+import {
+  isPictureParked,
+  parkPicture,
+  resetPendingPicturesForTests,
+} from '../../src/core/pending-picture';
 
 // ---------------------------------------------------------------------------
 // Prototype access + stub
@@ -71,6 +77,7 @@ const cullGuardMethods: CullGuardMethods = {
 };
 
 interface MountStub extends CullGuardMethods {
+  clearContentHidden: (el: HTMLElement) => void;
   contentCache: {
     textPreviews: WeakMap<TFile, string>;
     images: WeakMap<TFile, ImageOutcome>;
@@ -82,7 +89,10 @@ interface MountStub extends CullGuardMethods {
   hasExplicitScrollHeights: boolean;
   armScrollIdleRemeasure: () => void;
   newlyMountedEls: HTMLElement[];
-  focusState: { cardIndex: number; hoveredEl: HTMLElement | null };
+  cardNavMemory: {
+    lastFocusedPath: string | null;
+    hoveredCard: HTMLElement | null;
+  };
   cardRenderer: { abortCardRerenderControllers: (el: HTMLElement) => void };
   cardResizeObserver: { unobserve: (el: HTMLElement) => void } | null;
   cacheCardVerticalPadding: (el: HTMLElement) => void;
@@ -104,6 +114,7 @@ interface MountStub extends CullGuardMethods {
 function makeStub(cardClasses: readonly string[] = []): MountStub {
   const stub: MountStub = {
     ...cullGuardMethods,
+    clearContentHidden: contentHiddenReveal.clearContentHidden,
     contentCache: {
       textPreviews: new WeakMap(),
       images: new WeakMap(),
@@ -113,7 +124,7 @@ function makeStub(cardClasses: readonly string[] = []): MountStub {
     hasExplicitScrollHeights: false,
     armScrollIdleRemeasure: vi.fn(),
     newlyMountedEls: [],
-    focusState: { cardIndex: 0, hoveredEl: null },
+    cardNavMemory: { lastFocusedPath: null, hoveredCard: null },
     cardRenderer: { abortCardRerenderControllers: vi.fn() },
     cardResizeObserver: { unobserve: vi.fn() },
     cacheCardVerticalPadding: vi.fn(),
@@ -211,7 +222,7 @@ describe('mount/unmount round trip', () => {
     expect(stub.hasExplicitScrollHeights).toBe(true);
   });
 
-  // A mount can land after the last scroll event, so one that only the scroll listener armed kept its explicit height until the next scroll.
+  // A mount can land after the last scroll event, so one that only the scroll listener armed would keep its explicit height until the next scroll.
   it('arms the scroll-idle remeasure once on a mount and once on a remount', () => {
     const stub = makeStub();
     const container = document.createElement('div');
@@ -292,6 +303,25 @@ describe('mount/unmount round trip', () => {
     mount(stub, item, container);
     // hasBeenMounted gates the back-fill — a remount trusts the existing CardData
     expect(item.cardData.textPreview).toBe('');
+  });
+
+  // A deferred mount built its CardData before the images loaded, and a failed slot would have nothing to refill from
+  it('back-fills the reserve from the cache on the first mount', () => {
+    const stub = makeStub();
+    stub.contentCache.images.set(NOTE_FILE, {
+      images: ['a.png', 'b.png'],
+      reserveImages: ['c.png'],
+      hasImage: true,
+      color: null,
+      icon: null,
+      text: null,
+      html: null,
+    });
+    const item = makeItem();
+
+    mount(stub, item, document.createElement('div'));
+
+    expect(item.cardData.reserveImageUrls).toEqual(['c.png']);
   });
 
   it('detaches the element and drops both refs on unmount', () => {
@@ -409,6 +439,88 @@ describe('mount/unmount round trip', () => {
 // Resize settle cull guard — both views
 // ---------------------------------------------------------------------------
 
+// A parked picture waits in the body-level holder, outside the card the unmount strips, and the card signal's abort releases it only after the discard delay, so both views drop it ahead of the card's cleanup
+describe('unmount of a card whose picture is parked', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetPendingPicturesForTests();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.replaceChildren();
+  });
+
+  /** Parks a cover picture on `item`'s card, and gives the item a handle whose cleanup aborts the card signal, as renderCard's does, recording whether the picture was already stripped then. */
+  function parkCover(item: VirtualItem): {
+    img: HTMLImageElement;
+    strippedAtCleanup: boolean[];
+  } {
+    const el = item.el!;
+    const img = el
+      .createDiv('card-cover-wrapper')
+      .createDiv('card-cover')
+      .createEl('img', { attr: { src: 'https://example.com/parked.png' } });
+    const controller = new AbortController();
+    expect(parkPicture(el, controller.signal, () => {})).toBe(true);
+    const strippedAtCleanup: boolean[] = [];
+    item.handle = {
+      el,
+      cleanup: vi.fn(() => {
+        strippedAtCleanup.push(!img.hasAttribute('src'));
+        controller.abort();
+      }),
+    };
+    return { img, strippedAtCleanup };
+  }
+
+  it('Masonry strips the parked picture at once, before the card cleanup', () => {
+    const stub = makeStub();
+    const container = document.body.createDiv();
+    const item = makeItem();
+    mount(stub, item, container);
+    const el = item.el!;
+    const { img, strippedAtCleanup } = parkCover(item);
+
+    unmountVirtualItem.call(stub, item);
+
+    expect(strippedAtCleanup).toEqual([true]);
+    expect(img.isConnected).toBe(false);
+    expect(isPictureParked(el)).toBe(false);
+  });
+
+  it('Grid strips the parked picture at once, before the card cleanup', () => {
+    const gridUnmount = (
+      DynamicViewsGridView.prototype as unknown as {
+        unmountVirtualItem: (this: unknown, item: VirtualItem) => void;
+      }
+    ).unmountVirtualItem;
+    const cardSlots = new WeakMap<VirtualItem, HTMLElement>();
+    const stub = {
+      ...cullGuardMethods,
+      settleAnchorPath: null,
+      isKeyboardNavVisible: () => false,
+      cardNavMemory: { lastFocusedPath: null, hoveredCard: null },
+      placeholderEls: new Map<VirtualItem, HTMLElement>(),
+      cardSlots,
+      cardRenderer: { abortCardRerenderControllers: vi.fn() },
+      cardResizeObserver: { unobserve: vi.fn() },
+      scrollMountLockedEls: new Set<HTMLElement>(),
+    };
+    const slot = document.body.createDiv(CARD_SLOT_CLASS);
+    const el = slot.createDiv('card');
+    const item = makeItem({ el });
+    cardSlots.set(item, slot);
+    const { img, strippedAtCleanup } = parkCover(item);
+
+    gridUnmount.call(stub, item);
+
+    expect(strippedAtCleanup).toEqual([true]);
+    expect(img.isConnected).toBe(false);
+    expect(isPictureParked(el)).toBe(false);
+  });
+});
+
 /**
  * A settle in flight measures its anchor card rather than predicting it, and a
  * culled card never remounts on its own once the view has scrolled away — so
@@ -455,7 +567,7 @@ describe('settle anchor cull guard', () => {
       ...cullGuardMethods,
       settleAnchorPath,
       isKeyboardNavVisible: () => false,
-      focusState: { cardIndex: 0, hoveredEl: null },
+      cardNavMemory: { lastFocusedPath: null, hoveredCard: null },
       placeholderEls: new Map<VirtualItem, HTMLElement>(),
       cardSlots: new WeakMap<VirtualItem, HTMLElement>(),
       cardRenderer: { abortCardRerenderControllers: vi.fn() },
@@ -623,7 +735,10 @@ describe('Grid mountVirtualItem', () => {
     ) => CardHandle;
     settleAnchorPath: string | null;
     isKeyboardNavVisible: () => boolean;
-    focusState: { cardIndex: number; hoveredEl: HTMLElement | null };
+    cardNavMemory: {
+      lastFocusedPath: string | null;
+      hoveredCard: HTMLElement | null;
+    };
     cardRenderer: { abortCardRerenderControllers: (el: HTMLElement) => void };
     cardResizeObserver: { unobserve: (el: HTMLElement) => void } | null;
     scrollMountLockedEls: Set<HTMLElement>;
@@ -678,7 +793,7 @@ describe('Grid mountVirtualItem', () => {
       },
       settleAnchorPath: null,
       isKeyboardNavVisible: () => false,
-      focusState: { cardIndex: 0, hoveredEl: null },
+      cardNavMemory: { lastFocusedPath: null, hoveredCard: null },
       cardRenderer: { abortCardRerenderControllers: vi.fn() },
       cardResizeObserver: { unobserve: vi.fn() },
       scrollMountLockedEls: new Set(),
@@ -801,6 +916,7 @@ describe('Grid mountVirtualItem', () => {
 describe('Masonry item indices across collapse and append', () => {
   const masonryProto = DynamicViewsMasonryView.prototype as unknown as {
     rebuildGroupIndex: (this: IndexStub) => void;
+    evictGroupItems: (this: CollapseStub, groupKey: string) => void;
     mountVirtualItemByIndex: (
       this: IndexStub,
       index: number
@@ -811,6 +927,18 @@ describe('Masonry item indices across collapse and append', () => {
     virtualItems: VirtualItem[];
     virtualItemsByGroup: Map<string | undefined, VirtualItem[]>;
     lastRenderedSettings: ResolvedSettings;
+  }
+
+  /** An IndexStub with what a collapse's eviction reads and writes beyond the item lists. */
+  interface CollapseStub extends IndexStub {
+    previousVirtualItemCount: number;
+    virtualItemCount: number;
+    cardResizeObserver: null;
+    groupLayoutResults: Map<string | undefined, unknown>;
+    cachedGroupOffsets: Map<string | undefined, number>;
+    forgetHovered(): void;
+    recalculateTotalEntries(): void;
+    rebuildGroupIndex(): void;
   }
 
   /** `count` mounted items of one group, numbered from `firstIndex` the way appendBatch numbers them. */
@@ -838,7 +966,7 @@ describe('Masonry item indices across collapse and append', () => {
   // surviving later group and the new batch shared indices, and keyboard
   // navigation, which mounts by index, focused the newer card.
   it('renumbers survivors so a later batch cannot reuse their indices', () => {
-    const stub: IndexStub = {
+    const stub: CollapseStub = {
       virtualItems: [
         ...mountedGroup('A', 3, 0),
         ...mountedGroup('B', 3, 3),
@@ -846,16 +974,25 @@ describe('Masonry item indices across collapse and append', () => {
       ],
       virtualItemsByGroup: new Map(),
       lastRenderedSettings: SETTINGS,
+      previousVirtualItemCount: 9,
+      virtualItemCount: 9,
+      cardResizeObserver: null,
+      groupLayoutResults: new Map(),
+      cachedGroupOffsets: new Map(),
+      forgetHovered: () => {},
+      recalculateTotalEntries: () => {},
+      rebuildGroupIndex: () => masonryProto.rebuildGroupIndex.call(stub),
     };
     masonryProto.rebuildGroupIndex.call(stub);
 
-    // Collapse B the way toggleGroupCollapse does
-    stub.virtualItems = stub.virtualItems.filter((v) => v.groupKey !== 'B');
-    masonryProto.rebuildGroupIndex.call(stub);
+    // The eviction a collapse of B runs once it has emptied the group
+    masonryProto.evictGroupItems.call(stub, 'B');
 
-    // The collapse set previousVirtualItemCount to the shrunken length, which is
-    // where appendBatch starts numbering
-    stub.virtualItems.push(...mountedGroup('D', 2, stub.virtualItems.length));
+    // The collapse set previousVirtualItemCount to the shrunken length, which is where appendBatch starts numbering
+    expect(stub.previousVirtualItemCount).toBe(6);
+    stub.virtualItems.push(
+      ...mountedGroup('D', 2, stub.previousVirtualItemCount)
+    );
     masonryProto.rebuildGroupIndex.call(stub);
 
     expect(stub.virtualItems.map((v) => v.index)).toEqual([
@@ -887,6 +1024,54 @@ describe('Masonry item indices across collapse and append', () => {
   });
 });
 
+// The redraw restore never scrolls, so no scroll sync follows its mount to run the deferred passes, as one does after arrow navigation or the delete restore
+describe('Masonry mountVirtualItemByIndex', () => {
+  const mountByIndex = (
+    DynamicViewsMasonryView.prototype as unknown as {
+      mountVirtualItemByIndex: (
+        this: object,
+        index: number
+      ) => HTMLElement | null;
+    }
+  ).mountVirtualItemByIndex;
+
+  function byIndexStub(item: VirtualItem) {
+    const order: string[] = [];
+    const stub = {
+      virtualItems: [item],
+      lastRenderedSettings: SETTINGS,
+      groupContainers: new Map<string | undefined, HTMLElement>(),
+      masonryContainer: document.createElement('div'),
+      mountVirtualItem: vi.fn((mounted: VirtualItem) => {
+        order.push('mount');
+        mounted.el = document.createElement('div');
+      }),
+      processNewlyMountedCards: vi.fn(() => order.push('post-mount passes')),
+    };
+    return { stub, order };
+  }
+
+  it('runs the post-mount passes on the card it mounts before handing it back', () => {
+    const item = makeItem({ el: null });
+    const { stub, order } = byIndexStub(item);
+
+    const el = mountByIndex.call(stub, 0);
+
+    expect(el).toBe(item.el);
+    expect(order).toEqual(['mount', 'post-mount passes']);
+    expect(stub.processNewlyMountedCards).toHaveBeenCalledWith(SETTINGS);
+  });
+
+  it('hands back a mounted card as it is', () => {
+    const el = document.createElement('div');
+    const { stub } = byIndexStub(makeItem({ el }));
+
+    expect(mountByIndex.call(stub, 0)).toBe(el);
+    expect(stub.mountVirtualItem).not.toHaveBeenCalled();
+    expect(stub.processNewlyMountedCards).not.toHaveBeenCalled();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Grid card observer attach — one frame per mount pass
 // ---------------------------------------------------------------------------
@@ -900,7 +1085,7 @@ describe('Grid observeAfterMount', () => {
 
   afterEach(() => vi.restoreAllMocks());
 
-  // A mount pass can place dozens of cards; one frame per card was pure overhead
+  // A mount pass can place dozens of cards; one frame per card would be pure overhead
   it('attaches every card a pass mounts in a single frame, a frame after the mount', () => {
     const frames: FrameRequestCallback[] = [];
     const requestFrame = vi
@@ -1030,6 +1215,7 @@ describe('Masonry syncVirtualScroll post-mount pass', () => {
   ) {
     const newlyMountedEls: HTMLElement[] = [];
     return {
+      ...contentHiddenReveal,
       virtualItems,
       lastRenderedSettings: SETTINGS,
       hasUserScrolled: true,
@@ -1103,7 +1289,7 @@ describe('Masonry syncVirtualScroll post-mount pass', () => {
     expect(processOrder).toBeLessThan(remeasureOrder);
   });
 
-  // Spaced so the lowest card's centre sits past the pane's: the old centre-out scan started there and mounted bottom first
+  // Spaced so the lowest card's center sits past the pane's: a center-out scan would start there and mount bottom first
   it('mounts in-zone cards top first whatever their index order', () => {
     const items = [0, 1, 2]
       .map((i) => makeItem({ index: i, y: i * 300, hasBeenMounted: true }))
@@ -1197,10 +1383,10 @@ describe('Masonry syncVirtualScroll post-mount pass', () => {
       const field = document.createElement('div');
       field.className = 'property';
       const wrapper = document.createElement('div');
-      wrapper.className = 'property-content-wrapper';
+      wrapper.className = 'property-value-wrapper';
       Object.defineProperty(wrapper, 'clientWidth', { value: 100 });
       const content = document.createElement('div');
-      content.className = 'property-content';
+      content.className = 'property-value';
       Object.defineProperty(content, 'clientWidth', { value: 200 });
       Object.defineProperty(content, 'scrollWidth', { value: 200 });
       wrapper.appendChild(content);
@@ -1244,10 +1430,10 @@ describe('Masonry syncVirtualScroll post-mount pass', () => {
 // Scroll-idle remeasure timer
 // ---------------------------------------------------------------------------
 
-// The card size observer no longer re-measures on its own no-op deliveries
-// (hasCardHeightDrift gates it), so armScrollIdleRemeasure is now the only
-// thing that clears mountVirtualItem's explicit inline heights — one pass per
-// scroll pause instead of one per frame.
+// The card size observer does not re-measure on its own no-op deliveries
+// (hasCardHeightDrift gates it), so armScrollIdleRemeasure is the only thing
+// that clears mountVirtualItem's explicit inline heights — one pass per scroll
+// pause rather than one per frame.
 describe('armScrollIdleRemeasure', () => {
   const armScrollIdleRemeasure = (
     DynamicViewsMasonryView.prototype as unknown as {
@@ -1320,10 +1506,10 @@ describe('armScrollIdleRemeasure', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Masonry remeasureAndReposition — hidden pane and explicit-height release
+// Masonry remeasureAndReposition — hidden pane, explicit-height release and content-hidden cards
 // ---------------------------------------------------------------------------
 
-// The real method, where the suites above stub it: its no-drift return is what strips mountVirtualItem's explicit heights at scroll idle, and a pass that lands on a hidden pane, where every card reads 0 tall, must write nothing.
+// The real method, where the suites above stub it: its no-drift return is what strips mountVirtualItem's explicit heights at scroll idle, and a pass that lands on a hidden pane, where every card reads 0 tall, must write nothing. A content-hidden card keeps the box it was hidden at until the pass re-sizes it.
 describe('Masonry remeasureAndReposition', () => {
   const masonryProto = DynamicViewsMasonryView.prototype as unknown as {
     remeasureAndReposition: (this: RemeasureStub) => boolean;
@@ -1344,6 +1530,24 @@ describe('Masonry remeasureAndReposition', () => {
     virtualItems: VirtualItem[];
     setMeasuring: ReturnType<typeof vi.fn>;
     initialRemeasureTimeout: number | null;
+    cardVerticalPadding: number;
+    resizeContentHiddenCards: (verticalPadding: number) => void;
+    writeHiddenCardHeight: (
+      el: HTMLElement,
+      layoutHeight: number,
+      verticalPadding: number
+    ) => void;
+  }
+
+  const sharedProto = CardViewShared.prototype as unknown as Pick<
+    RemeasureStub,
+    'resizeContentHiddenCards' | 'writeHiddenCardHeight'
+  >;
+
+  /** `item`'s card content-hidden at `stale`, the height it was hidden at. */
+  function hideAt(item: VirtualItem, stale: string): void {
+    item.el!.classList.add(CONTENT_HIDDEN_CLASS);
+    item.el!.style.setProperty('contain-intrinsic-height', stale);
   }
 
   /** A mounted item carrying mountVirtualItem's explicit 250px height, whose card reads `offsetHeight` as `measured` — jsdom lays nothing out, so the read is defined per element. */
@@ -1380,6 +1584,9 @@ describe('Masonry remeasureAndReposition', () => {
       virtualItems,
       setMeasuring: vi.fn(),
       initialRemeasureTimeout: null,
+      cardVerticalPadding: 16,
+      resizeContentHiddenCards: sharedProto.resizeContentHiddenCards,
+      writeHiddenCardHeight: sharedProto.writeHiddenCardHeight,
     };
   }
 
@@ -1415,6 +1622,66 @@ describe('Masonry remeasureAndReposition', () => {
     }
     expect(stub.hasExplicitScrollHeights).toBe(false);
     expect(stub.setMeasuring).toHaveBeenLastCalledWith(false);
+  });
+
+  // A proportional resize sized the card through its explicit height; stripped, the box would fall back to the height it was hidden at
+  it('re-sizes a content-hidden card to its layout height when it strips the explicit heights and no card drifted', () => {
+    const items = [mountedItem(0, 250), mountedItem(1, 250)];
+    hideAt(items[1], '300px');
+    const stub = remeasureStub({ clientHeight: 1000, clientWidth: 800 }, items);
+
+    expect(masonryProto.remeasureAndReposition.call(stub)).toBe(false);
+
+    expect(
+      items[1].el!.style.getPropertyValue('contain-intrinsic-height')
+    ).toBe('234px');
+  });
+
+  it('leaves a content-hidden card alone when it stripped nothing and no card drifted', () => {
+    const items = [mountedItem(0, 250), mountedItem(1, 250)];
+    hideAt(items[1], '300px');
+    const stub = remeasureStub({ clientHeight: 1000, clientWidth: 800 }, items);
+    stub.hasExplicitScrollHeights = false;
+
+    expect(masonryProto.remeasureAndReposition.call(stub)).toBe(false);
+
+    expect(
+      items[1].el!.style.getPropertyValue('contain-intrinsic-height')
+    ).toBe('300px');
+  });
+
+  // Every relayout through this pass, not only the one after a CSS change: an image load or an in-place update that re-measures a hidden card would otherwise leave its box at the old height until it is shown
+  it('re-sizes a content-hidden card to the height the relayout measured', () => {
+    const items = [mountedItem(0, 250), mountedItem(1, 196)];
+    hideAt(items[1], '234px');
+    const stub = Object.assign(
+      remeasureStub({ clientHeight: 1000, clientWidth: 800 }, items),
+      {
+        totalEntries: items.length,
+        cachedGroupOffsets: new Map<string | undefined, number>(),
+        virtualItemsByGroup: new Map([[undefined, items]]),
+        // The layout math is covered elsewhere: this one only takes the measured heights
+        layoutGroupAndApply: vi.fn(
+          (opts: { groupItems: VirtualItem[]; heights: number[] }) => {
+            opts.groupItems.forEach((item, i) => {
+              item.height = opts.heights[i];
+            });
+            return false;
+          }
+        ),
+        snapshotContainerHeights: vi.fn(() => new Map()),
+        refreshGroupOffsets: vi.fn(),
+        isKeyScrollRunning: vi.fn(() => false),
+        noteCompensatingWrite: vi.fn(),
+      }
+    );
+
+    expect(masonryProto.remeasureAndReposition.call(stub)).toBe(true);
+
+    expect(items[1].height).toBe(196);
+    expect(
+      items[1].el!.style.getPropertyValue('contain-intrinsic-height')
+    ).toBe('180px');
   });
 });
 
@@ -1506,7 +1773,7 @@ describe('Masonry layout function early-outs', () => {
     expect(stub.pendingImageRelayout).toBe(false);
   });
 
-  // The flag used to survive a blocked frame, so every later image load found it set and scheduled nothing
+  // A flag that survived a blocked frame would leave every later image load finding it set and scheduling nothing
   it('clears the pending flag on a blocked frame, so the next image load schedules a fresh one', () => {
     const { stub, frames } = layoutStub([
       makeItem({ el: document.createElement('div') }),

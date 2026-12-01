@@ -2,7 +2,7 @@
 title: Popout window safety
 description: When and why to use getOwnerWindow(el) instead of bare window/document — covers cross-window pitfalls in Electron popout windows, the safe exceptions, and passing every open document to work that has no element to derive from.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-12-01
 ---
 # Popout window safety
 
@@ -95,11 +95,13 @@ When you need both `Document` and `Window`, use `ownerDocument` for document ope
 
 ## `getAllDocuments()` — work spanning every window
 
-Some work must reach every open document (main + popouts) but has no DOM element in scope to derive from. `main.ts` collects the documents and passes them in as an argument — `applyDisplayStyles()`, `publishColorScales()` and their unload counterparts each take a `Document[]`:
+Some work must reach every open document (main + popouts) but has no DOM element in scope to derive from. `main.ts` collects the documents and passes them in as an argument — `applyDisplayStyles()` and `clearDisplayStyles()` each take a `Document[]`:
 
 ```ts
-publishColorScales(this.getAllDocuments());
+applyDisplayStyles(this.getAllDocuments(), settings);
 ```
+
+Work that nothing measures in the same task can write the main window's body alone and leave the popouts to Obsidian's body mirror, which copies every `--` inline property of the main body onto each popout's, adding, changing and removing as the main body does, a microtask later. `publishColorScales()` and `clearColorScales()` take the main `document` only for that reason: a popout probed directly would also read the previous theme, since its stylesheets arrive through the same mirror.
 
 `getAllDocuments()` is a private wrapper, `[document, ...this.getAllPopoutDocuments()]`. `getAllPopoutDocuments()` walks Obsidian's undocumented `floatingSplit`, typed through the module augmentation in `src/obsidian-augments.d.ts`, to collect all popout documents:
 

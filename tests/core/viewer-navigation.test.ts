@@ -4,130 +4,8 @@ import {
   computeExitDurationMs,
   computeKeyZoom,
   decideSwipeCommit,
-  firstUnbrokenIndex,
   getHorizontalEdges,
-  getNextImageIndex,
 } from '../../src/core/viewer-navigation';
-
-describe('getNextImageIndex', () => {
-  const urls = ['a', 'b', 'c', 'd'];
-  const noneBroken = () => false;
-  const brokenSet = (...broken: string[]) => {
-    const set = new Set(broken);
-    return (url: string) => set.has(url);
-  };
-
-  describe('stepping', () => {
-    it('steps forward', () => {
-      expect(getNextImageIndex(0, 1, urls, noneBroken)).toBe(1);
-    });
-
-    it('steps backward', () => {
-      expect(getNextImageIndex(2, -1, urls, noneBroken)).toBe(1);
-    });
-
-    it('wraps forward past the end', () => {
-      expect(getNextImageIndex(3, 1, urls, noneBroken)).toBe(0);
-    });
-
-    it('wraps back past the start', () => {
-      expect(getNextImageIndex(0, -1, urls, noneBroken)).toBe(3);
-    });
-  });
-
-  describe('broken entries', () => {
-    it('skips a single broken middle entry', () => {
-      expect(getNextImageIndex(0, 1, urls, brokenSet('b'))).toBe(2);
-    });
-
-    it('skips a run of broken entries', () => {
-      expect(getNextImageIndex(0, 1, urls, brokenSet('b', 'c'))).toBe(3);
-    });
-
-    it('skips broken entries backward', () => {
-      expect(getNextImageIndex(3, -1, urls, brokenSet('c', 'b'))).toBe(0);
-    });
-
-    it('wraps past the end while skipping broken entries', () => {
-      expect(getNextImageIndex(1, 1, urls, brokenSet('c', 'd'))).toBe(0);
-    });
-
-    it('returns -1 when every entry is broken', () => {
-      expect(getNextImageIndex(0, 1, urls, brokenSet('a', 'b', 'c', 'd'))).toBe(
-        -1
-      );
-    });
-
-    it('returns -1 when only the current entry is valid', () => {
-      expect(getNextImageIndex(0, 1, urls, brokenSet('b', 'c', 'd'))).toBe(-1);
-    });
-
-    it('steps away from a broken current entry', () => {
-      expect(getNextImageIndex(1, 1, urls, brokenSet('b'))).toBe(2);
-    });
-
-    it('wraps away from a broken current entry at the end', () => {
-      expect(getNextImageIndex(3, 1, urls, brokenSet('d'))).toBe(0);
-    });
-  });
-
-  describe('degenerate input', () => {
-    it('returns -1 for a single-entry array', () => {
-      expect(getNextImageIndex(0, 1, ['a'], noneBroken)).toBe(-1);
-    });
-
-    it('returns -1 for an empty array', () => {
-      expect(getNextImageIndex(0, 1, [], noneBroken)).toBe(-1);
-    });
-  });
-});
-
-// The Slide navigator's skip loop calls this directly, with a stop the stepper never passes: the frame on screen, or null once that frame was spliced out
-describe('firstUnbrokenIndex', () => {
-  const urls = ['a', 'b', 'c', 'd'];
-  const brokenSet = (...broken: string[]) => {
-    const set = new Set(broken);
-    return (url: string) => set.has(url);
-  };
-
-  it('returns the start itself when it is not broken', () => {
-    expect(firstUnbrokenIndex(2, 1, urls, brokenSet())).toBe(2);
-  });
-
-  it('skips broken entries forward from the start', () => {
-    expect(firstUnbrokenIndex(1, 1, urls, brokenSet('b', 'c'))).toBe(3);
-  });
-
-  it('skips broken entries backward, wrapping past the start', () => {
-    expect(firstUnbrokenIndex(1, -1, urls, brokenSet('b', 'a'))).toBe(3);
-  });
-
-  it('wraps past the end going forward', () => {
-    expect(firstUnbrokenIndex(3, 1, urls, brokenSet('d'))).toBe(0);
-  });
-
-  it('returns -1 when every entry is broken', () => {
-    expect(firstUnbrokenIndex(0, 1, urls, brokenSet('a', 'b', 'c', 'd'))).toBe(
-      -1
-    );
-  });
-
-  it('returns -1 when the first unbroken entry is the stop', () => {
-    expect(firstUnbrokenIndex(2, 1, urls, brokenSet('c', 'd'), 0)).toBe(-1);
-  });
-
-  it('returns an entry found before the stop', () => {
-    expect(firstUnbrokenIndex(2, 1, urls, brokenSet('c'), 0)).toBe(3);
-  });
-
-  it('with no stop, returns the only unbroken entry wherever it is', () => {
-    expect(firstUnbrokenIndex(1, 1, urls, brokenSet('b', 'c', 'd'))).toBe(0);
-  });
-
-  it('returns -1 for an empty array', () => {
-    expect(firstUnbrokenIndex(0, 1, [], brokenSet())).toBe(-1);
-  });
-});
 
 describe('classifyHorizontalDrag', () => {
   describe('at 1x', () => {
@@ -150,28 +28,34 @@ describe('classifyHorizontalDrag', () => {
 
   describe('zoomed', () => {
     const scale = 2;
-    const maxPanX = 100;
+    const panLimitX = 100;
 
     it('arms a rightward swipe at the left edge', () => {
-      expect(classifyHorizontalDrag(30, 0, scale, 95, maxPanX)).toBe('swipe');
+      expect(classifyHorizontalDrag(30, 0, scale, 95, panLimitX)).toBe('swipe');
     });
 
     it('blocks a leftward drag at the left edge', () => {
-      expect(classifyHorizontalDrag(-30, 0, scale, 95, maxPanX)).toBe(
+      expect(classifyHorizontalDrag(-30, 0, scale, 95, panLimitX)).toBe(
         'blocked'
       );
     });
 
     it('arms a leftward swipe at the right edge', () => {
-      expect(classifyHorizontalDrag(-30, 0, scale, -95, maxPanX)).toBe('swipe');
+      expect(classifyHorizontalDrag(-30, 0, scale, -95, panLimitX)).toBe(
+        'swipe'
+      );
     });
 
     it('blocks a rightward drag away from both edges', () => {
-      expect(classifyHorizontalDrag(30, 0, scale, 0, maxPanX)).toBe('blocked');
+      expect(classifyHorizontalDrag(30, 0, scale, 0, panLimitX)).toBe(
+        'blocked'
+      );
     });
 
     it('blocks a leftward drag away from both edges', () => {
-      expect(classifyHorizontalDrag(-30, 0, scale, 0, maxPanX)).toBe('blocked');
+      expect(classifyHorizontalDrag(-30, 0, scale, 0, panLimitX)).toBe(
+        'blocked'
+      );
     });
   });
 });
@@ -221,8 +105,8 @@ describe('computeExitDurationMs', () => {
 describe('getHorizontalEdges', () => {
   it('reports both edges reached at 1x', () => {
     expect(getHorizontalEdges(1, 40, 100)).toEqual({
-      atLeftEdge: true,
-      atRightEdge: true,
+      leftEdgeReached: true,
+      rightEdgeReached: true,
     });
   });
 });

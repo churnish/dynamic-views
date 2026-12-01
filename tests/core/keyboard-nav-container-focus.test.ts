@@ -5,6 +5,7 @@ import {
   isKeyboardNavActive,
   setKeyboardNavActive,
 } from '../../src/core/keyboard-nav/focus-state';
+import { makeCard, matchFocusVisible, rect } from '../helpers/scroll-port';
 
 /**
  * initializeContainerFocus owns the two focus events that switch the ring on and off without an arrow key: a Tab into a card turns it on, and focus leaving the view's cards turns it off. Events are dispatched by hand, since jsdom neither sets `relatedTarget` reliably nor matches `:focus-visible`.
@@ -17,17 +18,9 @@ function makeView(): HTMLElement {
   return container;
 }
 
-function makeCard(parent: HTMLElement): HTMLElement {
-  const card = parent.createDiv('card');
-  card.tabIndex = -1;
-  return card;
-}
-
-/** Makes `card` answer `:focus-visible` as a keyboard focus does. */
-function matchFocusVisible(card: HTMLElement): void {
-  const matches = card.matches.bind(card);
-  card.matches = (selector: string) =>
-    selector === ':focus-visible' || matches(selector);
+/** A card in `parent`; where it sits on screen plays no part in focus handling. */
+function addCard(parent: HTMLElement): HTMLElement {
+  return makeCard(parent, rect(0, 0, 80, 60));
 }
 
 function focusIn(target: HTMLElement): void {
@@ -56,7 +49,7 @@ describe('initializeContainerFocus', () => {
     it('switches the ring on for a keyboard focus on a card', () => {
       const container = makeView();
       init(container);
-      const card = makeCard(container);
+      const card = addCard(container);
       matchFocusVisible(card);
       focusIn(card);
       expect(isKeyboardNavActive(container)).toBe(true);
@@ -65,27 +58,29 @@ describe('initializeContainerFocus', () => {
     it('leaves the ring off for a focus that is not keyboard-visible, as a click gives', () => {
       const container = makeView();
       init(container);
-      focusIn(makeCard(container));
+      focusIn(addCard(container));
       expect(isKeyboardNavActive(container)).toBe(false);
     });
 
     it('leaves the ring off for the focus an image viewer hands back as it closes', () => {
       const container = makeView();
       init(container);
-      const card = makeCard(container);
+      const card = addCard(container);
       matchFocusVisible(card);
-      card.dataset.viewerDismissing = 'true';
+      // The value closeImageViewer's teardown writes
+      card.dataset.viewerDismissing = '1';
       focusIn(card);
       expect(isKeyboardNavActive(container)).toBe(false);
     });
 
-    it('switches the ring on for a keyboard focus inside a card', () => {
+    // `:focus-visible` matches the focused element alone, so a Tab onto a control inside a card leaves the card unmatched: the control's own indicator shows, not the ring
+    it('leaves the ring off for a keyboard focus on a control inside a card', () => {
       const container = makeView();
       init(container);
-      const card = makeCard(container);
-      matchFocusVisible(card);
-      focusIn(card.createEl('a'));
-      expect(isKeyboardNavActive(container)).toBe(true);
+      const link = addCard(container).createEl('a');
+      matchFocusVisible(link);
+      focusIn(link);
+      expect(isKeyboardNavActive(container)).toBe(false);
     });
   });
 
@@ -97,12 +92,12 @@ describe('initializeContainerFocus', () => {
       const container = makeView();
       init(container);
       setKeyboardNavActive(container, true, { animate: false });
-      return { container, card: makeCard(container) };
+      return { container, card: addCard(container) };
     }
 
     it('keeps the ring on when focus moves to another card in the same view', () => {
       const { container, card } = activeView();
-      focusOut(card, makeCard(container));
+      focusOut(card, addCard(container));
       expect(isKeyboardNavActive(container)).toBe(true);
     });
 
@@ -110,7 +105,7 @@ describe('initializeContainerFocus', () => {
       const { container, card } = activeView();
       const otherView = makeView();
       init(otherView);
-      focusOut(card, makeCard(otherView));
+      focusOut(card, addCard(otherView));
       expect(isKeyboardNavActive(container)).toBe(false);
     });
 
@@ -144,7 +139,7 @@ describe('initializeContainerFocus', () => {
   it('stops handling focus once cleaned up', () => {
     const container = makeView();
     initializeContainerFocus(container)();
-    const card = makeCard(container);
+    const card = addCard(container);
     matchFocusVisible(card);
     focusIn(card);
     expect(isKeyboardNavActive(container)).toBe(false);

@@ -1,28 +1,21 @@
 @use 'sass:list';
-@use 'sass:map';
 @use 'sass:string';
 @use 'color-presets' as *;
 
-// Color setting mixin — generates semantic, preset, and custom color rules.
-// CSS variable for preset/custom values: --dynamic-views-{var-stem}-value.
-//
-// The preset class lives on the view container —
-// .dynamic-views.dynamic-views-{class-stem}-{variant}. The class is a per-view
-// setting written by applyColorSetting(), so two views in one window can carry
-// different colors.
-//
-// The semantic arms deliberately emit `color` directly on the target element
-// rather than a container variable: they read var(--dynamic-views-text-*), which
-// the poster and backdrop formats re-point per card, and a custom property
-// substitutes its var() references at the element that declares it.
-//
+// Color setting mixin — generates the semantic, preset, Property and Custom color rules of one setting. CSS variable for preset values: --dynamic-views-{var-stem}-value.
+// The preset class lives on the view container — .dynamic-views.dynamic-views-{class-stem}-{variant}. The class is a per-view setting written by applyColorSetting(), so two views in one window can carry different colors.
+// The semantic arms deliberately emit `color` directly on the target element rather than a container variable: they read var(--dynamic-views-text-*), which the poster and backdrop formats re-point per card, and a custom property substitutes its var() references at the element that declares it.
+// $semantic-prefix names the variable family the semantic arms read, and $fallback the variant of it Custom falls back to.
+// $container-hues adds container-level hue -value arms for the hover mix in hover-color-vars, their only reader: every other reader is inside a card, where the card-level preset arms shadow them.
 // $selector is nested inside the gate rule rather than appended to it, so a selector list expands to one arm per argument instead of needing a trailing :is() — Blink buckets a rule by its rightmost compound, and a bare multi-argument :is() lands it in the universal bucket, tested against every element on every style recalc.
 @mixin color-setting(
   $class-stem,
   $var-stem: $class-stem,
   $selector: null,
-  $fallback: --text-faint,
-  $property: color
+  $semantic-prefix: '--dynamic-views-text-',
+  $fallback: faint,
+  $property: color,
+  $container-hues: false
 ) {
   $gate: '.dynamic-views';
 
@@ -31,37 +24,41 @@
     @each $variant in faint, muted, normal {
       #{$gate}.dynamic-views-#{$class-stem}-#{$variant} {
         #{$selector} {
-          #{$property}: var(--dynamic-views-text-#{$variant});
+          #{$property}: var(#{$semantic-prefix}#{$variant});
         }
       }
     }
   }
 
-  // Accent preset — gate-level variable
-  #{$gate}.dynamic-views-#{$class-stem}-accent {
-    --dynamic-views-#{$var-stem}-value: var(--dynamic-views-text-accent);
-  }
-
-  // Color presets — gate-level variable
-  @each $color in $hue-presets {
-    #{$gate}.dynamic-views-#{$class-stem}-#{$color} {
-      --dynamic-views-#{$var-stem}-value: var(--dynamic-views-color-#{$color});
-    }
-  }
-
-  // Accent and color presets — card-level variable from the card preset palette below, so a dark-veil card's re-point reaches the text; the gate-level arms above stay for the container-level hue hover mix in hover-color-vars. The application rules pick this up by inheritance, and the Property arm (0,5,0) still outranks the application rule (0,2,0), so marked cards keep their note color.
-  @if $selector {
-    @each $preset in $preset-colors {
-      #{$gate}.dynamic-views-#{$class-stem}-#{$preset} .card {
+  // Color presets — gate-level variable, for the container-level hue hover mix in hover-color-vars
+  @if $container-hues {
+    @each $color in $hue-presets {
+      #{$gate}.dynamic-views-#{$class-stem}-#{$color} {
         --dynamic-views-#{$var-stem}-value: var(
-          --dynamic-views-preset-#{$preset}
+          --dynamic-views-color-#{$color}
         );
       }
     }
   }
 
-  // Namespaced fallback variable (e.g. --text-faint -> --dynamic-views-text-faint)
-  $namespaced-fallback: --dynamic-views-#{string.slice($fallback, 3)};
+  // Accent and color presets — card-level variable, so a veil card's re-point of the card preset palette (below) reaches the text; every other card declares no --dynamic-views-preset-*, and the fallback resolves the live palette at the card. The application rules pick this up by inheritance, and the Property arm (0,5,0) still outranks the application rule (0,2,0), so marked cards keep their note color.
+  @if $selector {
+    @each $preset in $preset-colors {
+      $live: var(--dynamic-views-color-#{$preset});
+      @if $preset == 'accent' {
+        $live: var(--dynamic-views-text-accent);
+      }
+      #{$gate}.dynamic-views-#{$class-stem}-#{$preset} .card {
+        --dynamic-views-#{$var-stem}-value: var(
+          --dynamic-views-preset-#{$preset},
+          #{$live}
+        );
+      }
+    }
+  }
+
+  // Custom's fallback, in the family the semantic arms read (e.g. faint -> --dynamic-views-text-faint)
+  $namespaced-fallback: #{$semantic-prefix}#{$fallback};
 
   // Property picker (gating rule in _color-presets.scss) — a direct element override with no gate-level --...-value counterpart, since the renderer writes the override per card and a custom property substitutes its var() references at the element that declares it. Unmarked cards are painted by the fallback preset's arms above. No fallback is declared: a note value naming an unresolvable var() still leaves readable text: the inherited color, or for the title and icon, whose arms write a variable, the fallback of the `color` rule that reads it.
   @if $selector {
@@ -73,13 +70,7 @@
     }
   }
 
-  // Custom picker — gate-level variable + direct element override with fallback
-  #{$gate}.dynamic-views-#{$class-stem}-custom {
-    --dynamic-views-#{$var-stem}-value: var(
-      --dynamic-views-#{$class-stem}-custom,
-      var(#{$namespaced-fallback})
-    );
-  }
+  // Custom picker — a direct element override with a fallback for an empty or rejected field. No gate-level -value: every reader is inside a card, where this override outranks the application rule that would read it.
   @if $selector {
     #{$gate}.dynamic-views-#{$class-stem}-custom {
       #{$selector} {
@@ -92,94 +83,92 @@
   }
 }
 
-// Card preset palette — the preset colors the six text color settings read, declared on the card because a gate-level value substitutes at the container against the light palette, which no card-level re-point can reach.
-// Light mode only: a dark-veil card under body.theme-dark already resolves the live palette to the dark values, and tint-adapt is dark only there.
+// Card preset palette — the veil re-point of the preset colors the six text color settings read through their card-level arms, on a card whose veil is the opposite of the app's mode: the palette of the veil's own theme, whose ink was made for that veil. Declared only where re-pointed: every other card falls back to the live palette at its own arm.
+// Only where the veil and the app's mode differ: a veil matching the mode already resolves the live palette to its own theme's values, and tint-adapt always matches.
 // Hover needs nothing: over-image cards dim hover from currentColor (card/_poster.scss), so it follows the re-pointed resting color.
-.dynamic-views .card {
-  --dynamic-views-preset-accent: var(--dynamic-views-text-accent);
-  @each $color in $hue-presets {
-    --dynamic-views-preset-#{$color}: var(--dynamic-views-color-#{$color});
+// The title icon's ladder is re-pointed in the same block; see the icon-color include below. Normal comes from the scale the veil's text ink comes from (overlay-text-colors() in card/_backdrop.scss), Muted and Faint from the veil's own theme.
+@mixin veil-palette($veil) {
+  $ink: 'light';
+  @if $veil == 'light' {
+    $ink: 'dark';
   }
+  @each $preset in $preset-colors {
+    --dynamic-views-preset-#{$preset}: #{palette-color($veil, $preset)};
+  }
+  --dynamic-views-title-icon-normal: #{scale-rung($ink, '10')};
+  --dynamic-views-title-icon-muted: #{scale-rung($veil, '70')};
+  --dynamic-views-title-icon-faint: #{scale-rung($veil, '50')};
 }
-// The title icon's Normal, Muted and Faint arms read --dynamic-views-icon-* at the icon element, so this card-level re-declaration reaches them. Normal takes the same light scale base-10 the title's Normal reads over a dark veil (overlay-text-colors('dark') in card/_backdrop.scss), so a Normal icon is as bright as a Normal title; Muted and Faint keep the dark theme's own steps below it (text-muted = base-70, text-faint = base-50, measured in Obsidian 1.15.1).
 body.theme-light {
   #{$dark-veil-cards} {
-    --dynamic-views-preset-accent: var(
-      --dynamic-views-dark-text-accent,
-      #{map.get($dark-stock-palette, 'accent')}
-    );
-    @each $color in $hue-presets {
-      --dynamic-views-preset-#{$color}: var(
-        --dynamic-views-dark-color-#{$color},
-        #{map.get($dark-stock-palette, $color)}
-      );
-    }
-    --dynamic-views-icon-normal: var(--dynamic-views-scale-light-10, #fafafa);
-    --dynamic-views-icon-muted: var(--dynamic-views-scale-dark-70, #b3b3b3);
-    --dynamic-views-icon-faint: var(--dynamic-views-scale-dark-50, #666666);
+    @include veil-palette('dark');
+  }
+}
+body.theme-dark {
+  #{$light-veil-cards} {
+    @include veil-palette('light');
   }
 }
 
 @include color-setting(
   'property-name-color',
-  $selector: '.property-name, .property-name-inline'
+  $selector: '.property-name-above, .property-name-inline'
 );
-// One setting for every property row: has-name/has-name-inline is set uniformly from settings.propertyNames, so a split by whether a row shows its name would only restate that view setting.
+// One setting for every property row: has-name-above/has-name-inline is set uniformly from settings.propertyNames, so a split by whether a row shows its name would only restate that view setting.
 @include color-setting(
   'property-value-color',
   $selector: '.property',
-  $fallback: --text-muted
+  $fallback: muted,
+  $container-hues: true
 );
-@include color-setting('subtitle-color', $selector: '.card-subtitle');
+@include color-setting(
+  'subtitle-color',
+  $selector: '.card-subtitle',
+  $container-hues: true
+);
 @include color-setting(
   'text-preview-color',
   $selector: '.card-text-preview',
-  $fallback: --text-muted
+  $fallback: muted
 );
 @include color-setting(
   'title-color',
   $selector: '.card-title',
   $property: --dynamic-views-title-color,
-  $fallback: --text-normal
+  $fallback: normal
 );
-// Every arm writes a variable, as the title's do, which the icon application rule below turns into `color`. `color` on the span reaches the glyph because `.card-title-icon :is(svg, img)` declares `color: inherit` and Lucide paints with currentColor.
+// Every arm writes a variable, as the title's do, which the icon application rule below turns into `color`. `color` on the span reaches the glyph because the slot's svg and img rules in card/_title-area.scss declare `color: inherit` and Lucide paints with currentColor.
 // `title-icon`, not `icon`: --dynamic-views-icon-color is already taken, by the body-level wrapper for Obsidian's --icon-color that the image viewer's close button reads.
+// The semantic arms and Custom's fallback read the title icon's own ladder, --dynamic-views-title-icon-* (_variables.scss), not --dynamic-views-text-*. Poster and backdrop re-point the text tokens per card to push TEXT toward the contrast ceiling over a photograph (overlay-text-colors() in card/_backdrop.scss), and a glyph has no business inheriting that: it made Faint translucent, since the faint arm of that re-point carries an alpha and a 2px stroke let the picture through, and it collapsed Normal, Muted and Faint onto one another, since the boost compresses the whole ladder.
+// The ladder is declared on body, so it substitutes there against the theme's own tokens, out of any card's reach. Its card-level re-points are in the card preset palette above, on a dark-veil card in light mode and a light-veil card in dark mode: Normal takes base-10 of the opposite scale, which the title's Normal reads over that veil, so a Normal icon contrasts as strongly as a Normal title; Muted and Faint keep the veil theme's own steps below it (text-muted = base-70, text-faint = base-50, measured in Obsidian 1.15.1), so the three stay distinct.
 @include color-setting(
   'icon-color',
   $selector: '.card-title-icon',
   $property: --dynamic-views-title-icon-color,
-  $fallback: --text-normal
+  $semantic-prefix: '--dynamic-views-title-icon-',
+  $fallback: normal
 );
 
-// Derives hover color for each color preset.
-// Sets --dynamic-views-{$var-stem}-hover-color on the card (semantic and custom
-// presets) or on the view container (named colors, which are literal and
-// card-independent).
+// Derives the hover color for each color preset as --dynamic-views-{$var-stem}-hover-color, on the view container for every preset but Property, whose value is per card.
+// The semantic and Custom arms read --dynamic-views-text-*, which poster and backdrop re-point per card, so declared on the container they resolve against the theme palette. That is safe only because those over-image cards declare both hover variables themselves, as the tinted dim in card/_poster.scss ((0,4,0), over a value the container hands down by inheritance), and no other card re-points the text tokens. Without that dim a card whose resting text is light-on-image would jump to the theme's near-black on hover (#400), so it must keep covering every card that re-points them.
 @mixin hover-color-vars(
   $class-stem,
   $var-stem: $class-stem,
   $custom-fallback: --dynamic-views-text-muted
 ) {
-  // Semantic: one step brighter. Normal maps to itself — no visible change, but
-  // a declared value avoids IACVT on the consuming rule.
-  // Scoped to the card, NOT the container: a custom property substitutes its
-  // var() references at the element that declares it, and the poster and backdrop
-  // formats re-point --dynamic-views-text-* on the card. Declared higher up these
-  // resolve against the theme palette instead, so a card whose resting text is
-  // light-on-image jumps to the theme's near-black on hover (#400).
+  // Semantic: one step brighter. Normal maps to itself — no visible change, but a declared value avoids IACVT on the consuming rule.
   @each $variant,
     $token
       in (faint: muted, muted: normal, normal: normal, accent: accent-hover)
   {
-    .dynamic-views.dynamic-views-#{$class-stem}-#{$variant} .card {
+    .dynamic-views.dynamic-views-#{$class-stem}-#{$variant} {
       --dynamic-views-#{$var-stem}-hover-color: var(
         --dynamic-views-text-#{$token}
       );
     }
   }
 
-  // Named colors: 15% white mix. Literal colors, so the container is a safe
-  // declaration site — nothing in the mix resolves per card.
+  // Named colors: 15% white mix. Literal colors, so the container is a safe declaration site — nothing in the mix resolves per card.
   $color-list: ();
   @each $c in $hue-presets {
     $color-list: list.append(
@@ -196,11 +185,8 @@ body.theme-light {
     );
   }
 
-  // Custom takes the same 15% white mix, but card-scoped so its fallback resolves
-  // at the card. Routed through the container-level -value it would resolve
-  // var(--dynamic-views-text-*) against the theme palette, and an empty custom
-  // field on a poster or backdrop card would jump dark on hover (#400).
-  .dynamic-views.dynamic-views-#{$class-stem}-custom .card {
+  // Custom takes the same 15% white mix, reading the field directly rather than through a -value.
+  .dynamic-views.dynamic-views-#{$class-stem}-custom {
     --dynamic-views-#{$var-stem}-hover-color: color-mix(
       in hsl,
       var(--dynamic-views-#{$class-stem}-custom, var(#{$custom-fallback})),
@@ -208,7 +194,7 @@ body.theme-light {
     );
   }
 
-  // Property mirrors Custom — same mix, same card scope — under the gating rule in _color-presets.scss, unmarked cards taking the fallback preset's arm above; every value the setting can take must declare the hover variable, since the consuming rules carry no preset gate and a missing declaration resolves them to `inherit`, dropping the hover feedback. The marker sits in :where() to keep this at (0,3,0), so the over-image hover dim in card/_poster.scss, (0,4,0), still wins; it ties the fallback's card-scoped arms above and wins on source order, so it must stay last.
+  // Property mirrors Custom — same mix — on the card, where its variable is written, under the gating rule in _color-presets.scss, unmarked cards inheriting the fallback preset's container arm above; every value the setting can take must declare the hover variable, since the consuming rules carry no preset gate and a missing declaration resolves them to `inherit`, dropping the hover feedback. The marker sits in :where() to keep this at (0,3,0), so the over-image hover dim in card/_poster.scss, (0,4,0), still wins.
   .dynamic-views.dynamic-views-#{$class-stem}-property
     .card:where(.has-#{$class-stem}-property) {
     --dynamic-views-#{$var-stem}-hover-color: color-mix(
@@ -226,26 +212,11 @@ body.theme-light {
 );
 @include hover-color-vars('property-value-color');
 
-/* Title hover, open-on-title: fade the whole link to 50%.
-   `opacity` on the anchor, not alpha on `color`: everything the link contains has
-   to fade together — the text, the Lucide glyph whatever color it carries, the
-   extension badge, and an emoji, which ignores `color` outright and would otherwise
-   sit at full strength beside faded text. It is also the property the touch
-   press already uses on this same element (`a:active` in card/_title-area.scss), so
-   hover and press speak the same language and the transition declared there
-   covers both.
-   One rule for every color the setting can take, neutral presets included, and
-   no resolved-color branch — fading is uniform where a lightening step was not:
-   that step was multiplicative and moved a Normal title about 5/255 while moving
-   Accent 94/255.
-   .interact-hover, not .interact: .interact is set by a touch press too, while
-   .interact-hover is published by setupHoverIntent only after isHoverPointer()
-   accepts the pointer type.
-   The gate is a compound on the view container rather than a body class, so this
-   rule carries `.dynamic-views` as well — it stays three classes clear of the
-   `a:active` press rule it must outrank. The one rule at the same class count,
-   `.interact .card-title a.precise-hover:active:not(.is-title-hover-hit)`, can
-   never match at the same time as this one. */
+/* Title hover, open-on-title: fade the whole link to 50%. */
+/* `opacity` on the anchor, not alpha on `color`: everything the link contains has to fade together — the text, the Lucide glyph whatever color it carries, the extension badge, and an emoji, which ignores `color` outright and would otherwise sit at full strength beside faded text. It is also the property the touch press already uses on this same element (`a:active` in card/_title-area.scss), so hover and press speak the same language and the transition declared there covers both. */
+/* One rule for every color the setting can take, neutral presets included, and no resolved-color branch — fading is uniform where a lightening step was not: that step was multiplicative and moved a Normal title about 5/255 while moving Accent 94/255. */
+/* .interact-hover, not .interact: .interact is set by a touch press too, while .interact-hover is published by setupHoverIntent only after isHoverPointer() accepts the pointer type. */
+/* The gate is a compound on the view container rather than a body class, so this rule carries `.dynamic-views` as well — it stays three classes clear of the `a:active` press rule it must outrank. The one rule at the same class count, `.interact .card-title a.precise-hover:active:not(.is-title-hover-hit)`, can never match at the same time as this one. */
 .dynamic-views.dynamic-views-open-on-title
   .card.interact-hover
   .card-title
@@ -253,8 +224,8 @@ body.theme-light {
   opacity: 0.5;
 }
 
-/* Subtitle path segment hover — the only bare elements left in .card-subtitle
-   now that tag lists are plain text; internal and external links keep their
+/* Subtitle path segment hover — the only bare elements in .card-subtitle,
+   since tag lists are plain text; internal and external links keep their
    own default hover.
    No preset gate: the container always carries a color class and every value
    declares the hover variable (normal maps to itself), so IACVT cannot occur. */
@@ -268,7 +239,7 @@ body.theme-light {
 
 /* Property hover — one rule for every property row, named or not. */
 /* The segment arms go through .path-wrapper, which holds every property-row segment, to stay at (0,8,0): bare they would drop to (0,7,0) and tie the over-image dim rule in card/_poster.scss, which this rule has always outranked. */
-.dynamic-views .card.interact .property .property-content {
+.dynamic-views .card.interact .property .property-value {
   .path-wrapper .folder-segment:is(:hover, :active),
   .path-wrapper .filename-segment:is(:hover, :active) {
     color: var(--dynamic-views-property-value-color-hover-color);
@@ -278,7 +249,7 @@ body.theme-light {
 /* Color application rules */
 .dynamic-views {
   /* Property name color application */
-  .property-name,
+  .property-name-above,
   .property-name-inline {
     color: var(
       --dynamic-views-property-name-color-value,
@@ -334,36 +305,15 @@ body.theme-light {
     );
   }
 
-  /* Icon color application — the accent and hue presets only write -value (on
-     the container and the card), so the variable the glyph reads is resolved here. */
+  /* Icon color application — the accent and hue presets only write -value, on the card, so the variable the glyph reads is resolved here. The fallbacks read the icon's own ladder, as the semantic arms do (see the icon-color include). */
   .card-title-icon {
     --dynamic-views-title-icon-color: var(
       --dynamic-views-icon-color-value,
-      var(--dynamic-views-text-normal)
+      var(--dynamic-views-title-icon-normal)
     );
     color: var(
       --dynamic-views-title-icon-color,
-      var(--dynamic-views-text-normal)
+      var(--dynamic-views-title-icon-normal)
     );
-  }
-}
-
-/* The three semantic icon arms read the body-level glyph tokens rather than
-   the card-level text ones. Poster and backdrop re-point --dynamic-views-text-*
-   per card to push TEXT toward the contrast ceiling over a photograph, and a
-   glyph has no business inheriting that: it made Faint translucent, since the
-   faint arm of that re-point carries an alpha and a 2px stroke let the picture
-   through, and it collapsed Normal, Muted and Faint onto one another, since the
-   boost compresses the whole ladder.
-   Reading the body-level tokens escapes both, because a custom property
-   substitutes at the element that declares it — see _variables.scss. The one
-   card-level re-declaration is on a dark-veil card in light mode, in the card
-   preset palette above: Normal as the title's Normal, Muted and Faint the dark
-   theme's.
-   Same specificity as the mixin's own semantic arms, which write the same
-   variable, and declared after them, which is what makes these win. */
-@each $variant in normal, muted, faint {
-  .dynamic-views.dynamic-views-icon-color-#{$variant} .card-title-icon {
-    --dynamic-views-title-icon-color: var(--dynamic-views-icon-#{$variant});
   }
 }

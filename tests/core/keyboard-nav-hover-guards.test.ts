@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hasOpenViewer } from '../../src/core/image-viewer';
 import { setupHoverKeyboardNavigation } from '../../src/core/keyboard-nav';
-import { isKeyboardNavActive } from '../../src/core/keyboard-nav/focus-state';
+import {
+  isKeyboardNavActive,
+  setKeyboardNavActive,
+} from '../../src/core/keyboard-nav/focus-state';
 import { makeCard, makeScrollPort, rect } from '../helpers/scroll-port';
 
 // The registry of open image viewers is module state the viewer itself fills, so the guard's cheap check is stubbed here and each test opens or closes it
@@ -13,10 +16,11 @@ vi.mock('../../src/core/image-viewer', () => ({
  * The hover handler listens on the whole document, once per open view, so it sees every arrow typed anywhere in the window. These pin what it leaves alone — editors, modals, an open image viewer, presses with no card in play — and that a DOM-focused card is activated only by its own view's handler.
  */
 
-function makeView(): HTMLElement {
+/** A Grid container in a port, the port in `parent` when one is given. */
+function makeView(parent?: HTMLElement): HTMLElement {
   const container = document.createElement('div');
   container.className = 'dynamic-views-grid';
-  makeScrollPort().appendChild(container);
+  makeScrollPort({ parent }).appendChild(container);
   return container;
 }
 
@@ -60,11 +64,10 @@ describe('hover keyboard navigation guards', () => {
     const hovered = makeCard(container, rect(0, 100, 80, 60));
     const { onNavigationStart, cleanup } = attach(container, hovered);
     cleanups.push(cleanup);
-    const editor = document.createElement('div');
-    editor.className = 'cm-editor';
-    const line = document.createElement('div');
-    editor.appendChild(line);
-    document.body.appendChild(editor);
+    const line = document.body
+      .createDiv('cm-editor')
+      .createDiv({ cls: 'cm-content', attr: { contenteditable: 'true' } })
+      .createDiv('cm-line');
 
     const e = pressArrowDown(line);
 
@@ -114,6 +117,43 @@ describe('hover keyboard navigation guards', () => {
 
     expect(onNavigationStart).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(hovered);
+  });
+
+  it('lets the hovered card take a press on a focused card in a Live Preview widget, which edits nothing', () => {
+    // A base in a note in Live Preview: a contenteditable="false" widget inside the editor's content
+    const widget = document.body
+      .createDiv('cm-editor')
+      .createDiv({ cls: 'cm-content', attr: { contenteditable: 'true' } })
+      .createDiv({ cls: 'cm-embed-block', attr: { contenteditable: 'false' } });
+    const container = makeView(widget);
+    const focused = makeCard(container, rect(0, 0, 80, 60));
+    const hovered = makeCard(container, rect(0, 100, 80, 60));
+    focused.focus();
+    const { onNavigationStart, cleanup } = attach(container, hovered);
+    cleanups.push(cleanup);
+
+    pressArrowDown(focused);
+
+    expect(onNavigationStart).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(hovered);
+  });
+
+  it("queries nothing for a press the ring's own card handles", () => {
+    const container = makeView();
+    const focused = makeCard(container, rect(0, 100, 80, 60));
+    focused.focus();
+    setKeyboardNavActive(container, true, { animate: false });
+    const { onNavigationStart, cleanup } = attach(container, null);
+    cleanups.push(cleanup);
+    // An open viewer would make both document guards query, so a query here means they ran ahead of the ring's early return
+    vi.mocked(hasOpenViewer).mockReturnValue(true);
+    const query = vi.spyOn(document, 'querySelector');
+
+    const e = pressArrowDown(focused);
+
+    expect(query).not.toHaveBeenCalled();
+    expect(onNavigationStart).not.toHaveBeenCalled();
+    expect(e.defaultPrevented).toBe(false);
   });
 
   it('queries nothing for a press with no hovered or focused card', () => {

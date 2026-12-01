@@ -4,12 +4,24 @@
  * A suite of its own because tests/bases/shared-renderer.test.ts mocks keyboard-nav away. jsdom lays nothing out, so no card has a scroll port and every reveal takes the `nearest` path, through a stubbed scrollIntoView.
  */
 
-import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
+import {
+  vi,
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  type Mock,
+} from 'vitest';
 import { Platform, Scope, TFile } from 'obsidian';
 import type { BasesEntry } from 'obsidian';
 import { SharedCardRenderer } from '../../src/bases/shared-renderer';
+import { DynamicViewsGridView } from '../../src/bases/grid-view';
+import { CardViewShared } from '../../src/bases/card-view-shared';
+import type { VirtualItem } from '../../src/core/virtual-scroll';
 import type { CardData, CardHandle } from '../../src/core/card-data';
 import {
+  initializeContainerFocus,
   isKeyboardNavActive,
   readKeyboardNavHold,
   setKeyboardNavActive,
@@ -19,9 +31,11 @@ import {
   type VirtualCardRect,
 } from '../../src/core/keyboard-nav/nav-target';
 import { VIEW_DEFAULTS } from '../../src/constants';
-import type { ResolvedSettings } from '../../src/types';
-import { flushMicrotasks } from '../helpers/async';
+import type { CardNavMemory, ResolvedSettings } from '../../src/types';
+import { deferred, flushMicrotasks, type Deferred } from '../helpers/async';
+import { rect } from '../helpers/scroll-port';
 import { noticeLog, resetNoticeLog } from '../__mocks__/obsidian';
+import { InertResizeObserver } from '../helpers/resize-observer';
 
 // The real pair reads matchMedia, which jsdom lacks; no card here needs hover
 vi.mock('../../src/core/hover-and-touch', () => ({
@@ -30,8 +44,9 @@ vi.mock('../../src/core/hover-and-touch', () => ({
   canPrimaryHover: vi.fn(() => false),
   isHoverPointer: vi.fn(() => false),
   setInteractSource: vi.fn(),
-  setupHoverIntent: vi.fn(),
+  setupCardHoverIntent: vi.fn(),
   setupTouchPress: vi.fn(),
+  subscribeCardHoverIntent: vi.fn(),
 }));
 
 // The Mod+Arrow open's contract here is when its completion hands focus back, not which pane it opens in, which tests/core/pane-target.test.ts covers
@@ -49,29 +64,6 @@ const NOTE_ENTRY = { file: { basename: 'Note' } } as unknown as BasesEntry;
 const SETTINGS = { ...VIEW_DEFAULTS } as ResolvedSettings;
 const CARD_WIDTH = 100;
 const CARD_HEIGHT = 80;
-
-/** jsdom has no ResizeObserver, and renderCard reads one off the card's own window. */
-class InertResizeObserver {
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {}
-}
-
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  reject: (reason: unknown) => void;
-}
-
-function deferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
 
 function makeApp() {
   return {
@@ -102,20 +94,22 @@ interface Fixture {
   handles: CardHandle[];
   cards: HTMLElement[];
   hooks: {
-    onFocusChange: ReturnType<typeof vi.fn>;
+    onFocusChange: Mock<(path: string) => void>;
     onCardDeleteRequested: ReturnType<typeof vi.fn>;
     onCardDeleteSettled: ReturnType<typeof vi.fn>;
   };
-  /** Render one more card at `index`, as a view's mount would, with the tab stop seeded from `focusableCardIndex`. */
-  mount: (index: number, focusableCardIndex: number) => CardHandle;
+  /** The view's cardNavMemory, whose last-focused note onFocusChange records as the view's own hooks do. */
+  memory: CardNavMemory;
+  /** Render one more card at `index`, as a view's mount would, for `path` or `Note <index>.md`. */
+  mount: (index: number, path?: string) => CardHandle;
+  /** What a view's full render does to the cards: the renderer's cleanup discards them all, then `paths` are drawn afresh. */
+  fullRender: (paths: readonly string[]) => HTMLElement[];
+  /** Removes the container's focus handlers, which the view's bindKeyboardNavContainer installs. */
+  focusCleanup: () => void;
 }
 
-/** `slots` renders each card into a slot of its own, as both views do, rather than straight into the container. */
-function renderRow(
-  count: number,
-  focusableCardIndex = 0,
-  slots = false
-): Fixture {
+/** `slots` renders each card into a slot of its own, as both views do, rather than straight into the container. The container gets the focus handlers a view binds, so focus leaving the cards switches the ring off as it does in a view. */
+function renderRow(count: number, slots = false): Fixture {
   const app = makeApp();
   const renderer = new SharedCardRenderer(app as never, {} as never, {
     current: null,
@@ -123,10 +117,14 @@ function renderRow(
   const container = document.createElement('div');
   container.className = 'dynamic-views-grid';
   document.body.appendChild(container);
+  const focusCleanup = initializeContainerFocus(container);
   const containerRef = { current: container };
   const handles: CardHandle[] = [];
+  const memory: CardNavMemory = { lastFocusedPath: null, hoveredCard: null };
   const hooks = {
-    onFocusChange: vi.fn(),
+    onFocusChange: vi.fn((path: string) => {
+      memory.lastFocusedPath = path;
+    }),
     onCardDeleteRequested: vi.fn(),
     onCardDeleteSettled: vi.fn(),
   };
@@ -144,29 +142,41 @@ function renderRow(
         0
       )
     );
-  const mount = (index: number, focusable: number): CardHandle => {
+  const mount = (index: number, path = `Note ${index}.md`): CardHandle => {
     const parent = slots
       ? container.appendChild(document.createElement('div'))
       : container;
     const handle = renderer.renderCard(
       parent,
-      { path: `Note ${index}.md`, title: `Note ${index}` } as CardData,
+      { path, title: path.replace(/\.md$/, '') } as CardData,
       NOTE_ENTRY,
       SETTINGS,
       {
         index,
-        focusableCardIndex: focusable,
         containerRef,
         ...hooks,
-        getVirtualRects: rects,
-        onMountItem: () => null,
+        getArrowNavigationInputs: (_cardEl, renderedIndex) => ({
+          virtualRects: rects(),
+          currentIndex: renderedIndex,
+          rowLayout: true,
+          viewScroller: null,
+          onMountItem: () => null,
+          unhide: () => {},
+          onSmoothScroll: () => {},
+        }),
       }
     );
     handle.el.scrollIntoView = vi.fn();
     handles[index] = handle;
     return handle;
   };
-  for (let index = 0; index < count; index++) mount(index, focusableCardIndex);
+  for (let index = 0; index < count; index++) mount(index);
+  const fullRender = (paths: readonly string[]): HTMLElement[] => {
+    renderer.cleanup();
+    container.replaceChildren();
+    handles.length = 0;
+    return paths.map((path, index) => mount(index, path).el);
+  };
   return {
     app,
     renderer,
@@ -174,7 +184,10 @@ function renderRow(
     handles,
     cards: handles.map((handle) => handle.el),
     hooks,
+    memory,
     mount,
+    fullRender,
+    focusCleanup,
   };
 }
 
@@ -205,6 +218,7 @@ const tabIndices = (cards: readonly HTMLElement[]) =>
   cards.map((card) => card.tabIndex);
 
 let renderers: SharedCardRenderer[] = [];
+let focusCleanups: (() => void)[] = [];
 
 beforeEach(() => {
   (window as unknown as { ResizeObserver: unknown }).ResizeObserver =
@@ -215,14 +229,17 @@ beforeEach(() => {
 afterEach(() => {
   for (const renderer of renderers) renderer.cleanup(true);
   renderers = [];
+  for (const cleanup of focusCleanups) cleanup();
+  focusCleanups = [];
   document.body.replaceChildren();
   vi.clearAllMocks();
 });
 
-/** renderRow, with the renderer torn down after the test so no Mod release listener outlives it. */
-function row(count: number, focusableCardIndex = 0, slots = false): Fixture {
-  const fixture = renderRow(count, focusableCardIndex, slots);
+/** renderRow, with the renderer and the container's focus handlers torn down after the test, so no Mod release listener outlives it. */
+function row(count: number, slots = false): Fixture {
+  const fixture = renderRow(count, slots);
   renderers.push(fixture.renderer);
+  focusCleanups.push(fixture.focusCleanup);
   return fixture;
 }
 
@@ -282,27 +299,21 @@ describe('card keydown: arrows', () => {
     expect(event.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(cards[1]);
     expect(isKeyboardNavActive(container)).toBe(true);
-    // The target's own focus listener is the one report; the navigate callback no longer makes a second
+    // The target's own focus listener is the one report; the navigate callback makes no second
     expect(hooks.onFocusChange).toHaveBeenCalledTimes(1);
-    expect(hooks.onFocusChange).toHaveBeenCalledWith(cards[1], 1);
+    expect(hooks.onFocusChange).toHaveBeenCalledWith('Note 1.md');
   });
 });
 
 describe('roving tab stop', () => {
-  it('seeds the stop on the card at the recorded index', () => {
-    const { cards } = row(3, 1);
-
-    expect(tabIndices(cards)).toEqual([-1, 0, -1]);
-  });
-
-  it('puts the stop on the first card when the recorded card is not among them', () => {
-    const { cards } = row(3, 7);
+  it('puts the stop on the first card to mount while no card carries one', () => {
+    const { cards } = row(3);
 
     expect(tabIndices(cards)).toEqual([0, -1, -1]);
   });
 
-  it('moves the stop to whichever card takes focus, arrow navigation included', () => {
-    const { cards } = row(3);
+  it("moves the stop to whichever card takes focus, arrow navigation included, and records that card's note", () => {
+    const { cards, memory } = row(3);
 
     cards[2].focus();
     expect(tabIndices(cards)).toEqual([-1, -1, 0]);
@@ -310,6 +321,7 @@ describe('roving tab stop', () => {
     press(cards[2], 'ArrowLeft');
     expect(document.activeElement).toBe(cards[1]);
     expect(tabIndices(cards)).toEqual([-1, 0, -1]);
+    expect(memory.lastFocusedPath).toBe('Note 1.md');
   });
 
   it('hands the stop to the first card still mounted when its card unmounts, and gives it back when that card remounts', () => {
@@ -322,13 +334,13 @@ describe('roving tab stop', () => {
     cards[2].remove();
     expect(tabIndices(cards.slice(0, 2))).toEqual([0, -1]);
 
-    // The view's recorded index is still 2, so the remounted card takes the stop back from its stand-in
-    const remounted = fixture.mount(2, 2).el;
+    // As when an in-place update or a column change rebuilds it: the note that handed the stop off takes it back from its stand-in
+    const remounted = fixture.mount(2).el;
     expect(tabIndices([cards[0], cards[1], remounted])).toEqual([-1, -1, 0]);
   });
 
   it("hands the stop to the next slot's card without querying the container when the window's first card scrolls away", () => {
-    const { cards, container, handles } = row(3, 0, true);
+    const { cards, container, handles } = row(3, true);
     const query = vi.spyOn(container, 'querySelector');
 
     handles[0].cleanup();
@@ -338,14 +350,58 @@ describe('roving tab stop', () => {
     expect(query).not.toHaveBeenCalled();
   });
 
-  it('keeps the stop on a mounted last-focused card when a card mounts at a stale recorded index', () => {
+  // Grid's own unmount: it cleans the card up before detaching it, so the hand-off reaches the next slot. Detached first, it walked every placeholder slot above on each top cull
+  it("hands the stop to the next slot's card without querying the container through Grid's real unmount", () => {
+    const { cards, container, handles, renderer } = row(3, true);
+    const item = {
+      el: cards[0],
+      handle: handles[0],
+      height: CARD_HEIGHT,
+    } as unknown as VirtualItem;
+    const gridUnmount = (
+      DynamicViewsGridView.prototype as unknown as {
+        unmountVirtualItem: (this: object, item: VirtualItem) => void;
+      }
+    ).unmountVirtualItem;
+    const stub = {
+      isCullExempt: () => false,
+      forgetHovered: () => {},
+      cardSlots: new WeakMap([[item, cards[0].parentElement!]]),
+      placeholderEls: new Map(),
+      cardRenderer: renderer,
+      cardResizeObserver: null,
+      scrollMountLockedEls: new Set(),
+    };
+    const query = vi.spyOn(container, 'querySelector');
+
+    gridUnmount.call(stub, item);
+
+    expect(cards[0].isConnected).toBe(false);
+    expect(tabIndices(cards.slice(1))).toEqual([0, -1]);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('keeps the stop where it is when another card mounts', () => {
     const fixture = row(2);
     fixture.cards[1].focus();
 
-    // A group collapse renumbered the focused card from 2 to 1, so the index the view still records names the card mounting here
-    const mounted = fixture.mount(2, 2).el;
+    const mounted = fixture.mount(2).el;
 
     expect(tabIndices([...fixture.cards, mounted])).toEqual([-1, 0, -1]);
+  });
+
+  // The view places the stop where the pane's visible cards settle; the hand-off's pick sits at the top of the mounted window, well above the pane
+  it('moves the stop onto the card the view gives it, after which the note that handed it off no longer takes it back', () => {
+    const fixture = row(3, true);
+    const { cards, handles, renderer } = fixture;
+    handles[0].cleanup();
+    cards[0].remove();
+
+    renderer.moveTabStop(cards[2]);
+    expect(tabIndices(cards.slice(1))).toEqual([-1, 0]);
+
+    const remounted = fixture.mount(0).el;
+    expect(tabIndices([remounted, cards[1], cards[2]])).toEqual([-1, -1, 0]);
   });
 
   it('leaves no stop behind once the renderer is cleaned up, so the next render seeds afresh', () => {
@@ -353,9 +409,107 @@ describe('roving tab stop', () => {
     fixture.cards[1].focus();
     fixture.renderer.cleanup();
 
-    const next = fixture.mount(0, 0).el;
+    const next = fixture.mount(0).el;
 
     expect(next.tabIndex).toBe(0);
+  });
+});
+
+// CardViewShared's placement where the pane's visible cards settle, run against a row's real renderer: Tab lands where the user left only while that card shows in the pane, else on the pane's top-left card, so it never scrolls the pane
+describe("roving tab stop: the view's placement", () => {
+  const PANE_HEIGHT = 400;
+  // tests/setup.ts installs a CSS stub carrying only supports(); the view's card query escapes its path
+  const cssGlobal = CSS as unknown as { escape?: (value: string) => string };
+
+  beforeEach(() => {
+    cssGlobal.escape = (value) => value.replace(/["\\]/g, '\\$&');
+  });
+
+  afterEach(() => {
+    delete cssGlobal.escape;
+  });
+
+  /** Lay `cards` out at `tops` in a pane at the origin, then run the view's idle top-left record, which places the stop, with the row's renderer and memory. */
+  function recordIdleTopLeft(
+    fixture: Fixture,
+    cards: readonly HTMLElement[],
+    tops: readonly number[]
+  ): void {
+    const scrollEl = document.createElement('div');
+    scrollEl.getBoundingClientRect = () => rect(0, 0, 800, PANE_HEIGHT);
+    cards.forEach((card, i) => {
+      card.getBoundingClientRect = () =>
+        rect(0, tops[i], CARD_WIDTH, CARD_HEIGHT);
+    });
+    const view = Object.assign(Object.create(CardViewShared.prototype), {
+      scrollEl,
+      containerEl: fixture.container,
+      cardContainerRef: { current: fixture.container },
+      cardNavMemory: fixture.memory,
+      cardRenderer: fixture.renderer,
+      landedAnchorPath: null,
+    }) as { recordIdleTopLeft(): void };
+    view.recordIdleTopLeft();
+  }
+
+  it("keeps the stop on the last-focused note's card across a full render while it shows in the pane, wherever the render puts it", () => {
+    const fixture = row(3);
+    fixture.cards[1].focus();
+    fixture.cards[1].blur();
+
+    const next = fixture.fullRender(['Note 2.md', 'Note 0.md', 'Note 1.md']);
+    recordIdleTopLeft(fixture, next, [0, 100, 200]);
+
+    expect(tabIndices(next)).toEqual([-1, -1, 0]);
+  });
+
+  it('hands the stop to the top-left whole card while the last-focused card is out of the pane or cut by its edge, and back once it shows whole', () => {
+    const fixture = row(3);
+    const { cards } = fixture;
+    cards[2].focus();
+    cards[2].blur();
+
+    recordIdleTopLeft(fixture, cards, [0, 100, 900]);
+    expect(tabIndices(cards)).toEqual([0, -1, -1]);
+
+    // Cut by the pane's bottom edge: Chromium's focus scroll would center it
+    recordIdleTopLeft(fixture, cards, [-300, 0, 350]);
+    expect(tabIndices(cards)).toEqual([-1, 0, -1]);
+
+    recordIdleTopLeft(fixture, cards, [-300, 0, 250]);
+    expect(tabIndices(cards)).toEqual([-1, -1, 0]);
+  });
+
+  it('hands the stop to the top-left card when a full render dropped the last-focused note', () => {
+    const fixture = row(3);
+    fixture.cards[1].focus();
+    fixture.cards[1].blur();
+
+    const next = fixture.fullRender(['Note 0.md', 'Note 2.md']);
+    recordIdleTopLeft(fixture, next, [-300, 0]);
+
+    expect(tabIndices(next)).toEqual([-1, 0]);
+  });
+
+  // Tab from the focused card then leaves the base in page order, instead of landing on the card the stop moved to
+  it('keeps the stop on the card holding focus after it scrolls out of the pane', () => {
+    const fixture = row(3);
+    const { cards } = fixture;
+    cards[0].focus();
+
+    recordIdleTopLeft(fixture, cards, [-300, 0, 100]);
+
+    expect(tabIndices(cards)).toEqual([0, -1, -1]);
+    cards[0].blur();
+  });
+
+  it('puts a stop no card has taken focus on onto the top-left card, not the first card', () => {
+    const fixture = row(3);
+    const { cards } = fixture;
+
+    recordIdleTopLeft(fixture, cards, [-300, 0, 100]);
+
+    expect(tabIndices(cards)).toEqual([-1, 0, -1]);
   });
 });
 
@@ -514,13 +668,62 @@ describe('Mod+Arrow open', () => {
     const { app, renderer, cards, opens } = rowWithPendingOpens(2);
     const event = new KeyboardEvent('keydown', { key: 'ArrowDown', ...MOD });
 
+    // The hover-to-start handler starts the open, then focuses the hovered card
     renderer.handleNavigationStart(event, cards[0]);
+    cards[0].focus();
     renderer.handleNavigationStart(event, cards[1]);
+    cards[1].focus();
     opens[1].resolve();
     opens[0].resolve();
     await flushMicrotasks();
 
     expect(app.workspace.setActiveLeaf).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(cards[1]);
+  });
+
+  it('hands no focus back once a plain arrow press has moved the ring on', async () => {
+    const { app, cards, opens } = rowWithPendingOpens(3);
+    cards[0].focus();
+    press(cards[0], 'ArrowRight', MOD);
+    expect(document.activeElement).toBe(cards[1]);
+
+    press(cards[1], 'ArrowRight');
+    expect(document.activeElement).toBe(cards[2]);
+    opens[0].resolve();
+    await flushMicrotasks();
+
+    expect(opens).toHaveLength(1);
+    expect(app.workspace.setActiveLeaf).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(cards[2]);
+  });
+
+  it('hands no focus back after an Escape, which leaves the tab stop on the card', async () => {
+    const { app, cards, opens } = rowWithPendingOpens(2);
+    cards[0].focus();
+    press(cards[0], 'ArrowRight', MOD);
+
+    press(cards[1], 'Escape');
+    expect(cards[1].tabIndex).toBe(0);
+    opens[0].resolve();
+    await flushMicrotasks();
+
+    expect(app.workspace.setActiveLeaf).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(cards[1]);
+  });
+
+  it('hands no focus back once a click has moved focus into an editor', async () => {
+    const { app, cards, opens } = rowWithPendingOpens(2);
+    const editor = document.body.appendChild(document.createElement('div'));
+    editor.tabIndex = -1;
+    cards[0].focus();
+    press(cards[0], 'ArrowRight', MOD);
+
+    editor.focus();
+    opens[0].resolve();
+    await flushMicrotasks();
+
+    expect(app.workspace.setActiveLeaf).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(editor);
+    editor.remove();
   });
 });

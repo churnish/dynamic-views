@@ -31,6 +31,10 @@ vi.mock('../../src/core/image-loader', () => {
     forgetBrokenUrls: (urls: readonly string[]) => {
       for (const url of urls) brokenImageUrls.delete(url);
     },
+    // A refill with nothing to give: the refill's own behavior is pinned in tests/core/image-loader.test.ts
+    createReserveRefill: vi.fn(() => () => null),
+    // Parks nothing: jsdom reads every img as incomplete and 0 wide, so the real rule would park every https:// picture case below. Its own behavior is pinned in tests/core/image-loader.test.ts, and the unpark suite drives the follow-up it is handed.
+    parkCardPictureIfUnproven: vi.fn(() => false),
     // Reimplemented rather than stubbed: the color-card suite asserts on the
     // class and variable this writes, and importing the real module would pull in
     // multi-image/preload.ts and its status probe with it.
@@ -45,12 +49,14 @@ vi.mock('../../src/core/context-menu', () => ({
 }));
 vi.mock('../../src/core/scroll-gradient', () => ({
   initializeScrollGradientsForCards: vi.fn(),
-  updateScrollGradient: vi.fn(),
   updateVerticalScrollGradient: vi.fn(),
-  setupScrollGradients: vi.fn(),
   setupVerticalScrollGradient: vi.fn(),
 }));
-vi.mock('../../src/core/render-utils', () => ({
+vi.mock('../../src/core/render-utils', async (importOriginal) => ({
+  // Real: the render context reads it, and the list suites assert the separator it resolves
+  resolveListSeparator: (
+    await importOriginal<typeof import('../../src/core/render-utils')>()
+  ).resolveListSeparator,
   getTimestampIcon: vi.fn(),
   isTimestampProperty: vi.fn(),
 }));
@@ -76,6 +82,7 @@ vi.mock('../../src/core/image-viewer', () => ({
   ...imageViewerTriggerMocks,
   cleanupAllViewers: vi.fn(),
   setViewerImageSet: vi.fn(),
+  setViewerScrubHandle: vi.fn(),
 }));
 vi.mock('../../src/utils/file-extension', () => ({
   getFileExtInfo: vi.fn(),
@@ -109,8 +116,10 @@ vi.mock('../../src/core/multi-image/slide', () => ({
   setupSwipeGestures: vi.fn(),
 }));
 vi.mock('../../src/core/multi-image/hover-zoom', () => ({
-  cancelHoverZoom: vi.fn(),
-  setupHoverZoomEligibility: vi.fn(),
+  setupHoverZoomEligibility: vi.fn(() => ({
+    clearOnSlideEnd: vi.fn(),
+    cancelForFrameChange: vi.fn(),
+  })),
 }));
 vi.mock('../../src/core/hover-and-touch', () => ({
   canHover: vi.fn(),
@@ -119,8 +128,10 @@ vi.mock('../../src/core/hover-and-touch', () => ({
   isHoverPointer: vi.fn(),
   // The real tag drag handler releases the card's hover source through this
   setInteractSource: vi.fn(),
+  setupCardHoverIntent: vi.fn(),
   setupHoverIntent: vi.fn(),
   setupTouchPress: vi.fn(),
+  subscribeCardHoverIntent: vi.fn(),
 }));
 vi.mock('../../src/core/keyboard-nav', () => ({
   handleArrowNavigation: vi.fn(),
@@ -140,7 +151,7 @@ vi.mock('../../src/core/notebook-navigator', async (importOriginal) => ({
   revealFileInNotebookNavigator: vi.fn(),
 }));
 // src/core/content-visibility is deliberately NOT mocked: the card size observer suite asserts on the stale responsive class record the renderer writes into it.
-// The property-name predicates stay real: the renderer resolves which tag list a property shows through them, and stubs would render no tags at all.
+// The property-name-above predicates stay real: the renderer resolves which tag list a property shows through them, and stubs would render no tags at all.
 vi.mock('../../src/core/property-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/core/property-helpers')>()),
   shouldCollapseField: vi.fn(),
@@ -167,9 +178,9 @@ import {
   applyViewContainerStyles,
   clearViewContainerStyles,
   getPropertiesRenderedElsewhere,
-  readPairedPropertyPosition,
+  measureEmbedChrome,
+  resyncCardStructure,
   syncStructuralClasses,
-  syncPosterUrlButtonPlacement,
 } from '../../src/bases/shared-renderer';
 import { getOwnerWindow } from '../../src/utils/owner-window';
 import { clearCardSpacingCache } from '../../src/utils/card-spacing';
@@ -184,25 +195,41 @@ import {
 import { setupHoverZoomEligibility } from '../../src/core/multi-image/hover-zoom';
 import {
   brokenImageUrls,
+  parkCardPictureIfUnproven,
   scheduleAllImagesFailed,
   setupSequentialFallback,
 } from '../../src/core/image-loader';
 import { frameRaw } from '../../src/core/multi-image/frame-state';
 import { findLinksInText } from '../../src/utils/link-parser';
+import { stripNotePrefix } from '../../src/core/property-display';
 import { createPreloadBrokenHandler } from '../../src/core/multi-image/preload';
 import { setViewerImageSet } from '../../src/core/image-viewer';
+import type { ViewerHost } from '../../src/core/image-viewer-session';
 import { getFileExtInfo } from '../../src/utils/file-extension';
-import { clipPosterStaticOverflowBatch } from '../../src/core/poster';
-import { initializeTextPreviewClampForCards } from '../../src/core/text-preview-dom';
+import {
+  clipPosterStaticOverflowBatch,
+  resetPosterClipping,
+} from '../../src/core/poster';
+import {
+  initializeTextPreviewClampForCards,
+  updateTextPreviewDOM,
+} from '../../src/core/text-preview-dom';
 import {
   initializeScrollGradientsForCards,
   updateVerticalScrollGradient,
 } from '../../src/core/scroll-gradient';
 import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
+import {
+  IMAGE_PENDING_CLASS,
+  parkPicture,
+  resetPendingPicturesForTests,
+  takeParkedPicture,
+} from '../../src/core/pending-picture';
 import { showFileContextMenu } from '../../src/core/context-menu';
 import { VIEW_DEFAULTS } from '../../src/constants';
 import { COMPACT_BREAKPOINT, MARKER_SENTINEL } from '../../src/core/constants';
 import {
+  CONTENT_HIDDEN_CLASS,
   hasStaleResponsiveClasses,
   markStaleResponsiveClasses,
 } from '../../src/core/content-visibility';
@@ -211,11 +238,24 @@ import type { ParsedLink } from '../../src/utils/link-parser';
 import {
   canHover,
   canHoverInput,
+  canPrimaryHover,
+  isHoverPointer,
   setInteractSource,
+  setupCardHoverIntent,
+  setupHoverIntent,
+  setupTouchPress,
+  subscribeCardHoverIntent,
 } from '../../src/core/hover-and-touch';
-import { computeInvertPairs } from '../../src/core/property-helpers';
+import {
+  computeInvertPairs,
+  shouldCollapseField,
+} from '../../src/core/property-helpers';
 import { Platform, TFile } from 'obsidian';
 import type { BasesEntry, BasesViewConfig } from 'obsidian';
+import {
+  InertResizeObserver,
+  RecordingResizeObserver,
+} from '../helpers/resize-observer';
 
 /** The `![[file.base]]` wrapper. The code-block form differs only in its first class, which nothing under test reads. */
 const EMBED_WRAPPER = 'internal-embed bases-embed';
@@ -279,13 +319,6 @@ function makeRenderApp() {
 /** A renderer over `app`. The renderer never reads its plugin, and the layout ref is never reached from the paths under test. */
 const rendererFor = (app: object) =>
   new SharedCardRenderer(app as never, {} as never, { current: null });
-
-/** jsdom has no ResizeObserver, and renderCard reads one off the card's own window. */
-class InertResizeObserver {
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {}
-}
 
 /**
  * Register the setup every renderCard suite shares, and return a reader for the container each test mounts its card into.
@@ -469,13 +502,13 @@ describe('SharedCardRenderer.hasImageChanged', () => {
     });
   });
 
-  describe('emoji', () => {
-    const emojiCard = (imageEmoji?: string) =>
-      ({ imageEmoji }) as unknown as CardData;
+  describe('text', () => {
+    const textCard = (imageText?: string) =>
+      ({ imageText }) as unknown as CardData;
 
     it('returns false when both carry the same emoji', () => {
       expect(
-        SharedCardRenderer.hasImageChanged(emojiCard('🎉'), emojiCard('🎉'))
+        SharedCardRenderer.hasImageChanged(textCard('🎉'), textCard('🎉'))
       ).toBe(false);
     });
 
@@ -483,25 +516,25 @@ describe('SharedCardRenderer.hasImageChanged', () => {
     // the old emoji on screen
     it('returns true when the emoji changes', () => {
       expect(
-        SharedCardRenderer.hasImageChanged(emojiCard('🎉'), emojiCard('🔥'))
+        SharedCardRenderer.hasImageChanged(textCard('🎉'), textCard('🔥'))
       ).toBe(true);
     });
 
     it('returns true when an emoji appears', () => {
       expect(
-        SharedCardRenderer.hasImageChanged(emojiCard(), emojiCard('🎉'))
+        SharedCardRenderer.hasImageChanged(textCard(), textCard('🎉'))
       ).toBe(true);
     });
 
     it('returns true when an emoji is cleared', () => {
       expect(
-        SharedCardRenderer.hasImageChanged(emojiCard('🎉'), emojiCard())
+        SharedCardRenderer.hasImageChanged(textCard('🎉'), textCard())
       ).toBe(true);
     });
 
     it('returns true when an emoji replaces an image', () => {
       expect(
-        SharedCardRenderer.hasImageChanged(card('a.png'), emojiCard('🎉'))
+        SharedCardRenderer.hasImageChanged(card('a.png'), textCard('🎉'))
       ).toBe(true);
     });
   });
@@ -524,10 +557,9 @@ describe('Structural content classes', () => {
     const card = document.createElement('div');
     card.classList.add('card');
 
-    // A URL button and a title block only ever live inside a header
+    // A title block only ever lives inside a header
     if (
       options.hasHeader ||
-      options.hasUrlIcon ||
       options.hasTitleBlock ||
       options.hasTitle ||
       options.hasMarkerRow
@@ -549,12 +581,14 @@ describe('Structural content classes', () => {
         }
         header.appendChild(titleBlock);
       }
-      if (options.hasUrlIcon) {
-        const icon = document.createElement('a');
-        icon.classList.add('card-title-url-icon');
-        header.appendChild(icon);
-      }
       card.appendChild(header);
+    }
+
+    // The URL button is a child of the card itself, pinned to its corner
+    if (options.hasUrlIcon) {
+      const icon = document.createElement('a');
+      icon.classList.add('card-url-button');
+      card.appendChild(icon);
     }
 
     const body = document.createElement('div');
@@ -585,20 +619,6 @@ describe('Structural content classes', () => {
   /** Every card built above has a body — the production caller always looks it up. */
   const bodyOf = (card: HTMLElement): HTMLElement =>
     card.querySelector<HTMLElement>('.card-body')!;
-
-  describe('has-title-area', () => {
-    it('added when card-title-area exists', () => {
-      const card = buildCardDOM({ hasHeader: true });
-      syncStructuralClasses(card, bodyOf(card));
-      expect(card.classList.contains('has-title-area')).toBe(true);
-    });
-
-    it('not added when card-title-area absent', () => {
-      const card = buildCardDOM({ hasHeader: false });
-      syncStructuralClasses(card, bodyOf(card));
-      expect(card.classList.contains('has-title-area')).toBe(false);
-    });
-  });
 
   describe('has-card-content', () => {
     it('added when properties-top exists', () => {
@@ -651,6 +671,26 @@ describe('Structural content classes', () => {
       syncStructuralClasses(card, body);
       expect(body.classList.contains('has-body-content')).toBe(false);
     });
+
+    // A lead the title cut left nothing visible in is hidden, as an empty body is
+    it('toggled on the lead as on the body, a hidden placeholder counting for nothing', () => {
+      const card = buildCardDOM({ hasPropertiesBottom: true });
+      const lead = document.createElement('div');
+      lead.classList.add('card-lead');
+      const previews = document.createElement('div');
+      previews.classList.add('card-previews', 'thumbnail-placeholder-only');
+      lead.appendChild(previews);
+      card.prepend(lead);
+
+      syncStructuralClasses(card, bodyOf(card));
+      expect(lead.classList.contains('has-body-content')).toBe(false);
+
+      const rows = document.createElement('div');
+      rows.classList.add('card-properties-top');
+      lead.appendChild(rows);
+      syncStructuralClasses(card, bodyOf(card));
+      expect(lead.classList.contains('has-body-content')).toBe(true);
+    });
   });
 
   describe('has-body-content poster format', () => {
@@ -693,10 +733,24 @@ describe('Structural content classes', () => {
       syncStructuralClasses(card, bodyOf(card));
       expect(card.classList.contains('has-properties-bottom')).toBe(false);
     });
+
+    // A lead's bottom rows sit above the title, away from the card's bottom
+    it('not added for bottom rows in the lead', () => {
+      const card = buildCardDOM({ hasPropertiesTop: true });
+      const lead = document.createElement('div');
+      lead.classList.add('card-lead');
+      const rows = document.createElement('div');
+      rows.classList.add('card-properties-bottom');
+      lead.appendChild(rows);
+      card.prepend(lead);
+
+      syncStructuralClasses(card, bodyOf(card));
+      expect(card.classList.contains('has-properties-bottom')).toBe(false);
+    });
   });
 
   describe('has-url-icon', () => {
-    it('added when the header holds a URL button', () => {
+    it('added when the card holds a URL button', () => {
       const card = buildCardDOM({ hasUrlIcon: true });
       syncStructuralClasses(card, bodyOf(card));
       expect(card.classList.contains('has-url-icon')).toBe(true);
@@ -714,12 +768,6 @@ describe('Structural content classes', () => {
       const card = buildCardDOM({ hasTitleBlock: true });
       syncStructuralClasses(card, bodyOf(card));
       expect(card.classList.contains('has-title-block')).toBe(true);
-    });
-
-    it('not added for a header holding only a URL button', () => {
-      const card = buildCardDOM({ hasUrlIcon: true });
-      syncStructuralClasses(card, bodyOf(card));
-      expect(card.classList.contains('has-title-block')).toBe(false);
     });
 
     it('comes off when the title block goes', () => {
@@ -753,12 +801,6 @@ describe('Structural content classes', () => {
 
     it('not added for a marker-only title block', () => {
       const card = buildCardDOM({ hasMarkerRow: true });
-      syncStructuralClasses(card, bodyOf(card));
-      expect(card.classList.contains('has-title')).toBe(false);
-    });
-
-    it('not added for a header holding only a URL button', () => {
-      const card = buildCardDOM({ hasUrlIcon: true });
       syncStructuralClasses(card, bodyOf(card));
       expect(card.classList.contains('has-title')).toBe(false);
     });
@@ -802,14 +844,12 @@ describe('Structural content classes', () => {
       syncStructuralClasses(card, body);
 
       body.querySelector('.card-properties-bottom')!.remove();
-      card.querySelector('.card-title-url-icon')!.remove();
-      card.querySelector('.card-title-area')!.remove();
+      card.querySelector('.card-url-button')!.remove();
       syncStructuralClasses(card, body);
 
       expect(body.classList.contains('has-body-content')).toBe(false);
       expect(card.classList.contains('has-card-content')).toBe(false);
       expect(card.classList.contains('has-properties-bottom')).toBe(false);
-      expect(card.classList.contains('has-title-area')).toBe(false);
       expect(card.classList.contains('has-url-icon')).toBe(false);
     });
   });
@@ -832,6 +872,7 @@ describe('renderCard — pairing around the text preview property', () => {
         { name: 'note.author', value: 'Ann' },
         { name: 'note.year', value: '2026' },
       ],
+      titleRow: -1,
     }) as unknown as CardData;
 
   /** Each property container's layout: a pair as its field classes joined with `+`, an unpaired field as its class. */
@@ -864,6 +905,24 @@ describe('renderCard — pairing around the text preview property', () => {
       ['property-1+property-2', 'property-3+property-4'],
     ]);
   });
+
+  // The stylesheet holds an unpaired row to the left half only inside a container this marks, so a container with no pair keeps its rows full width
+  it('marks only the container holding a pair with has-pairs', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      viewSettings({
+        showPropertiesSideBySide: true,
+        textPreviewProperty: 'note.summary',
+      })
+    );
+    expect(
+      [...el.querySelectorAll('.card-properties')].map((props) =>
+        props.classList.contains('has-pairs')
+      )
+    ).toEqual([false, true]);
+  });
 });
 
 describe('renderCard — names-above', () => {
@@ -882,6 +941,7 @@ describe('renderCard — names-above', () => {
         { name: 'note.summary', value: 'Body' },
         { name: 'note.author', value: 'Ann' },
       ],
+      titleRow: -1,
     }) as unknown as CardData;
 
   /** Render the card and return its property containers, top then bottom. */
@@ -941,6 +1001,7 @@ describe('renderCard — image, icon and URL property rows', () => {
         { name: 'note.link', value: 'https://example.com' },
         { name: 'note.author', value: 'Ann' },
       ],
+      titleRow: -1,
     }) as unknown as CardData;
 
   // A property in the view's order shows as a row and also drives the image, glyph or URL button.
@@ -976,6 +1037,7 @@ describe('updateCardContent — URL button', () => {
   const cardData = (urlValue?: string) =>
     ({
       properties: [],
+      titleRow: -1,
       hasValidUrl: !!urlValue,
       urlValue,
     }) as unknown as CardData;
@@ -988,7 +1050,7 @@ describe('updateCardContent — URL button', () => {
     vi.mocked(showFileContextMenu).mockClear();
   });
 
-  /** Card shaped like the render path leaves it: .card-content wraps header + body. */
+  /** Card shaped like the render path leaves it: .card-content wraps header + body, and the URL button is a child of the card. */
   function buildCard(
     options: { header?: boolean; urlValue?: string; title?: boolean } = {}
   ): HTMLElement {
@@ -998,7 +1060,7 @@ describe('updateCardContent — URL button', () => {
     contentEl.className = 'card-content';
     cardEl.appendChild(contentEl);
 
-    if (options.header || options.urlValue || options.title) {
+    if (options.header || options.title) {
       const headerEl = document.createElement('div');
       headerEl.className = 'card-title-area';
       contentEl.appendChild(headerEl);
@@ -1008,22 +1070,23 @@ describe('updateCardContent — URL button', () => {
         titleBlock.className = 'card-title-block';
         headerEl.appendChild(titleBlock);
       }
-      if (options.urlValue) {
-        const iconEl = document.createElement('a');
-        iconEl.className = 'card-title-url-icon';
-        iconEl.setAttribute('href', options.urlValue);
-        iconEl.dataset.dynamicViewsUrlValue = options.urlValue;
-        headerEl.appendChild(iconEl);
-      }
     }
 
     const bodyEl = document.createElement('div');
     bodyEl.className = 'card-body';
     contentEl.appendChild(bodyEl);
+
+    if (options.urlValue) {
+      const iconEl = document.createElement('a');
+      iconEl.className = 'card-url-button';
+      iconEl.setAttribute('href', options.urlValue);
+      iconEl.dataset.dynamicViewsUrlValue = options.urlValue;
+      cardEl.appendChild(iconEl);
+    }
     return cardEl;
   }
 
-  it('creates the button when the header exists and the URL is valid', () => {
+  it('creates the button on the card when the URL is valid', () => {
     const cardEl = buildCard({ header: true });
 
     makeRenderer().updateCardContent(
@@ -1033,28 +1096,25 @@ describe('updateCardContent — URL button', () => {
       settings()
     );
 
-    const iconEl = cardEl.querySelector<HTMLAnchorElement>(
-      '.card-title-url-icon'
-    );
+    const iconEl = cardEl.querySelector<HTMLAnchorElement>('.card-url-button');
     expect(iconEl).not.toBeNull();
     expect(iconEl!.getAttribute('href')).toBe('https://example.com');
     expect(iconEl!.getAttribute('aria-label')).toBe('https://example.com');
     expect(iconEl!.target).toBe('_blank');
+    expect(iconEl!.parentElement).toBe(cardEl);
     expect(cardEl.classList.contains('has-url-icon')).toBe(true);
   });
 
-  it('removes the button and the emptied header when the URL goes', () => {
+  it('removes the button from the card when the URL goes', () => {
     const cardEl = buildCard({ urlValue: 'https://example.com' });
 
     makeRenderer().updateCardContent(cardEl, cardData(), entry, settings());
 
-    expect(cardEl.querySelector('.card-title-url-icon')).toBeNull();
-    expect(cardEl.querySelector('.card-title-area')).toBeNull();
+    expect(cardEl.querySelector('.card-url-button')).toBeNull();
     expect(cardEl.classList.contains('has-url-icon')).toBe(false);
-    expect(cardEl.classList.contains('has-title-area')).toBe(false);
   });
 
-  it('keeps a header that still holds a title block when the URL goes', () => {
+  it('leaves the title area alone when the URL goes', () => {
     const cardEl = buildCard({
       urlValue: 'https://example.com',
       title: true,
@@ -1062,12 +1122,13 @@ describe('updateCardContent — URL button', () => {
 
     makeRenderer().updateCardContent(cardEl, cardData(), entry, settings());
 
-    expect(cardEl.querySelector('.card-title-url-icon')).toBeNull();
+    expect(cardEl.querySelector('.card-url-button')).toBeNull();
     expect(cardEl.querySelector('.card-title-area')).not.toBeNull();
-    expect(cardEl.classList.contains('has-title-area')).toBe(true);
+    expect(cardEl.classList.contains('has-title-block')).toBe(true);
   });
 
-  it('creates the header when a titleless card has none', () => {
+  // A titleless card has no title area to put the button in, and needs none
+  it('adds the button to a titleless card without building a title area', () => {
     const cardEl = buildCard();
 
     makeRenderer().updateCardContent(
@@ -1077,21 +1138,15 @@ describe('updateCardContent — URL button', () => {
       settings()
     );
 
-    const headerEl = cardEl.querySelector<HTMLElement>('.card-title-area');
-    expect(headerEl).not.toBeNull();
-    expect(headerEl!.parentElement!.className).toBe('card-content');
-    // Header must be the first child of .card-content, ahead of .card-body
-    expect(headerEl!.previousElementSibling).toBeNull();
-    expect(headerEl!.querySelector('.card-title-url-icon')).not.toBeNull();
-    expect(cardEl.classList.contains('has-title-area')).toBe(true);
+    const iconEl = cardEl.querySelector<HTMLElement>('.card-url-button');
+    expect(iconEl?.parentElement).toBe(cardEl);
+    expect(cardEl.querySelector('.card-title-area')).toBeNull();
     expect(cardEl.classList.contains('has-url-icon')).toBe(true);
   });
 
   it('refreshes an existing button in place when the URL value changes', () => {
     const cardEl = buildCard({ urlValue: 'https://old.example' });
-    const before = cardEl.querySelector<HTMLAnchorElement>(
-      '.card-title-url-icon'
-    );
+    const before = cardEl.querySelector<HTMLAnchorElement>('.card-url-button');
 
     makeRenderer().updateCardContent(
       cardEl,
@@ -1100,9 +1155,7 @@ describe('updateCardContent — URL button', () => {
       settings()
     );
 
-    const after = cardEl.querySelector<HTMLAnchorElement>(
-      '.card-title-url-icon'
-    );
+    const after = cardEl.querySelector<HTMLAnchorElement>('.card-url-button');
     expect(after).toBe(before);
     expect(after!.getAttribute('href')).toBe('https://new.example');
     expect(after!.getAttribute('aria-label')).toBe('https://new.example');
@@ -1142,7 +1195,7 @@ describe('updateCardContent — URL button', () => {
     );
 
     cardEl
-      .querySelector('.card-title-url-icon')!
+      .querySelector('.card-url-button')!
       .dispatchEvent(
         new MouseEvent('click', { bubbles: true, cancelable: true })
       );
@@ -1171,9 +1224,7 @@ describe('updateCardContent — URL button', () => {
     // letting the anchor's default action run has jsdom attempt a real
     // navigation and print an unhandled error into the run output, where a
     // genuine one could hide.
-    const iconEl = cardEl.querySelector<HTMLAnchorElement>(
-      '.card-title-url-icon'
-    )!;
+    const iconEl = cardEl.querySelector<HTMLAnchorElement>('.card-url-button')!;
     let prevented: boolean | null = null;
     iconEl.addEventListener('click', (e) => {
       prevented = e.defaultPrevented;
@@ -1215,7 +1266,7 @@ describe('updateCardContent — URL button', () => {
       ctrlKey: true,
       altKey: true,
     });
-    cardEl.querySelector('.card-title-url-icon')!.dispatchEvent(event);
+    cardEl.querySelector('.card-url-button')!.dispatchEvent(event);
 
     expect(openUrl).toHaveBeenCalledWith('https://example.com', 'split');
     expect(event.defaultPrevented).toBe(true);
@@ -1235,6 +1286,7 @@ describe('updateCardContent — URL button', () => {
       {
         path: 'Notes/Linked.md',
         properties: [],
+        titleRow: -1,
         hasValidUrl: true,
         urlValue: 'https://example.com/page',
       } as unknown as CardData,
@@ -1243,7 +1295,7 @@ describe('updateCardContent — URL button', () => {
     );
 
     cardEl
-      .querySelector('.card-title-url-icon')!
+      .querySelector('.card-url-button')!
       .dispatchEvent(
         new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
       );
@@ -1285,7 +1337,7 @@ describe('updateCardContent — URL button', () => {
       );
       const enters: MouseEvent[] = [];
       cardEl.addEventListener('mouseenter', (e) => enters.push(e));
-      const iconEl = cardEl.querySelector<HTMLElement>('.card-title-url-icon')!;
+      const iconEl = cardEl.querySelector<HTMLElement>('.card-url-button')!;
       return { cardEl, iconEl, enters };
     }
 
@@ -1294,7 +1346,7 @@ describe('updateCardContent — URL button', () => {
       const toEl = cardEl
         .querySelector('.card-body')!
         .appendChild(popoutWindow.document.createElement('div'));
-      // The premise: an element this window built would replay without the fix and pin nothing
+      // The premise: an element this window built would replay under an instanceof Node check too, and pin nothing
       expect(toEl instanceof Node).toBe(false);
 
       iconEl.dispatchEvent(
@@ -1383,24 +1435,6 @@ describe('getPropertiesRenderedElsewhere', () => {
     );
     expect([...excluded]).toEqual(['note.description']);
   });
-
-  // Timestamps matched to the sort order substitute the title onto the timestamp being sorted by in
-  // readCurrentSettings, upstream of both this set and the row rewrite. The
-  // exclusion therefore has to carry the substituted name — matching the
-  // original would let the swapped row repeat the date the title already shows.
-  it('excludes a title substituted onto the sorted timestamp, dropping the swapped row', () => {
-    // Title configured as the created property, sorting by modified: the title
-    // and its matching row both arrive here already rewritten to note.modified.
-    const excluded = getPropertiesRenderedElsewhere(
-      settings({ titleProperty: 'note.modified' })
-    );
-    expect(excluded.has('note.modified')).toBe(true);
-
-    const rowsAfterSwap = ['note.modified', 'note.author'];
-    expect(rowsAfterSwap.filter((p) => !excluded.has(p))).toEqual([
-      'note.author',
-    ]);
-  });
 });
 
 describe('Empty title marker', () => {
@@ -1433,6 +1467,7 @@ describe('Empty title marker', () => {
         path: 'Note.md',
         title: rawTitle,
         properties: [],
+        titleRow: -1,
       } as unknown as CardData,
       { file: { basename } } as unknown as BasesEntry,
       viewSettings({ titleProperty })
@@ -1801,100 +1836,6 @@ describe('applyCssOnlySettings — class swap gating', () => {
     expect(container.classList.contains('poster-mode-fade')).toBe(false);
     expect(container.classList.contains('image-fit-contain')).toBe(true);
     expect(container.classList.contains('image-fit-crop')).toBe(false);
-  });
-});
-
-describe('right-side property position class', () => {
-  const POSITIONS = ['left', 'column', 'right'] as const;
-
-  const positionClasses = (el: HTMLElement): string[] =>
-    [...el.classList].filter((cls) =>
-      cls.startsWith('dynamic-views-paired-property-')
-    );
-
-  const fastPathConfig = (rightSidePropertyPosition: unknown) =>
-    ({
-      get: (key: string) =>
-        key === 'rightSidePropertyPosition'
-          ? rightSidePropertyPosition
-          : undefined,
-    }) as unknown as BasesViewConfig;
-
-  beforeEach(() => {
-    vi.mocked(getOwnerWindow).mockReturnValue(window);
-  });
-
-  // Each value starts from another one, so a swap that failed to remove the outgoing class leaves two
-  it.each(POSITIONS)(
-    'the render path leaves exactly the %s class',
-    (rightSidePropertyPosition) => {
-      const container = document.createElement('div');
-      for (const previous of POSITIONS) {
-        applyViewContainerStyles(
-          container,
-          viewSettings({ rightSidePropertyPosition: previous })
-        );
-        applyViewContainerStyles(
-          container,
-          viewSettings({ rightSidePropertyPosition })
-        );
-
-        expect(positionClasses(container)).toEqual([
-          `dynamic-views-paired-property-${rightSidePropertyPosition}`,
-        ]);
-      }
-    }
-  );
-
-  it.each(POSITIONS)(
-    'the CSS fast path leaves exactly the %s class',
-    (rightSidePropertyPosition) => {
-      const container = document.createElement('div');
-      for (const previous of POSITIONS) {
-        applyCssOnlySettings(fastPathConfig(previous), container);
-        applyCssOnlySettings(
-          fastPathConfig(rightSidePropertyPosition),
-          container
-        );
-
-        expect(positionClasses(container)).toEqual([
-          `dynamic-views-paired-property-${rightSidePropertyPosition}`,
-        ]);
-      }
-    }
-  );
-
-  // Resolved to the default as tint is, so an out-of-list value never becomes a class name
-  it.each([
-    ['an out-of-list', 'center'],
-    ['an absent', undefined],
-  ])('the CSS fast path resets %s value to column', (_label, value) => {
-    const container = document.createElement('div');
-    applyCssOnlySettings(fastPathConfig('right'), container);
-    applyCssOnlySettings(fastPathConfig(value), container);
-
-    expect(positionClasses(container)).toEqual([
-      'dynamic-views-paired-property-column',
-    ]);
-  });
-
-  it.each(POSITIONS)(
-    'readPairedPropertyPosition reads back %s',
-    (rightSidePropertyPosition) => {
-      const container = document.createElement('div');
-      applyViewContainerStyles(
-        container,
-        viewSettings({ rightSidePropertyPosition })
-      );
-
-      expect(readPairedPropertyPosition(container)).toBe(
-        rightSidePropertyPosition
-      );
-    }
-  );
-
-  it('readPairedPropertyPosition reads an empty string before any class is written', () => {
-    expect(readPairedPropertyPosition(document.createElement('div'))).toBe('');
   });
 });
 
@@ -2328,7 +2269,12 @@ describe('renderCard — titleless open-on-title fallback', () => {
   const app = makeRenderApp();
 
   const cardData = (title?: string) =>
-    ({ path: 'Note.md', title, properties: [] }) as unknown as CardData;
+    ({
+      path: 'Note.md',
+      title,
+      properties: [],
+      titleRow: -1,
+    }) as unknown as CardData;
 
   const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
     ({
@@ -2403,6 +2349,7 @@ describe('per-card color overrides', () => {
       path: 'Note.md',
       title: 'Note',
       properties: [],
+      titleRow: -1,
       colorOverrides,
     }) as unknown as CardData;
 
@@ -2495,7 +2442,7 @@ describe('per-card color overrides', () => {
 
 /** One stand-in cover: the card field that selects it, the card-level marker it sets, and the check for what fills it. */
 interface StandInCoverCase {
-  kind: 'color' | 'icon' | 'emoji';
+  kind: 'color' | 'icon' | 'text';
   fields: Partial<CardData>;
   /** The card-level twin of the surface marker, or null for a color, whose surface is a tinted one. */
   cardMarker: string | null;
@@ -2523,13 +2470,13 @@ describe.each<StandInCoverCase>([
     },
   },
   {
-    kind: 'emoji',
-    fields: { imageEmoji: '🎉' },
-    cardMarker: 'has-image-emoji',
+    kind: 'text',
+    fields: { imageText: '🎉' },
+    cardMarker: 'has-image-text',
     // Two levels are required: container-type: size on the padding-driven .card-cover resolves cqmin to 0px, so the abspos child is the container
     checkFill: (coverEl) => {
       const box = coverEl.querySelector<HTMLElement>(
-        '.dynamic-views-image-emoji'
+        '.dynamic-views-image-text'
       );
       expect(box).not.toBeNull();
       expect(box!.children).toHaveLength(1);
@@ -2549,6 +2496,7 @@ describe.each<StandInCoverCase>([
         path: 'Note.md',
         title: 'Note',
         properties: [],
+        titleRow: -1,
         ...fields,
       } as unknown as CardData,
       NOTE_ENTRY,
@@ -2580,7 +2528,7 @@ describe.each<StandInCoverCase>([
 
   // The forced-tint text overrides key on the card, and :has() is barred here
   it('marks the card so forced tints can exclude an untinted surface', () => {
-    for (const marker of ['has-image-icon', 'has-image-emoji']) {
+    for (const marker of ['has-image-icon', 'has-image-text']) {
       expect(cardEl.classList.contains(marker)).toBe(marker === cardMarker);
     }
   });
@@ -2606,6 +2554,7 @@ describe('renderCard — stand-in poster, backdrop and thumbnail', () => {
         title: 'Note',
         imageIcon: 'lucide-mails',
         properties: [],
+        titleRow: -1,
       } as unknown as CardData,
       NOTE_ENTRY,
       viewSettings({ imageFormat, imageProperty: 'note.swatch' })
@@ -2797,13 +2746,13 @@ describe('applyViewContainerStyles — color settings', () => {
 });
 
 describe('applyCssOnlySettings — color fast path', () => {
-  /** Color reads bail unless the paired custom key is a string too, so every `*Custom` answers ''. */
+  /** Color reads bail unless the paired custom key is a string too, so every custom color key (each one's name holds `Custom` or opens with `custom`) answers ''. */
   function mockConfig(overrides: Record<string, unknown>) {
     return {
       get: (key: string) =>
         key in overrides
           ? overrides[key]
-          : key.endsWith('Custom')
+          : /custom/i.test(key)
             ? ''
             : undefined,
     } as unknown as BasesViewConfig;
@@ -2857,10 +2806,10 @@ describe('applyCssOnlySettings — color fast path', () => {
     );
   });
 
-  // A hand-edited .base file can carry anything. A value with a space threw
+  // A hand-edited .base file can carry anything. A value with a space throws
   // InvalidCharacterError out of classList.add, synchronously inside
-  // onDataUpdated and before the render was queued — so the render never ran,
-  // repairConfig() never repaired the value, and the view stayed blank.
+  // onDataUpdated and before the render is queued — so uncaught, the render
+  // never runs, repairConfig() never repairs the value, and the view stays blank.
   it('ignores a value classList cannot accept instead of throwing', () => {
     const { container } = mountView();
     applyCssOnlySettings(mockConfig({ titleColor: 'blue' }), container);
@@ -2887,23 +2836,31 @@ describe('applyCssOnlySettings — color fast path', () => {
 });
 
 describe('applyViewContainerStyles — embed wrapper writes', () => {
-  // The wrapper carries nothing identifying the view type, and the drag-drop
-  // overlay painted on it needs the chrome height to stay off the toolbar.
-  it('marks the wrapper and writes the chrome offset', () => {
-    const { container, embedEl } = mountView({ embedClass: EMBED_WRAPPER });
+  // The wrapper carries nothing identifying the view type. The chrome offset is left to measureEmbedChrome at drag time: two rect reads per update could force a layout of the whole hosting note.
+  it('marks the wrapper and measures no chrome offset', () => {
+    const { container, scrollEl, embedEl } = mountView({
+      embedClass: EMBED_WRAPPER,
+    });
+    const scrollRect = vi.spyOn(scrollEl, 'getBoundingClientRect');
+    const embedRect = vi.spyOn(embedEl!, 'getBoundingClientRect');
 
     applyViewContainerStyles(container, viewSettings());
 
     expect(embedEl!.classList.contains('dynamic-views-embed')).toBe(true);
     expect(
       embedEl!.style.getPropertyValue('--dynamic-views-embed-chrome')
-    ).toBe('0px');
+    ).toBe('');
+    expect(scrollRect).not.toHaveBeenCalled();
+    expect(embedRect).not.toHaveBeenCalled();
   });
 
   // The wrapper is Obsidian-owned and outlives the view, and the stylesheet's embedded height cap keys on the marker, so a marker left behind would cap whatever renders next.
   it('releases both wrapper writes at teardown', () => {
-    const { container, embedEl } = mountView({ embedClass: EMBED_WRAPPER });
+    const { container, scrollEl, embedEl } = mountView({
+      embedClass: EMBED_WRAPPER,
+    });
     applyViewContainerStyles(container, viewSettings());
+    measureEmbedChrome(scrollEl);
 
     clearViewContainerStyles(container);
 
@@ -2911,6 +2868,74 @@ describe('applyViewContainerStyles — embed wrapper writes', () => {
     expect(
       embedEl!.style.getPropertyValue('--dynamic-views-embed-chrome')
     ).toBe('');
+  });
+});
+
+describe('measureEmbedChrome', () => {
+  /** jsdom lays nothing out: give the wrapper and the scroller the tops a drag would measure. */
+  function mountMeasured(scrollTop: number, embedTop = 100) {
+    const mounted = mountView({ embedClass: EMBED_WRAPPER });
+    vi.spyOn(mounted.scrollEl, 'getBoundingClientRect').mockReturnValue({
+      top: scrollTop,
+    } as DOMRect);
+    vi.spyOn(mounted.embedEl!, 'getBoundingClientRect').mockReturnValue({
+      top: embedTop,
+    } as DOMRect);
+    return mounted;
+  }
+
+  const chromeOf = (embedEl: HTMLElement | null): string =>
+    embedEl!.style.getPropertyValue('--dynamic-views-embed-chrome');
+
+  // The drag-drop overlay starts this far down the wrapper, below the toolbar, search row and error row
+  it('writes the scroller offset within the wrapper, rounded to a whole pixel', () => {
+    const { scrollEl, embedEl } = mountMeasured(148.6);
+
+    measureEmbedChrome(scrollEl);
+
+    expect(chromeOf(embedEl)).toBe('49px');
+  });
+
+  it('floors the offset at zero', () => {
+    const { scrollEl, embedEl } = mountMeasured(90);
+
+    measureEmbedChrome(scrollEl);
+
+    expect(chromeOf(embedEl)).toBe('0px');
+  });
+
+  // Called on every dragenter, crossings between cards included
+  it('leaves an unchanged offset unwritten', () => {
+    const { scrollEl, embedEl } = mountMeasured(140);
+    measureEmbedChrome(scrollEl);
+    const setProperty = vi.spyOn(embedEl!.style, 'setProperty');
+
+    measureEmbedChrome(scrollEl);
+
+    expect(setProperty).not.toHaveBeenCalled();
+    expect(chromeOf(embedEl)).toBe('40px');
+  });
+
+  // A search row opening between two drags moves the scroller down
+  it('follows a changed chrome height', () => {
+    const { scrollEl, embedEl } = mountMeasured(140);
+    measureEmbedChrome(scrollEl);
+    vi.mocked(scrollEl.getBoundingClientRect).mockReturnValue({
+      top: 180,
+    } as DOMRect);
+
+    measureEmbedChrome(scrollEl);
+
+    expect(chromeOf(embedEl)).toBe('80px');
+  });
+
+  it('measures nothing outside an embed', () => {
+    const { scrollEl } = mountView();
+    const scrollRect = vi.spyOn(scrollEl, 'getBoundingClientRect');
+
+    measureEmbedChrome(scrollEl);
+
+    expect(scrollRect).not.toHaveBeenCalled();
   });
 });
 
@@ -2958,7 +2983,12 @@ describe('renderCard — open-on-title precise hover and click', () => {
   function renderTitleLink(): HTMLElement {
     const { el } = rendererFor(app).renderCard(
       container(),
-      { path: 'Note.md', title: 'Some title', properties: [] } as never,
+      {
+        path: 'Note.md',
+        title: 'Some title',
+        properties: [],
+        titleRow: -1,
+      } as never,
       NOTE_ENTRY,
       {
         ...VIEW_DEFAULTS,
@@ -3026,7 +3056,13 @@ describe('title icon', () => {
   const app = makeRenderApp();
 
   const cardData = (icon?: string, path = 'Note.md'): CardData =>
-    ({ path, title: 'Note', icon, properties: [] }) as unknown as CardData;
+    ({
+      path,
+      title: 'Note',
+      icon,
+      properties: [],
+      titleRow: -1,
+    }) as unknown as CardData;
 
   // Pinned rather than inherited from VIEW_DEFAULTS: this block is about the
   // glyph that renders inside the title line, which is `title` alone. Every
@@ -3154,7 +3190,12 @@ describe('renderCard — promoted marker slot', () => {
   const app = makeRenderApp();
 
   const cardData = (over: Partial<CardData> = {}): CardData =>
-    ({ path: 'Note.md', properties: [], ...over }) as unknown as CardData;
+    ({
+      path: 'Note.md',
+      properties: [],
+      titleRow: -1,
+      ...over,
+    }) as unknown as CardData;
 
   /** An empty title property is the titleless state the slot keys on. */
   const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
@@ -3258,23 +3299,21 @@ describe('renderCard — promoted marker slot', () => {
     }
   );
 
-  it('reuses a button-only header rather than building a second one', () => {
+  // The button sits on the card, so a marker gained in place builds the one title area the row needs, and the button stays where it is
+  it('builds the marker header without taking in the card-parented button', () => {
     const cardEl = document.createElement('div');
     cardEl.className = 'card';
     const contentEl = document.createElement('div');
     contentEl.className = 'card-content';
     cardEl.appendChild(contentEl);
-    const headerEl = document.createElement('div');
-    headerEl.className = 'card-title-area';
-    contentEl.appendChild(headerEl);
-    const buttonEl = document.createElement('a');
-    buttonEl.className = 'card-title-url-icon';
-    buttonEl.setAttribute('href', 'https://example.com');
-    buttonEl.dataset.dynamicViewsUrlValue = 'https://example.com';
-    headerEl.appendChild(buttonEl);
     const bodyEl = document.createElement('div');
     bodyEl.className = 'card-body';
     contentEl.appendChild(bodyEl);
+    const buttonEl = document.createElement('a');
+    buttonEl.className = 'card-url-button';
+    buttonEl.setAttribute('href', 'https://example.com');
+    buttonEl.dataset.dynamicViewsUrlValue = 'https://example.com';
+    cardEl.appendChild(buttonEl);
 
     rendererFor(app).updateCardContent(
       cardEl,
@@ -3287,13 +3326,14 @@ describe('renderCard — promoted marker slot', () => {
       settings()
     );
 
-    expect(cardEl.querySelectorAll('.card-title-area')).toHaveLength(1);
-    // Markers left, button right — the header's space-between depends on order.
-    expect(headerEl.firstElementChild!.classList).toContain('card-title-block');
+    const headers = cardEl.querySelectorAll('.card-title-area');
+    expect(headers).toHaveLength(1);
+    expect(headers[0].parentElement).toBe(contentEl);
     expect(
-      headerEl.querySelector('.card-title-markers .card-title-icon')
+      headers[0].querySelector('.card-title-markers .card-title-icon')
     ).not.toBeNull();
-    expect(headerEl.lastElementChild).toBe(buttonEl);
+    expect(cardEl.querySelectorAll('.card-url-button')).toHaveLength(1);
+    expect(buttonEl.parentElement).toBe(cardEl);
   });
 
   it('tears the row and its emptied header down when the marker goes', () => {
@@ -3343,6 +3383,7 @@ describe('renderCard — icon position', () => {
       path: 'Note.md',
       title: 'Note',
       properties: [],
+      titleRow: -1,
       ...over,
     }) as unknown as CardData;
 
@@ -3410,11 +3451,11 @@ describe('renderCard — icon position', () => {
 
     const host = el.querySelector('.card-title-markers')!.parentElement!;
     expect(host.classList).toContain('card-content');
-    expect(host.classList).toContain('marker-host');
     expect(el.classList).toContain('has-promoted-markers');
   });
 
-  it('homes a Left row on the body when the card has no title', () => {
+  // Appended after the body, which stays the first child the stylesheet's bottom-row rule keys on
+  it('homes a Left row on the content box when the card has no title', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
       cardData({ icon: 'lucide-mails', textPreview: 'Body text', title: '' }),
@@ -3423,12 +3464,12 @@ describe('renderCard — icon position', () => {
     );
 
     const host = el.querySelector('.card-title-markers')!.parentElement!;
-    expect(host.classList).toContain('card-body');
-    expect(host.classList).toContain('marker-host');
+    expect(host.classList).toContain('card-content');
+    expect(host.firstElementChild!.classList).toContain('card-body');
   });
 
-  // An empty body is display: none, which would take the glyph down with it.
-  it('falls back to the content box when the card has no text at all', () => {
+  // An empty body is display: none, so the row must not sit inside it.
+  it('homes a Left row on the content box when the card has no text at all', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
       cardData({ icon: 'lucide-mails', title: '' }),
@@ -3438,23 +3479,18 @@ describe('renderCard — icon position', () => {
 
     const host = el.querySelector('.card-title-markers')!.parentElement!;
     expect(host.classList).toContain('card-content');
-    expect(host.classList).toContain('marker-host');
-    expect(el.querySelectorAll('.marker-host')).toHaveLength(1);
   });
 
-  // The host moves without a rebuild, so the in-place path re-homes the row
-  // rather than returning it where it is: a row left on a body that no longer
-  // holds anything would be hidden along with it.
-  it('re-homes a Left row when its host stops holding the first text', () => {
+  // A row inside the body would be hidden with it once an edit leaves the body empty
+  it('keeps a Left row on .card-content after the body empties', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
       cardData({ icon: 'lucide-mails', title: '', textPreview: 'Body text' }),
       NOTE_ENTRY,
       settings({ iconPosition: 'left', titleProperty: '' })
     );
-    expect(
-      el.querySelector('.card-title-markers')!.parentElement!.classList
-    ).toContain('card-body');
+    const rowEl = el.querySelector('.card-title-markers')!;
+    expect(rowEl.parentElement!.classList).toContain('card-content');
 
     // The state an edit that clears every value leaves behind.
     el.querySelector('.card-previews')!.remove();
@@ -3465,9 +3501,42 @@ describe('renderCard — icon position', () => {
       settings({ iconPosition: 'left', titleProperty: '' })
     );
 
-    const host = el.querySelector('.card-title-markers')!.parentElement!;
-    expect(host.classList).toContain('card-content');
-    expect(el.querySelectorAll('.marker-host')).toHaveLength(1);
+    expect(el.querySelector('.card-title-markers')).toBe(rowEl);
+    expect(rowEl.parentElement!.classList).toContain('card-content');
+  });
+
+  // A failed image empties the body through resyncCardStructure alone, with no updateTitleIcon to move the row
+  it('keeps a Left row on .card-content when the body loses its only thumbnail', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData({
+        icon: 'lucide-mails',
+        title: '',
+        imageUrl: ['https://example.com/thumbnail.png'],
+      }),
+      NOTE_ENTRY,
+      settings({
+        iconPosition: 'left',
+        titleProperty: '',
+        imageFormat: 'thumbnail',
+        imageProperty: 'note.image',
+        showFileImages: 'always',
+      })
+    );
+    const bodyEl = el.querySelector<HTMLElement>('.card-body')!;
+    expect(bodyEl.classList).toContain('has-body-content');
+
+    // What handleAllImagesFailed (image-loader.ts, mocked in this suite) leaves behind
+    const previewsEl = el.querySelector<HTMLElement>('.card-previews')!;
+    el.querySelector('.card-thumbnail')!.remove();
+    previewsEl.createDiv({ cls: 'card-thumbnail-placeholder' });
+    previewsEl.classList.add('thumbnail-placeholder-only');
+    resyncCardStructure(el);
+
+    expect(bodyEl.classList).not.toContain('has-body-content');
+    expect(
+      el.querySelector('.card-title-markers')!.parentElement!.classList
+    ).toContain('card-content');
   });
 
   it('leaves the glyph in the title line with Beside title', () => {
@@ -3509,7 +3578,7 @@ describe('renderCard — icon position', () => {
     expect(el.querySelector('.card-title')).not.toBeNull();
   });
 
-  // The teardown must spare the title: the block is shared now.
+  // The teardown must spare the title: the block is shared.
   it('keeps the title when a cleared glyph removes the row', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
@@ -3535,7 +3604,13 @@ describe('title emoji', () => {
   const app = makeRenderApp();
 
   const cardData = (over: Partial<CardData> = {}, path = 'Note.md'): CardData =>
-    ({ path, title: 'Note', properties: [], ...over }) as unknown as CardData;
+    ({
+      path,
+      title: 'Note',
+      properties: [],
+      titleRow: -1,
+      ...over,
+    }) as unknown as CardData;
 
   // Pinned for the same reason the title icon block pins it: these assertions
   // are about the emoji inside the title line, which only `title` produces.
@@ -3722,6 +3797,7 @@ describe('Icon property text by position', () => {
       path: 'Note.md',
       title: 'Note',
       properties: [],
+      titleRow: -1,
       ...over,
     }) as unknown as CardData;
 
@@ -3932,6 +4008,7 @@ describe('title color swatch', () => {
       path: 'Note.md',
       title: 'Note',
       properties: [],
+      titleRow: -1,
       ...over,
     }) as unknown as CardData;
 
@@ -3962,7 +4039,7 @@ describe('title color swatch', () => {
     const swatch = swatchOf(el);
     expect(el.querySelectorAll('.card-title-icon')).toHaveLength(1);
     expect(swatch).not.toBeNull();
-    // Lucide's grid, so the circle takes the box and footprint a Lucide icon does
+    // Lucide's grid, with the circle filling it edge to edge, so the swatch takes the whole slot as an emoji or an image does
     expect(swatch!.getAttribute('viewBox')).toBe('0 0 24 24');
     expect(
       swatch!.style.getPropertyValue('--dynamic-views-icon-swatch-color')
@@ -4047,7 +4124,13 @@ describe('title image', () => {
   };
 
   const cardData = (over: Partial<CardData> = {}, path = 'Note.md'): CardData =>
-    ({ path, title: 'Note', properties: [], ...over }) as unknown as CardData;
+    ({
+      path,
+      title: 'Note',
+      properties: [],
+      titleRow: -1,
+      ...over,
+    }) as unknown as CardData;
 
   const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
     ({
@@ -4176,24 +4259,38 @@ describe('title image', () => {
   });
 
   // A failed image would otherwise leave an empty box, and an empty row under Top
-  it('drops a failed image with its Top row', () => {
-    const { el } = rendererFor(app).renderCard(
-      container(),
-      cardData({ iconImage: 'icons/x.png' }),
-      NOTE_ENTRY,
-      settings({ iconPosition: 'top' })
-    );
-    vi.mocked(initializeTextPreviewClampForCards).mockClear();
-    vi.mocked(initializeScrollGradientsForCards).mockClear();
+  it('drops a failed image with its Top row, and runs the in-place passes in the next frame', () => {
+    const raf = installFakeRaf();
+    try {
+      const { el } = rendererFor(app).renderCard(
+        container(),
+        cardData({ iconImage: 'icons/x.png' }),
+        NOTE_ENTRY,
+        settings({ iconPosition: 'top' })
+      );
+      // jsdom lays nothing out, and a zero-width card reads as in a hidden tab, which the flush holds back
+      Object.defineProperty(el, 'clientWidth', {
+        configurable: true,
+        value: 200,
+      });
+      raf.flush();
+      vi.mocked(initializeTextPreviewClampForCards).mockClear();
+      vi.mocked(initializeScrollGradientsForCards).mockClear();
 
-    imageOf(el)!.dispatchEvent(new Event('error'));
+      imageOf(el)!.dispatchEvent(new Event('error'));
 
-    expect(el.querySelector('.card-title-icon')).toBeNull();
-    expect(el.querySelector('.card-title-markers')).toBeNull();
-    expect(el.querySelector('.card-title')).not.toBeNull();
-    // The passes an in-place content change runs, since the card's outer box may not change
-    expect(initializeTextPreviewClampForCards).toHaveBeenCalledWith([el]);
-    expect(initializeScrollGradientsForCards).toHaveBeenCalledWith([el]);
+      expect(el.querySelector('.card-title-icon')).toBeNull();
+      expect(el.querySelector('.card-title-markers')).toBeNull();
+      expect(el.querySelector('.card-title')).not.toBeNull();
+      // Batched with every other failure in the frame, so a burst of them forces no layout per card
+      expect(initializeScrollGradientsForCards).not.toHaveBeenCalled();
+      raf.flush();
+      // The passes an in-place content change runs, since the card's outer box may not change
+      expect(initializeTextPreviewClampForCards).toHaveBeenCalledWith([el]);
+      expect(initializeScrollGradientsForCards).toHaveBeenCalledWith([el]);
+    } finally {
+      raf.restore();
+    }
   });
 
   // A non-Markdown file has no glyph of its own to fall back to
@@ -4247,12 +4344,13 @@ describe('title image', () => {
 describe('renderCard — emoji and symbol text cover', () => {
   const app = makeRenderApp();
 
-  const cardData = (imageEmoji = '🎉🔥✨') =>
+  const cardData = (imageText = '🎉🔥✨') =>
     ({
       path: 'Note.md',
       title: 'Note',
-      imageEmoji,
+      imageText,
       properties: [],
+      titleRow: -1,
     }) as unknown as CardData;
 
   const settings = () =>
@@ -4266,7 +4364,7 @@ describe('renderCard — emoji and symbol text cover', () => {
   const container = useCardContainer();
 
   // Text is divided down by its measured width, or place-items: center cannot
-  // centre the wrapped, left-stacked line a same-width box would produce.
+  // center the wrapped, left-stacked line a same-width box would produce.
   // jsdom has no canvas, so the measurement takes its fallback of one em per
   // code point.
   it('sizes the advance to the width of a multi-glyph run', () => {
@@ -4277,10 +4375,10 @@ describe('renderCard — emoji and symbol text cover', () => {
       settings()
     );
 
-    const box = el.querySelector<HTMLElement>('.dynamic-views-image-emoji');
+    const box = el.querySelector<HTMLElement>('.dynamic-views-image-text');
     expect(box).not.toBeNull();
     expect(
-      box!.style.getPropertyValue('--dynamic-views-image-emoji-advance')
+      box!.style.getPropertyValue('--dynamic-views-image-text-advance')
     ).toBe('3');
     expect(box!.firstElementChild!.textContent).toBe('🎉🔥✨');
   });
@@ -4297,15 +4395,15 @@ describe('renderCard — emoji and symbol text cover', () => {
       settings()
     );
 
-    const coverEl = el.querySelector<HTMLElement>('.card-cover.image-emoji');
+    const coverEl = el.querySelector<HTMLElement>('.card-cover.image-text');
     const box = coverEl!.querySelector<HTMLElement>(
-      '.dynamic-views-image-emoji'
+      '.dynamic-views-image-text'
     );
     expect(box!.firstElementChild!.textContent).toBe(text);
     expect(
-      box!.style.getPropertyValue('--dynamic-views-image-emoji-advance')
+      box!.style.getPropertyValue('--dynamic-views-image-text-advance')
     ).toBe(advance);
-    expect(el.classList.contains('has-image-emoji')).toBe(true);
+    expect(el.classList.contains('has-image-text')).toBe(true);
   });
 
   // The text draws in the font its width was measured in; jsdom's calibration falls back to sans-serif
@@ -4317,10 +4415,10 @@ describe('renderCard — emoji and symbol text cover', () => {
       settings()
     );
 
-    const box = el.querySelector<HTMLElement>('.dynamic-views-image-emoji');
-    expect(
-      box!.style.getPropertyValue('--dynamic-views-image-emoji-font')
-    ).toBe('sans-serif');
+    const box = el.querySelector<HTMLElement>('.dynamic-views-image-text');
+    expect(box!.style.getPropertyValue('--dynamic-views-image-text-font')).toBe(
+      'sans-serif'
+    );
   });
 
   // jsdom has no canvas, so the calibration takes its fallback, whose font size is the reference size
@@ -4332,7 +4430,7 @@ describe('renderCard — emoji and symbol text cover', () => {
       settings()
     );
 
-    const box = el.querySelector<HTMLElement>('.dynamic-views-image-emoji');
+    const box = el.querySelector<HTMLElement>('.dynamic-views-image-text');
     expect(box!.style.getPropertyValue('--dynamic-views-emoji-scale')).toBe(
       '1'
     );
@@ -4347,17 +4445,18 @@ describe('renderCard — emoji and symbol text cover', () => {
         title: 'Note',
         imageHtml: '<b>Dune</b><img src="https://x/a.png">',
         properties: [],
+        titleRow: -1,
       } as unknown as CardData,
       NOTE_ENTRY,
       settings()
     );
 
-    const coverEl = el.querySelector<HTMLElement>('.card-cover.image-emoji');
+    const coverEl = el.querySelector<HTMLElement>('.card-cover.image-text');
     expect(coverEl).not.toBeNull();
     expect(coverEl!.classList.contains('image-html')).toBe(false);
-    expect(el.classList.contains('has-image-emoji')).toBe(true);
+    expect(el.classList.contains('has-image-text')).toBe(true);
     const box = coverEl!.querySelector<HTMLElement>(
-      '.dynamic-views-image-emoji'
+      '.dynamic-views-image-text'
     )!;
     const htmlEl = box.querySelector(
       ':scope > span > span.dynamic-views-html-value'
@@ -4366,7 +4465,7 @@ describe('renderCard — emoji and symbol text cover', () => {
     expect(htmlEl.querySelector('img')).toBeNull();
     // One em per code point without a canvas: `Dune`, the text alone
     expect(
-      box.style.getPropertyValue('--dynamic-views-image-emoji-advance')
+      box.style.getPropertyValue('--dynamic-views-image-text-advance')
     ).toBe('4');
   });
 });
@@ -4397,6 +4496,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       title: 'Note',
       imageUrl,
       properties: [],
+      titleRow: -1,
     }) as unknown as CardData;
 
   /** The cover navigation mode the next render reads — scrub unless a test switches it. */
@@ -4521,8 +4621,8 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     expect(cardEl.querySelector('.card-cover-slide')).toBeNull();
   });
 
-  // Regression guard for the new isMobile branch below — proves the desktop
-  // arm still wires eligibility rather than the condition always skipping it.
+  // Guards the isMobile branch below — proves the desktop arm wires
+  // eligibility rather than the condition always skipping it.
   it('wires hover-zoom eligibility on desktop (scrub mode)', () => {
     render('cover');
 
@@ -4540,8 +4640,8 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     expect(setupHoverZoomEligibility).not.toHaveBeenCalled();
   });
 
-  // Slide is desktop-only now, so renderSlideCover wires hover-zoom eligibility
-  // unconditionally — there is no longer a mobile branch to skip it.
+  // Slide is desktop-only, so renderSlideCover wires hover-zoom eligibility
+  // unconditionally — there is no mobile branch to skip it.
   it('wires hover-zoom eligibility on the slide path', () => {
     coverNavigationMode = 'slide';
 
@@ -4650,9 +4750,9 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     });
   });
 
-  // A cover whose every image failed used to get the placeholder alone, with no
-  // image-ready and no ratio, so it stayed collapsed; it now takes the same
-  // settle as every other failure path.
+  // A cover whose every image failed takes the same settle as every other
+  // failure path: the placeholder alone, with no image-ready and no ratio,
+  // would leave it collapsed.
   it('settles a slide cover through the shared failure schedule once every image has failed', () => {
     coverNavigationMode = 'slide';
     vi.mocked(scheduleAllImagesFailed).mockClear();
@@ -4673,6 +4773,51 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       })
     );
   });
+
+  // Only a swipe's incoming frame decodes asynchronously, in the Android app alone (multi-image/scrub.ts): an in-place swap under `async` paints the empty surface for the decode, so a card's first picture and every hover scrub keep the default
+  describe('frame decoding', () => {
+    afterEach(() => {
+      Platform.isAndroidApp = false;
+      vi.mocked(isHoverPointer).mockReset();
+    });
+
+    it.each([
+      ['desktop', false],
+      ['the Android app', true],
+    ])(
+      'renders Scrub thumbnail frames with no decoding attribute on %s',
+      (_platform, android) => {
+        Platform.isAndroidApp = android;
+        app.isMobile = android;
+
+        const frames = render('thumbnail').querySelectorAll<HTMLImageElement>(
+          '.card-thumbnail .multi-image-frame'
+        );
+
+        expect(frames).toHaveLength(2);
+        for (const frame of frames) {
+          expect(frame.hasAttribute('decoding')).toBe(false);
+        }
+      }
+    );
+
+    it('drops the decoding attribute a swipe left on the current frame when a hover scrub moves onto another frame', () => {
+      vi.mocked(isHoverPointer).mockReturnValue(true);
+      const thumbEl =
+        render('thumbnail').querySelector<HTMLElement>('.card-thumbnail')!;
+      const currImg = thumbEl.querySelector<HTMLImageElement>(
+        '.multi-image-frame-current'
+      )!;
+      currImg.setAttribute('decoding', 'async');
+
+      // jsdom lays nothing out, so any point right of the surface's zero-width rect scrubs to the last frame
+      thumbEl.dispatchEvent(
+        new PointerEvent('pointermove', { bubbles: true, clientX: 10 })
+      );
+
+      expect(currImg.hasAttribute('decoding')).toBe(false);
+    });
+  });
 });
 
 // Several images with no way to navigate them — a cover with navigation off, a thumbnail with scrubbing off — render one element, which falls back through the set as each image fails
@@ -4691,6 +4836,7 @@ describe('renderCard — sequential image fallback', () => {
       title: 'Note',
       imageUrl: IMAGE_URLS,
       properties: [],
+      titleRow: -1,
     }) as unknown as CardData;
 
   const settings = (imageFormat: 'cover' | 'thumbnail') =>
@@ -4772,6 +4918,7 @@ describe('renderCard — card image src', () => {
             title: 'Note',
             imageUrl: [IMAGE_URL],
             properties: [],
+            titleRow: -1,
           } as unknown as CardData,
           NOTE_ENTRY,
           viewSettings({ imageFormat, imageProperty: 'note.image' })
@@ -4806,13 +4953,14 @@ describe('SharedCardRenderer.cleanup — Mod preview suppression', () => {
     propertyRerenderController: new Map(),
     subtitleRerenderController: new Map(),
     urlButtonRerenderController: new Map(),
-    viewerCleanupFns: new Map(),
-    viewerClones: new Map(),
+    viewerHost: { sessions: new Map() },
     cancelImageChangeFrame: vi.fn(),
     imageRowCards: new Set(),
     imageSubtitleCards: new Set(),
     rowCardsWhileHidden: new Set(),
     subtitleCardsWhileHidden: new Set(),
+    unparkedCards: new Set(),
+    unparkedCardsWhileHidden: new Set(),
   });
 
   it('keeps the suppression through a per-render cleanup, which a Mod+Backspace delete triggers while Mod is still down', () => {
@@ -4834,7 +4982,13 @@ describe('SharedCardRenderer — per-card cleanup', () => {
   const container = useCardContainer();
 
   const cardData = (path: string, imageUrl: string[] = []): CardData =>
-    ({ path, title: 'Note', imageUrl, properties: [] }) as unknown as CardData;
+    ({
+      path,
+      title: 'Note',
+      imageUrl,
+      properties: [],
+      titleRow: -1,
+    }) as unknown as CardData;
 
   /** The controllers the renderer holds for the cards it has rendered. */
   const heldControllers = (renderer: SharedCardRenderer) =>
@@ -4909,20 +5063,12 @@ describe('SharedCardRenderer — card size observer', () => {
       path: 'Note.md',
       title: 'Note',
       properties: [],
+      titleRow: -1,
     }) as unknown as CardData;
   const posterSettings = () => viewSettings({ imageFormat: 'poster' });
 
-  /** Records every instance the renderer builds, with the callback it was handed, so a test can deliver entries by hand. */
-  class RecordingResizeObserver {
-    static instances: RecordingResizeObserver[] = [];
-    observe = vi.fn();
-    unobserve = vi.fn();
-    disconnect = vi.fn();
-
-    constructor(readonly callback: ResizeObserverCallback) {
-      RecordingResizeObserver.instances.push(this);
-    }
-
+  /** The shared recorder, delivering the card size observer's own entry shape. */
+  class CardSizeResizeObserver extends RecordingResizeObserver {
     /** One entry per card, as a real delivery hands over for the cards that resized. Each entry's border box is the card's pinned size, unless `inlineSizes` gives a card's width as the browser reports it, unrounded. */
     deliver(cards: HTMLElement[], inlineSizes: number[] = []): void {
       this.callback(
@@ -4956,9 +5102,9 @@ describe('SharedCardRenderer — card size observer', () => {
   }
 
   /** The renderer's one observer — asserting the count is part of every test that reads it. */
-  function onlyObserver(): RecordingResizeObserver {
+  function onlyObserver(): CardSizeResizeObserver {
     expect(RecordingResizeObserver.instances).toHaveLength(1);
-    return RecordingResizeObserver.instances[0];
+    return RecordingResizeObserver.instances[0] as CardSizeResizeObserver;
   }
 
   /** The cards the one call to a batch mock received. */
@@ -4978,11 +5124,45 @@ describe('SharedCardRenderer — card size observer', () => {
   beforeEach(() => {
     RecordingResizeObserver.instances = [];
     (window as unknown as { ResizeObserver: unknown }).ResizeObserver =
-      RecordingResizeObserver;
+      CardSizeResizeObserver;
     stubPropertyRendering();
     vi.mocked(clipPosterStaticOverflowBatch).mockClear();
     // An imageless poster card is clippable only inside a Grid
     container().classList.add('dynamic-views-grid');
+  });
+
+  // The previews' host holds the stacked thumbnail: a lead-hosted one is never found in the body, and inserting it there before a box the body does not hold throws
+  it('stacks a thumbnail beside a lead-hosted text preview inside the lead', () => {
+    const el = rendererFor(app).renderCard(
+      container(),
+      titledCardData(['note.a', 'note.preview', 'note.title'], {
+        textPreview: 'Preview',
+        imageUrl: ['https://example.com/thumbnail.png'],
+      }),
+      NOTE_ENTRY,
+      titledSettings({
+        compactBreakpoint: COMPACT_BREAKPOINT,
+        textPreviewProperty: 'note.preview',
+        imageFormat: 'thumbnail',
+        imagePosition: 'left',
+        imageProperty: 'note.image',
+        showFileImages: 'always',
+      })
+    ).el;
+    setCardSize(el, 200, 400);
+    const thumbnailEl = el.querySelector<HTMLElement>('.card-thumbnail')!;
+    Object.defineProperty(thumbnailEl, 'offsetWidth', {
+      configurable: true,
+      get: () => 80,
+    });
+    const leadEl = el.querySelector('.card-lead');
+    const previewsEl = el.querySelector('.card-lead > .card-previews');
+
+    onlyObserver().deliver([el], [200]);
+
+    expect(el.classList.contains('thumbnail-stack')).toBe(true);
+    expect(thumbnailEl.parentElement).toBe(leadEl);
+    expect(thumbnailEl.nextElementSibling).toBe(previewsEl);
   });
 
   it('builds one observer for every card it renders and observes each', () => {
@@ -5380,7 +5560,12 @@ describe('SharedCardRenderer — mount and cull cycles', () => {
   const container = useCardContainer();
 
   const cardData = (): CardData =>
-    ({ path: 'Note.md', title: 'Note', properties: [] }) as unknown as CardData;
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      properties: [],
+      titleRow: -1,
+    }) as unknown as CardData;
 
   /** Everything the renderer holds per card, as counts. */
   function heldState(renderer: SharedCardRenderer) {
@@ -5389,8 +5574,7 @@ describe('SharedCardRenderer — mount and cull cycles', () => {
       propertyRerenderController: Map<HTMLElement, AbortController>;
       subtitleRerenderController: Map<HTMLElement, AbortController>;
       urlButtonRerenderController: Map<HTMLElement, AbortController>;
-      viewerCleanupFns: Map<HTMLElement, () => void>;
-      viewerClones: Map<HTMLElement, HTMLElement>;
+      viewerHost: ViewerHost;
       activeScope: unknown;
     };
     return {
@@ -5399,7 +5583,7 @@ describe('SharedCardRenderer — mount and cull cycles', () => {
         held.propertyRerenderController.size +
         held.subtitleRerenderController.size +
         held.urlButtonRerenderController.size,
-      viewers: held.viewerCleanupFns.size + held.viewerClones.size,
+      viewers: held.viewerHost.sessions.size,
       activeScope: held.activeScope,
     };
   }
@@ -5435,110 +5619,6 @@ describe('SharedCardRenderer — mount and cull cycles', () => {
       });
     }
   );
-});
-
-describe('syncPosterUrlButtonPlacement', () => {
-  /** A card carrying a URL button either pinned to the card corner (cover
-   *  layout) or sitting inside a title area (fade layout). */
-  function buildCard(pinned: boolean): {
-    cardEl: HTMLElement;
-    icon: HTMLElement;
-  } {
-    const cardEl = document.createElement('div');
-    cardEl.className = 'card';
-    const icon = document.createElement('a');
-    icon.className = 'card-title-url-icon';
-    if (pinned) {
-      cardEl.appendChild(icon);
-    } else {
-      const titleAreaEl = document.createElement('div');
-      titleAreaEl.className = 'card-title-area';
-      titleAreaEl.appendChild(icon);
-      cardEl.appendChild(titleAreaEl);
-    }
-    return { cardEl, icon };
-  }
-
-  it('does nothing when the card has no URL button', () => {
-    const cardEl = document.createElement('div');
-
-    expect(() => syncPosterUrlButtonPlacement(cardEl, true)).not.toThrow();
-    expect(cardEl.children).toHaveLength(0);
-  });
-
-  it('is a no-op when the icon is already pinned and pinned is requested', () => {
-    const { cardEl, icon } = buildCard(true);
-
-    syncPosterUrlButtonPlacement(cardEl, true);
-
-    expect(icon.parentElement).toBe(cardEl);
-  });
-
-  it('is a no-op when the icon is already unpinned and unpinned is requested', () => {
-    const { cardEl, icon } = buildCard(false);
-    const titleAreaEl = cardEl.querySelector('.card-title-area');
-
-    syncPosterUrlButtonPlacement(cardEl, false);
-
-    expect(icon.parentElement).toBe(titleAreaEl);
-  });
-
-  it('pins the icon onto the card and removes a title area left empty behind it', () => {
-    const { cardEl, icon } = buildCard(false);
-
-    syncPosterUrlButtonPlacement(cardEl, true);
-
-    expect(icon.parentElement).toBe(cardEl);
-    expect(cardEl.querySelector('.card-title-area')).toBeNull();
-    expect(cardEl.classList.contains('has-pinned-url-button')).toBe(true);
-  });
-
-  it('keeps a title area that still carries other content once the icon is pinned', () => {
-    const { cardEl, icon } = buildCard(false);
-    const titleAreaEl = cardEl.querySelector<HTMLElement>('.card-title-area')!;
-    titleAreaEl.createDiv('card-title-block');
-
-    syncPosterUrlButtonPlacement(cardEl, true);
-
-    expect(icon.parentElement).toBe(cardEl);
-    expect(cardEl.querySelector('.card-title-area')).toBe(titleAreaEl);
-  });
-
-  it('unpins the icon into an existing title area', () => {
-    const { cardEl, icon } = buildCard(true);
-    const titleAreaEl = document.createElement('div');
-    titleAreaEl.className = 'card-title-area';
-    cardEl.appendChild(titleAreaEl);
-    cardEl.classList.add('has-pinned-url-button');
-
-    syncPosterUrlButtonPlacement(cardEl, false);
-
-    expect(icon.parentElement).toBe(titleAreaEl);
-    expect(cardEl.classList.contains('has-pinned-url-button')).toBe(false);
-  });
-
-  it('unpins the icon into a newly created title area when the card has none', () => {
-    const { cardEl, icon } = buildCard(true);
-    const contentEl = document.createElement('div');
-    contentEl.className = 'card-content';
-    cardEl.appendChild(contentEl);
-
-    syncPosterUrlButtonPlacement(cardEl, false);
-
-    const titleAreaEl = contentEl.querySelector('.card-title-area');
-    expect(titleAreaEl).not.toBeNull();
-    expect(icon.parentElement).toBe(titleAreaEl);
-  });
-
-  it('leaves the icon pinned when unpinning finds no .card-content to build a title area in', () => {
-    const { cardEl, icon } = buildCard(true);
-
-    syncPosterUrlButtonPlacement(cardEl, false);
-
-    // prependTitleArea() returns null with no .card-content, so the function
-    // returns before moving the icon — it stays exactly where it was.
-    expect(icon.parentElement).toBe(cardEl);
-  });
 });
 
 describe('applyViewContainerStyles — line and mode variables', () => {
@@ -5607,7 +5687,7 @@ describe('applyViewContainerStyles — line and mode variables', () => {
     ).toBe(true);
   });
 
-  // A titleless view can't honour Title, and resolveIconPosition falls it back
+  // A titleless view can't honor Title, and resolveIconPosition falls it back
   // to Top — the class must say so too, not the raw unresolved setting.
   it('falls the icon position class back to top on a titleless view requesting Title', () => {
     const { container } = mountView();
@@ -5715,6 +5795,7 @@ describe('renderCard — tag classes', () => {
         yamlTags: ['alpha', 'beta'],
         tags: [],
         properties: [],
+        titleRow: -1,
       } as unknown as CardData,
       NOTE_ENTRY,
       viewSettings({
@@ -5760,6 +5841,7 @@ describe('renderCard — tag classes', () => {
     yamlTags: ['alpha', 'beta'],
     tags: ['alpha', 'beta', 'body'],
     properties: [],
+    titleRow: -1,
   } as unknown as CardData;
 
   const subtitleSettings = (subtitleProperty: string) =>
@@ -6057,6 +6139,7 @@ describe('renderCard — array values', () => {
         title: 'Note',
         subtitle: LIST_VALUE,
         properties: [],
+        titleRow: -1,
       } as unknown as CardData,
       NOTE_ENTRY,
       viewSettings({
@@ -6067,6 +6150,198 @@ describe('renderCard — array values', () => {
     );
 
     expectLinkAndPlainItems(el, '.card-subtitle');
+  });
+});
+
+describe('renderCard — checkbox properties', () => {
+  let frontmatter: Record<string, unknown>;
+  const processFrontMatter = vi.fn(
+    (_file: TFile, fn: (frontmatter: Record<string, unknown>) => void) => {
+      fn(frontmatter);
+      return Promise.resolve();
+    }
+  );
+  const openFile = vi.fn();
+  const app = {
+    ...makeRenderApp(),
+    workspace: { trigger: vi.fn(), getLeaf: vi.fn(() => ({ openFile })) },
+    fileManager: { processFrontMatter },
+  };
+  const container = useCardContainer();
+  const CHECKED =
+    MARKER_SENTINEL + JSON.stringify({ type: 'checkbox', checked: true });
+
+  beforeEach(() => {
+    frontmatter = {};
+    processFrontMatter.mockClear();
+    const file = new TFile();
+    file.path = 'Note.md';
+    app.vault.getAbstractFileByPath.mockReturnValue(file);
+    vi.mocked(stripNotePrefix).mockImplementation((name: string) =>
+      name.startsWith('note.') ? name.slice(5) : name
+    );
+  });
+
+  afterEach(() => vi.mocked(stripNotePrefix).mockReset());
+
+  /** One card whose only row is a checked checkbox for `name`. */
+  const renderCheckbox = (name: string) => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        properties: [{ name, value: CHECKED }],
+      } as unknown as CardData,
+      NOTE_ENTRY,
+      viewSettings({ titleProperty: 'note.title' })
+    );
+    return el.querySelector<HTMLInputElement>(
+      '.card-properties input.metadata-input-checkbox'
+    )!;
+  };
+
+  it('writes a note property to the note when clicked', () => {
+    const checkbox = renderCheckbox('note.done');
+
+    expect(checkbox.disabled).toBe(false);
+    checkbox.click();
+
+    expect(checkbox.checked).toBe(false);
+    expect(processFrontMatter).toHaveBeenCalledTimes(1);
+    expect(frontmatter).toEqual({ done: false });
+  });
+
+  it.each(['formula.done', 'file.done'])(
+    'shows %s read-only: a click changes nothing and writes nothing',
+    (name) => {
+      const checkbox = renderCheckbox(name);
+
+      expect(checkbox.checked).toBe(true);
+      // The value, not just the attribute: app.css matches `[disabled=true]` to pass the click through to the card
+      expect(checkbox.getAttribute('disabled')).toBe('true');
+      checkbox.click();
+      expect(checkbox.checked).toBe(true);
+      // A dispatched click reaches a disabled control's listeners, which click() does not, so this one proves none is bound
+      checkbox.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+      expect(processFrontMatter).not.toHaveBeenCalled();
+      expect(frontmatter).toEqual({});
+    }
+  );
+});
+
+// A middle click fires auxclick, never click (#458); Obsidian's own Cards view opens the note in a new tab on it
+describe('renderCard — middle click', () => {
+  const openFile = vi.fn();
+  const getLeaf = vi.fn(() => ({ openFile }));
+  const openLinkText = vi.fn(() => Promise.resolve());
+  const app = {
+    ...makeRenderApp(),
+    workspace: { trigger: vi.fn(), getLeaf, openLinkText },
+    metadataCache: { getFirstLinkpathDest: vi.fn(() => null) },
+  };
+  const container = useCardContainer();
+  let file: TFile;
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    file = new TFile();
+    file.path = 'Note.md';
+    app.vault.getAbstractFileByPath.mockReturnValue(file);
+    getLeaf.mockClear();
+    openFile.mockClear();
+    openLinkText.mockClear();
+  });
+
+  const renderNote = (overrides: Partial<ResolvedSettings> = {}) =>
+    rendererFor(app).renderCard(
+      container(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        properties: [{ name: 'note.related', value: '[[Target]]' }],
+      } as unknown as CardData,
+      NOTE_ENTRY,
+      viewSettings({ titleProperty: 'note.title', ...overrides })
+    ).el;
+
+  const press = (target: Element, type: string, button: number) => {
+    const event = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      button,
+    });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  it('opens the note in a new tab on a middle click anywhere on the card', () => {
+    const el = renderNote();
+
+    press(el.querySelector('.card-title')!, 'auxclick', 1);
+
+    expect(getLeaf).toHaveBeenCalledExactlyOnceWith('tab');
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(file);
+  });
+
+  it('keeps a left click opening the note in the same tab', () => {
+    const el = renderNote();
+
+    press(el.querySelector('.card-title')!, 'click', 0);
+
+    expect(getLeaf).toHaveBeenCalledExactlyOnceWith(false);
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(file);
+  });
+
+  it('leaves a right button auxclick to the context menu', () => {
+    const el = renderNote();
+
+    press(el.querySelector('.card-title')!, 'auxclick', 2);
+
+    expect(getLeaf).not.toHaveBeenCalled();
+  });
+
+  it('cancels only a middle mousedown, so Windows and Linux start no autoscroll', () => {
+    const el = renderNote();
+    const title = el.querySelector('.card-title')!;
+
+    expect(press(title, 'mousedown', 1).defaultPrevented).toBe(true);
+    expect(press(title, 'mousedown', 0).defaultPrevented).toBe(false);
+    expect(press(title, 'mousedown', 2).defaultPrevented).toBe(false);
+  });
+
+  it('opens the note in a new tab on a middle click on the title when files open from the title', () => {
+    // No hover pointer, so the click is not held to the title's ink rects, which only a real mouseenter measures
+    vi.mocked(canHover).mockReturnValue(false);
+    const el = renderNote({ openFilesFromTitle: true });
+
+    press(el.querySelector('a.card-title-text')!, 'auxclick', 1);
+
+    expect(openLinkText).toHaveBeenCalledExactlyOnceWith('Note.md', '', 'tab');
+    expect(getLeaf).not.toHaveBeenCalled();
+  });
+
+  it('opens an internal link in a property row in a new tab on a middle click, not the card', () => {
+    vi.mocked(findLinksInText).mockImplementation((text: string) => [
+      {
+        type: 'link',
+        raw: text,
+        link: {
+          type: 'internal',
+          url: 'Target',
+          caption: 'Target',
+          isEmbed: false,
+          isWebUrl: false,
+        },
+      },
+    ]);
+    const el = renderNote();
+
+    press(el.querySelector('.card-properties a.internal-link')!, 'auxclick', 1);
+
+    expect(openLinkText).toHaveBeenCalledExactlyOnceWith('Target', '', true);
+    expect(getLeaf).not.toHaveBeenCalled();
   });
 });
 
@@ -6087,7 +6362,12 @@ describe('renderCard — title extension suffix', () => {
   function titleOf(titleProperty: string, title: string): HTMLElement {
     const { el } = rendererFor(app).renderCard(
       container(),
-      { path: 'Docs/Report.pdf', title, properties: [] } as unknown as CardData,
+      {
+        path: 'Docs/Report.pdf',
+        title,
+        properties: [],
+        titleRow: -1,
+      } as unknown as CardData,
       PDF_ENTRY,
       viewSettings({ titleProperty })
     );
@@ -6152,6 +6432,7 @@ describe('renderCard — image viewer trigger press', () => {
           title: 'Note',
           imageUrl: [...imageUrl],
           properties: [],
+          titleRow: -1,
         } as unknown as CardData,
         NOTE_ENTRY,
         viewSettings({
@@ -6214,6 +6495,7 @@ describe('renderCard — image click with the image viewer disabled', () => {
         title: 'Note',
         imageUrl: ['https://example.com/viewer-disabled.png'],
         properties: [],
+        titleRow: -1,
       } as unknown as CardData,
       NOTE_ENTRY,
       viewSettings({
@@ -6339,6 +6621,7 @@ describe('renderCard — image and icon property values', () => {
       title: 'Note',
       subtitle: value,
       properties: [],
+      titleRow: -1,
     }) as unknown as CardData;
 
   /** jsdom lays nothing out, so every element reads zero wide: a card a flush should pass needs a width. */
@@ -6379,7 +6662,7 @@ describe('renderCard — image and icon property values', () => {
       const { el } = render(rowCard(imageMarker('icons/x.png')));
 
       const images = el.querySelectorAll<HTMLImageElement>(
-        '.property-content > img.property-image'
+        '.property-value > img.property-image'
       );
       expect(images).toHaveLength(1);
       expect(images[0].getAttribute('src')).toBe(IMAGE_SRC);
@@ -6398,7 +6681,7 @@ describe('renderCard — image and icon property values', () => {
 
       expect(el.querySelector('.card-properties .property')).not.toBeNull();
       expect(
-        el.querySelector('.property-content-wrapper > .property-content')
+        el.querySelector('.property-value-wrapper > .property-value')
       ).not.toBeNull();
     });
 
@@ -6407,7 +6690,7 @@ describe('renderCard — image and icon property values', () => {
 
       expect(el.querySelector('img.property-image')).toBeNull();
       expect(
-        el.querySelector('.property-content > .text-wrapper')?.textContent
+        el.querySelector('.property-value > .text-wrapper')?.textContent
       ).toBe('missing.png');
     });
 
@@ -6415,10 +6698,10 @@ describe('renderCard — image and icon property values', () => {
       const { el } = render(rowCard(ICON_MARKER));
 
       const iconEl = el.querySelector<HTMLElement>(
-        '.property-content > .property-icon'
+        '.property-value > .property-icon'
       );
       expect(iconEl?.getAttribute('data-icon')).toBe('lucide-mails');
-      expect(el.querySelector('.property-content .text-wrapper')).toBeNull();
+      expect(el.querySelector('.property-value .text-wrapper')).toBeNull();
     });
   });
 
@@ -6430,7 +6713,7 @@ describe('renderCard — image and icon property values', () => {
 
       expect(el.querySelector('img.property-image')).toBeNull();
       expect(
-        el.querySelector('.property-content > .text-wrapper')?.textContent
+        el.querySelector('.property-value > .text-wrapper')?.textContent
       ).toBe('icons/x.png');
     });
 
@@ -6469,7 +6752,7 @@ describe('renderCard — image and icon property values', () => {
       img.dispatchEvent(new Event('error'));
 
       expect(rowImage(el)).toBe(img);
-      expect(el.querySelector('.property-content .text-wrapper')).toBeNull();
+      expect(el.querySelector('.property-value .text-wrapper')).toBeNull();
     });
   });
 
@@ -6738,7 +7021,7 @@ describe('renderCard — image and icon property values', () => {
   describe('html values', () => {
     const rowHtml = (el: HTMLElement) =>
       el.querySelector<HTMLElement>(
-        '.card-properties .property-content > span.dynamic-views-html-value'
+        '.card-properties .property-value > span.dynamic-views-html-value'
       );
 
     it('draws an html row value as formatted text, marking its content for the row guard', () => {
@@ -6787,7 +7070,7 @@ describe('renderCard — image and icon property values', () => {
       ).toBe(false);
       expect(
         el
-          .querySelector('.property-content')!
+          .querySelector('.property-value')!
           .classList.contains('has-html-value')
       ).toBe(true);
     });
@@ -6805,5 +7088,1222 @@ describe('renderCard — image and icon property values', () => {
         [el]
       );
     });
+  });
+
+  // Only image() and icon() values draw pictures: a Markdown image embed in a value renders as the link a Markdown link to its URL renders
+  describe('Markdown image embeds', () => {
+    beforeEach(() => {
+      // The parser's segment for an external `![caption](url)`, whose caption falls back to the URL
+      vi.mocked(findLinksInText).mockImplementation((text: string) => {
+        const match = /^!\[([^\]]*)\]\((.+)\)$/.exec(text);
+        if (!match) return [{ type: 'text', content: text }];
+        const [, caption, url] = match;
+        return [
+          {
+            type: 'link',
+            raw: text,
+            link: {
+              type: 'external',
+              url,
+              caption: caption || url,
+              isEmbed: true,
+              isWebUrl: /^https?:/.test(url),
+            },
+          },
+        ];
+      });
+    });
+
+    const embedLinks = (el: HTMLElement, scope: string) => [
+      ...el.querySelectorAll<HTMLAnchorElement>(`${scope} a.external-link`),
+    ];
+
+    it('renders a bare embed in a row as an external link captioned with its URL, drawing no img', () => {
+      const { el } = render(rowCard('![](https://x/a.png)'));
+
+      const links = embedLinks(el, '.property-value > .text-wrapper');
+      expect(links).toHaveLength(1);
+      expect(links[0].getAttribute('href')).toBe('https://x/a.png');
+      expect(links[0].textContent).toBe('https://x/a.png');
+      expect(el.querySelector('.card-properties img')).toBeNull();
+    });
+
+    it('captions the link with the embed caption when it has one', () => {
+      const { el } = render(rowCard('![Sunset](https://x/a.png)'));
+
+      const links = embedLinks(el, '.property-value');
+      expect(links).toHaveLength(1);
+      expect(links[0].getAttribute('href')).toBe('https://x/a.png');
+      expect(links[0].textContent).toBe('Sunset');
+    });
+
+    it('renders an embed in the subtitle as an external link', () => {
+      const { el } = render(
+        subtitleCard('![](https://x/a.png)'),
+        SUBTITLE_SETTINGS
+      );
+
+      const links = embedLinks(el, '.card-subtitle');
+      expect(links).toHaveLength(1);
+      expect(links[0].textContent).toBe('https://x/a.png');
+      expect(el.querySelector('.card-subtitle img')).toBeNull();
+    });
+
+    it('separates two embeds in a list like two text items: a separator, no picture gap', () => {
+      const { el } = render(
+        rowCard(listMarker(['![](https://x/a.png)', '![](https://x/b.png)']))
+      );
+      const entries = listEntries(el);
+
+      expect(
+        entries.map((entryEl) =>
+          entryEl.classList.contains('list-entry-picture-gap')
+        )
+      ).toEqual([false, false]);
+      expect(
+        entries[0].querySelector(':scope > .list-item + .list-separator')
+          ?.textContent
+      ).toBe(' · ');
+      expect(embedLinks(el, '.list-item')).toHaveLength(2);
+      expect(el.querySelector('.card-properties img')).toBeNull();
+    });
+  });
+});
+
+/** A card whose rows are `names` in menu order, the title cutting them where `note.title` sits, as titleSplitRow cuts a row list holding no duplicates. Each row's value is its name without the prefix. */
+function titledCardData(
+  names: string[],
+  over: Partial<CardData> = {}
+): CardData {
+  return {
+    path: 'Note.md',
+    title: 'Note',
+    properties: names.map((name) => ({
+      name,
+      value: name.replace('note.', ''),
+    })),
+    titleRow: names.indexOf('note.title'),
+    ...over,
+  } as unknown as CardData;
+}
+
+/** Settings for a card titled by `note.title`, drawing no image or placeholder unless a test asks for one. */
+const titledSettings = (overrides: Partial<ResolvedSettings> = {}) =>
+  viewSettings({
+    titleProperty: 'note.title',
+    showFileImages: 'never',
+    ...overrides,
+  });
+
+/** Each child of `el`: a rows container as `top(a,b)` or `bottom(c)`, its rows named by the property each draws (`property-K` is `names[K - 1]`), a pair as `a|b`; anything else by its first class. */
+function shapeOf(el: Element | null, names: string[]): string[] {
+  if (!el) return [];
+  const rowName = (row: Element) =>
+    names[Number(row.classList[1].slice('property-'.length)) - 1].replace(
+      'note.',
+      ''
+    );
+  return [...el.children].map((child) => {
+    for (const position of ['top', 'bottom']) {
+      if (child.classList.contains(`card-properties-${position}`)) {
+        const rows = [...child.children].map((row) =>
+          row.classList.contains('property-pair')
+            ? [...row.children].map(rowName).join('|')
+            : rowName(row)
+        );
+        return `${position}(${rows.join(',')})`;
+      }
+    }
+    return child.classList[0];
+  });
+}
+
+describe('renderCard — title position by property order', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    vi.mocked(computeInvertPairs).mockReset();
+    vi.mocked(shouldCollapseField).mockReset();
+  });
+
+  const render = (card: CardData, overrides: Partial<ResolvedSettings> = {}) =>
+    rendererFor(app).renderCard(
+      container(),
+      card,
+      NOTE_ENTRY,
+      titledSettings(overrides)
+    ).el;
+
+  const contentShape = (el: HTMLElement) =>
+    [...el.querySelector('.card-content')!.children].map(
+      (child) => child.classList[0]
+    );
+
+  it('builds no lead when the title is first', () => {
+    const names = ['note.title', 'note.a', 'note.b'];
+    const el = render(titledCardData(names));
+
+    expect(el.querySelector('.card-lead')).toBeNull();
+    expect(contentShape(el)).toEqual(['card-title-area', 'card-body']);
+  });
+
+  it('puts the rows above the title in a lead ahead of the title area', () => {
+    const names = ['note.a', 'note.title', 'note.b'];
+    const el = render(titledCardData(names));
+
+    expect(contentShape(el)).toEqual([
+      'card-lead',
+      'card-title-area',
+      'card-body',
+    ]);
+    expect(shapeOf(el.querySelector('.card-lead'), names)).toEqual(['top(a)']);
+    expect(shapeOf(el.querySelector('.card-body'), names)).toEqual([
+      'bottom(b)',
+    ]);
+  });
+
+  it('moves the text preview into the lead when its property sits above the title', () => {
+    const names = ['note.a', 'note.preview', 'note.b', 'note.title', 'note.c'];
+    const el = render(titledCardData(names, { textPreview: 'Preview' }), {
+      textPreviewProperty: 'note.preview',
+    });
+
+    expect(shapeOf(el.querySelector('.card-lead'), names)).toEqual([
+      'top(a)',
+      'card-previews',
+      'bottom(b)',
+    ]);
+    expect(shapeOf(el.querySelector('.card-body'), names)).toEqual([
+      'bottom(c)',
+    ]);
+  });
+
+  it('keeps the text preview in the body when its property sits below the title', () => {
+    const names = ['note.a', 'note.title', 'note.b', 'note.preview', 'note.c'];
+    const el = render(titledCardData(names, { textPreview: 'Preview' }), {
+      textPreviewProperty: 'note.preview',
+    });
+
+    expect(shapeOf(el.querySelector('.card-lead'), names)).toEqual(['top(a)']);
+    expect(shapeOf(el.querySelector('.card-body'), names)).toEqual([
+      'top(b)',
+      'card-previews',
+      'bottom(c)',
+    ]);
+  });
+
+  // The subtitle stays beside the title, so its own place in the menu decides nothing
+  it('keeps the subtitle in the title block wherever it sits in the menu', () => {
+    const subtitled = { subtitle: 'Sub' };
+    const first = render(
+      titledCardData(['note.subtitle', 'note.title', 'note.a'], subtitled),
+      { subtitleProperty: 'note.subtitle' }
+    );
+    expect(first.querySelector('.card-lead')).toBeNull();
+    expect(
+      first.querySelector('.card-title-block > .card-subtitle')
+    ).not.toBeNull();
+
+    const names = ['note.subtitle', 'note.a', 'note.title', 'note.b'];
+    const second = render(titledCardData(names, subtitled), {
+      subtitleProperty: 'note.subtitle',
+    });
+    expect(shapeOf(second.querySelector('.card-lead'), names)).toEqual([
+      'top(a)',
+    ]);
+    expect(
+      second.querySelector('.card-title-block > .card-subtitle')
+    ).not.toBeNull();
+  });
+
+  it('never pairs across the title with side by side on', () => {
+    const el = render(titledCardData(['note.a', 'note.title', 'note.b']), {
+      showPropertiesSideBySide: true,
+    });
+
+    expect(el.querySelector('.property-pair')).toBeNull();
+  });
+
+  // Rows that are not drawn — the title, the subtitle, a collapsed row — keep no place in the pairing
+  it('pairs over the drawn rows, the title cut mapped to their positions', () => {
+    vi.mocked(shouldCollapseField).mockImplementation(
+      (_value, name) => name === 'note.m'
+    );
+    render(
+      titledCardData(
+        ['note.a', 'note.subtitle', 'note.title', 'note.m', 'note.b'],
+        { subtitle: 'Sub' }
+      ),
+      { subtitleProperty: 'note.subtitle', invertPairingForProperty: 'note.b' }
+    );
+
+    expect(computeInvertPairs).toHaveBeenCalledWith(
+      ['note.a', 'note.b'],
+      expect.any(Set),
+      [1]
+    );
+  });
+
+  it('pairs an inverted row with its drawn neighbor across a collapsed row', async () => {
+    const actual = await vi.importActual<
+      typeof import('../../src/core/property-helpers')
+    >('../../src/core/property-helpers');
+    vi.mocked(computeInvertPairs).mockImplementation(actual.computeInvertPairs);
+    vi.mocked(shouldCollapseField).mockImplementation(
+      (_value, name) => name === 'note.m'
+    );
+    const names = ['note.a', 'note.m', 'note.b'];
+
+    const el = render(titledCardData(names), {
+      invertPairingForProperty: 'note.b',
+    });
+
+    expect(shapeOf(el.querySelector('.card-body'), names)).toEqual([
+      'bottom(a|b)',
+    ]);
+  });
+
+  it('builds a left thumbnail beside a lead-hosted text preview inside the lead', () => {
+    const el = render(
+      titledCardData(['note.a', 'note.preview', 'note.title'], {
+        textPreview: 'Preview',
+        imageUrl: ['https://example.com/thumbnail.png'],
+      }),
+      {
+        textPreviewProperty: 'note.preview',
+        imageFormat: 'thumbnail',
+        imagePosition: 'left',
+        imageProperty: 'note.image',
+        showFileImages: 'always',
+      }
+    );
+
+    expect(
+      el.querySelector('.card-lead > .card-previews > .card-thumbnail')
+    ).not.toBeNull();
+    expect(el.querySelector('.card-body .card-previews')).toBeNull();
+  });
+});
+
+describe('renderCard — URL button on the card', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    vi.mocked(shouldCollapseField).mockReset();
+  });
+
+  const URL_CARD = {
+    hasValidUrl: true,
+    urlValue: 'https://example.com',
+  } as const;
+
+  const render = (
+    card: CardData,
+    overrides: Partial<ResolvedSettings> = {},
+    renderer = rendererFor(app)
+  ) =>
+    renderer.renderCard(
+      container(),
+      card,
+      NOTE_ENTRY,
+      titledSettings(overrides)
+    ).el;
+
+  const IMAGE = { imageUrl: ['https://example.com/image.png'] };
+
+  it.each<[string, Partial<CardData>, Partial<ResolvedSettings>]>([
+    [
+      'a top cover',
+      IMAGE,
+      {
+        imageFormat: 'cover',
+        imagePosition: 'top',
+        imageProperty: 'note.image',
+      },
+    ],
+    [
+      'a right thumbnail',
+      IMAGE,
+      { imageFormat: 'thumbnail', imageProperty: 'note.image' },
+    ],
+    [
+      'a poster with an image',
+      IMAGE,
+      { imageFormat: 'poster', imageProperty: 'note.image' },
+    ],
+    [
+      'a poster without an image',
+      {},
+      { imageFormat: 'poster', imageProperty: 'note.image' },
+    ],
+    [
+      'a backdrop',
+      IMAGE,
+      { imageFormat: 'backdrop', imageProperty: 'note.image' },
+    ],
+    ['a titleless card', { title: '' }, { titleProperty: '' }],
+  ])('is a child of the card on %s', (_name, over, overrides) => {
+    const el = render(
+      titledCardData(['note.title', 'note.a'], { ...URL_CARD, ...over }),
+      { showFileImages: 'always', ...overrides }
+    );
+
+    const iconEl = el.querySelector('.card-url-button');
+    expect(iconEl?.parentElement).toBe(el);
+    expect(el.querySelector('.card-title-area .card-url-button')).toBeNull();
+  });
+
+  it('builds no title area on a titleless card for the button alone', () => {
+    const el = render(titledCardData(['note.a'], { ...URL_CARD, title: '' }), {
+      titleProperty: '',
+    });
+
+    expect(el.querySelector('.card-title-area')).toBeNull();
+  });
+
+  /** The elements carrying a URL clearance mark, and the card's own marks. */
+  const marksOf = (el: HTMLElement) => ({
+    clear: [...el.querySelectorAll('.url-clear')],
+    pair: [...el.querySelectorAll('.url-clear-pair')],
+    previewsFirst: el.classList.contains('url-previews-first'),
+    previewsThumb: el.classList.contains('url-previews-thumb'),
+  });
+
+  it('marks the title area when it comes first', () => {
+    const el = render(titledCardData(['note.title', 'note.a'], URL_CARD));
+
+    expect(marksOf(el).clear).toEqual([el.querySelector('.card-title-area')]);
+  });
+
+  it('marks the first lead row when rows sit above the title', () => {
+    const el = render(
+      titledCardData(['note.a', 'note.b', 'note.title'], URL_CARD)
+    );
+
+    expect(marksOf(el).clear).toEqual([
+      el.querySelector('.card-lead .property-1'),
+    ]);
+  });
+
+  it('marks no row on a card without a URL button', () => {
+    const el = render(titledCardData(['note.title', 'note.a']));
+
+    expect(marksOf(el)).toEqual({
+      clear: [],
+      pair: [],
+      previewsFirst: false,
+      previewsThumb: false,
+    });
+  });
+
+  // Thumbnail placeholders never show, so the row after one is the card's first visible element
+  it('marks the first body row of a titleless card whose previews hold only a placeholder', () => {
+    const el = render(
+      titledCardData(['note.a', 'note.b'], { ...URL_CARD, title: '' }),
+      {
+        titleProperty: '',
+        imageFormat: 'thumbnail',
+        imageProperty: 'note.image',
+        showFileImages: 'always',
+      }
+    );
+
+    expect(
+      el.querySelector('.card-previews.thumbnail-placeholder-only')
+    ).not.toBeNull();
+    expect(marksOf(el).clear).toEqual([el.querySelector('.property-1')]);
+  });
+
+  it.each([
+    ['an image thumbnail', IMAGE, true],
+    ['a placeholder', {}, false],
+  ] as const)(
+    'marks previews that come first, beside %s, and their text wrapper',
+    (_name, over, thumb) => {
+      const el = render(
+        titledCardData(['note.a'], {
+          ...URL_CARD,
+          ...over,
+          title: '',
+          textPreview: 'Preview',
+        }),
+        {
+          titleProperty: '',
+          imageFormat: 'thumbnail',
+          imageProperty: 'note.image',
+          showFileImages: 'always',
+        }
+      );
+
+      const marks = marksOf(el);
+      expect(marks.previewsFirst).toBe(true);
+      expect(marks.previewsThumb).toBe(thumb);
+      expect(marks.clear).toEqual([
+        el.querySelector('.card-text-preview-wrapper'),
+      ]);
+      expect(el.querySelector('.card-properties-bottom')).not.toBeNull();
+    }
+  );
+
+  it('marks a pair that comes first with url-clear-pair', () => {
+    const el = render(
+      titledCardData(['note.a', 'note.b'], { ...URL_CARD, title: '' }),
+      { titleProperty: '', showPropertiesSideBySide: true }
+    );
+
+    expect(marksOf(el).pair).toEqual([el.querySelector('.property-pair')]);
+    expect(marksOf(el).clear).toEqual([]);
+  });
+
+  // The stylesheet decides what a mark reserves from the layout classes, which these writers toggle without any structural resync
+  it('keeps every mark when compact mode or stacking toggles', () => {
+    const el = render(
+      titledCardData(['note.a', 'note.b'], { ...URL_CARD, title: '' }),
+      { titleProperty: '', showPropertiesSideBySide: true }
+    );
+    const before = marksOf(el);
+
+    el.classList.add('compact-mode', 'thumbnail-stack');
+    resyncCardStructure(el);
+
+    expect(marksOf(el)).toEqual(before);
+  });
+
+  it('accepts a press on the URL button as a card press with Open file on title on mobile', () => {
+    const mobileApp = { ...makeRenderApp(), isMobile: true };
+    vi.mocked(setupTouchPress).mockClear();
+    vi.mocked(setInteractSource).mockClear();
+    const el = render(
+      titledCardData(['note.title'], URL_CARD),
+      { openFilesFromTitle: true },
+      rendererFor(mobileApp)
+    );
+
+    const [, onStart, , , filter] = vi.mocked(setupTouchPress).mock.calls[0];
+    const press = (target: Element) =>
+      filter!({ target } as unknown as PointerEvent);
+    expect(press(el.querySelector('.card-url-button')!)).toBe(true);
+    expect(press(el.querySelector('.card-title')!)).toBe(true);
+    expect(press(el.querySelector('.card-body')!)).toBe(false);
+
+    onStart();
+    expect(setInteractSource).toHaveBeenCalledWith(el, 'press', true);
+  });
+});
+
+describe('rerenderProperties — rows around the title', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    vi.mocked(shouldCollapseField).mockReset();
+  });
+
+  it('rebuilds the lead and the body rows in their places', () => {
+    const renderer = rendererFor(app);
+    const settings = titledSettings();
+    const el = renderer.renderCard(
+      container(),
+      titledCardData(['note.a', 'note.b', 'note.title', 'note.c']),
+      NOTE_ENTRY,
+      settings
+    ).el;
+
+    const names = ['note.b', 'note.a', 'note.title', 'note.c'];
+    renderer.rerenderProperties(el, titledCardData(names), settings);
+
+    expect(shapeOf(el.querySelector('.card-lead'), names)).toEqual([
+      'top(b,a)',
+    ]);
+    expect(shapeOf(el.querySelector('.card-body'), names)).toEqual([
+      'bottom(c)',
+    ]);
+  });
+
+  it('keeps the top rows first and a stacked thumbnail between them and the previews', () => {
+    const renderer = rendererFor(app);
+    const settings = titledSettings({
+      textPreviewProperty: 'note.preview',
+      imageFormat: 'thumbnail',
+      imagePosition: 'left',
+      imageProperty: 'note.image',
+      showFileImages: 'always',
+    });
+    const names = ['note.title', 'note.a', 'note.preview', 'note.b'];
+    const card = titledCardData(names, {
+      textPreview: 'Preview',
+      imageUrl: ['https://example.com/thumbnail.png'],
+    });
+    const el = renderer.renderCard(container(), card, NOTE_ENTRY, settings).el;
+    const bodyEl = el.querySelector<HTMLElement>('.card-body')!;
+    // What the card size observer does to a narrow card with a left thumbnail
+    const previewsEl = bodyEl.querySelector('.card-previews')!;
+    bodyEl.insertBefore(el.querySelector('.card-thumbnail')!, previewsEl);
+    el.classList.add('thumbnail-stack');
+
+    renderer.rerenderProperties(el, card, settings);
+
+    expect(shapeOf(bodyEl, names)).toEqual([
+      'top(a)',
+      'card-thumbnail',
+      'card-previews',
+      'bottom(b)',
+    ]);
+  });
+
+  it("appends a titleless card's bottom rows to the body, its Left marker row staying on .card-content", () => {
+    const renderer = rendererFor(app);
+    const settings = titledSettings({
+      titleProperty: '',
+      iconPosition: 'left',
+    });
+    const card = titledCardData(['note.a'], {
+      title: '',
+      icon: 'lucide-star',
+    });
+    const el = renderer.renderCard(container(), card, NOTE_ENTRY, settings).el;
+    const contentEl = el.querySelector<HTMLElement>('.card-content')!;
+    const bodyEl = el.querySelector<HTMLElement>('.card-body')!;
+
+    renderer.rerenderProperties(el, card, settings);
+
+    expect(bodyEl.lastElementChild!.classList).toContain(
+      'card-properties-bottom'
+    );
+    expect(contentEl.lastElementChild!.classList).toContain(
+      'card-title-markers'
+    );
+  });
+
+  // Match timestamp to sort order swaps the title's row for a plain file.mtime row: the cut stays at the title's place
+  it('pairs a swapped timestamp row down, never up across the title, with side by side on', () => {
+    const names = ['note.a', 'file.mtime', 'note.b'];
+    const el = rendererFor(app).renderCard(
+      container(),
+      titledCardData(names, { titleRow: 1 }),
+      NOTE_ENTRY,
+      titledSettings({
+        titleProperty: 'file.ctime',
+        showPropertiesSideBySide: true,
+      })
+    ).el;
+
+    expect(shapeOf(el.querySelector('.card-lead'), names)).toEqual(['top(a)']);
+    expect(shapeOf(el.querySelector('.card-body'), names)).toEqual([
+      'bottom(file.mtime|b)',
+    ]);
+  });
+});
+
+describe('updateCardContent — text preview host', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    vi.mocked(shouldCollapseField).mockReset();
+    vi.mocked(updateTextPreviewDOM).mockClear();
+  });
+
+  it.each([
+    [
+      'the lead, the text preview property above the title',
+      ['note.preview', 'note.title', 'note.a'],
+      '.card-lead',
+    ],
+    [
+      'the body, the text preview property below the title',
+      ['note.a', 'note.title', 'note.preview'],
+      '.card-body',
+    ],
+  ])('hands updateTextPreviewDOM %s', (_name, names, hostSelector) => {
+    const renderer = rendererFor(app);
+    const settings = titledSettings({ textPreviewProperty: 'note.preview' });
+    const card = titledCardData(names, { textPreview: 'Preview' });
+    const el = renderer.renderCard(container(), card, NOTE_ENTRY, settings).el;
+
+    renderer.updateCardContent(el, card, NOTE_ENTRY, settings);
+
+    expect(updateTextPreviewDOM).toHaveBeenCalledWith(
+      el,
+      'Preview',
+      el.querySelector(hostSelector)
+    );
+  });
+});
+
+// Nothing on the text side may sit above the Top glyph, and the lead comes before the title area
+describe('Top marker row above the lead', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    vi.mocked(shouldCollapseField).mockReset();
+    vi.mocked(getFileExtInfo).mockReturnValue(null);
+  });
+
+  const LEAD_ROWS = ['note.a', 'note.title', 'note.b'];
+  const ICON = { icon: 'lucide-mails' };
+  const URL_CARD = {
+    hasValidUrl: true,
+    urlValue: 'https://example.com',
+  } as const;
+
+  const contentShape = (el: HTMLElement) =>
+    [...el.querySelector('.card-content')!.children].map(
+      (child) => child.classList[0]
+    );
+
+  const renderLead = (
+    over: Partial<CardData> = ICON,
+    overrides: Partial<ResolvedSettings> = {},
+    renderer = rendererFor(app)
+  ) => {
+    const settings = titledSettings({ iconPosition: 'top', ...overrides });
+    const el = renderer.renderCard(
+      container(),
+      titledCardData(LEAD_ROWS, over),
+      NOTE_ENTRY,
+      settings
+    ).el;
+    return { el, settings, renderer };
+  };
+
+  it("hangs the row as .card-content's first child, ahead of the lead", () => {
+    const { el } = renderLead();
+
+    expect(contentShape(el)).toEqual([
+      'card-title-markers',
+      'card-lead',
+      'card-title-area',
+      'card-body',
+    ]);
+    expect(
+      el.querySelector('.card-title-markers > .card-title-icon')
+    ).not.toBeNull();
+    expect(
+      el.querySelector('.card-title-block .card-title-markers')
+    ).toBeNull();
+    expect(el.querySelector('.card-title .card-title-icon')).toBeNull();
+  });
+
+  it('keeps the row ahead of a lead whose rows show only after an in-place update', () => {
+    vi.mocked(shouldCollapseField).mockImplementation(
+      (_value, name) => name === 'note.a'
+    );
+    const { el, settings, renderer } = renderLead();
+    const leadEl = el.querySelector('.card-lead')!;
+    expect(leadEl.classList).not.toContain('has-body-content');
+
+    vi.mocked(shouldCollapseField).mockReset();
+    renderer.updateCardContent(
+      el,
+      titledCardData(LEAD_ROWS, ICON),
+      NOTE_ENTRY,
+      settings
+    );
+
+    expect(leadEl.classList).toContain('has-body-content');
+    expect(contentShape(el).slice(0, 2)).toEqual([
+      'card-title-markers',
+      'card-lead',
+    ]);
+  });
+
+  it('puts a glyph gained in place ahead of the lead', () => {
+    const { el, settings, renderer } = renderLead({});
+    expect(el.querySelector('.card-title-markers')).toBeNull();
+
+    renderer.updateCardContent(
+      el,
+      titledCardData(LEAD_ROWS, ICON),
+      NOTE_ENTRY,
+      settings
+    );
+
+    expect(contentShape(el).slice(0, 2)).toEqual([
+      'card-title-markers',
+      'card-lead',
+    ]);
+    expect(
+      el.querySelector('.card-title-block .card-title-markers')
+    ).toBeNull();
+  });
+
+  // ensureMarkerRow decides from the lead's element at every call, so a row a lead appeared under moves ahead of it
+  it('moves a row built under the title ahead of a lead that appears before an in-place update', () => {
+    const renderer = rendererFor(app);
+    const settings = titledSettings({ iconPosition: 'top' });
+    const names = ['note.title', 'note.a'];
+    const el = renderer.renderCard(
+      container(),
+      titledCardData(names, ICON),
+      NOTE_ENTRY,
+      settings
+    ).el;
+    const rowEl = el.querySelector('.card-title-block > .card-title-markers')!;
+    const contentEl = el.querySelector<HTMLElement>('.card-content')!;
+    const leadEl = document.createElement('div');
+    leadEl.className = 'card-lead';
+    contentEl.prepend(leadEl);
+
+    renderer.updateCardContent(
+      el,
+      titledCardData(names, ICON),
+      NOTE_ENTRY,
+      settings
+    );
+
+    expect(contentEl.firstElementChild).toBe(rowEl);
+    expect(contentShape(el).slice(0, 3)).toEqual([
+      'card-title-markers',
+      'card-lead',
+      'card-title-area',
+    ]);
+    expect(el.querySelector('.card-title')).not.toBeNull();
+  });
+
+  it('removes the row and keeps the title when the glyph goes in place', () => {
+    const { el, settings, renderer } = renderLead();
+
+    renderer.updateCardContent(
+      el,
+      titledCardData(LEAD_ROWS),
+      NOTE_ENTRY,
+      settings
+    );
+
+    expect(el.querySelector('.card-title-markers')).toBeNull();
+    expect(contentShape(el)).toEqual([
+      'card-lead',
+      'card-title-area',
+      'card-body',
+    ]);
+    expect(el.classList).not.toContain('has-promoted-markers');
+  });
+
+  it("marks the row, not the lead's first row, for the URL button", () => {
+    const { el } = renderLead({ ...ICON, ...URL_CARD });
+
+    expect([...el.querySelectorAll('.url-clear, .url-clear-pair')]).toEqual([
+      el.querySelector('.card-title-markers'),
+    ]);
+  });
+
+  // A Left row is appended after the body, out of flow in the gutter, so it reserves nothing even when nothing before it shows
+  it('never marks a Left row for the URL button', () => {
+    const el = rendererFor(app).renderCard(
+      container(),
+      titledCardData([], { ...ICON, ...URL_CARD, title: '' }),
+      NOTE_ENTRY,
+      titledSettings({ titleProperty: '', iconPosition: 'left' })
+    ).el;
+
+    expect(contentShape(el)).toEqual(['card-body', 'card-title-markers']);
+    expect(el.querySelectorAll('.url-clear, .url-clear-pair')).toHaveLength(0);
+  });
+});
+
+describe('renderPropertyContent — inline name direction', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    vi.mocked(shouldCollapseField).mockReset();
+  });
+
+  const render = (propertyNames: ResolvedSettings['propertyNames']) =>
+    rendererFor(app).renderCard(
+      container(),
+      titledCardData(['note.title', 'note.a']),
+      NOTE_ENTRY,
+      titledSettings({ propertyNames })
+    ).el;
+
+  // The label's direction follows the name, so a right-to-left name keeps its start under the ellipsis cap
+  it('gives an inline name dir="auto"', () => {
+    expect(
+      render('inline')
+        .querySelector('.property-name-inline')
+        ?.getAttribute('dir')
+    ).toBe('auto');
+  });
+
+  it('leaves a name above its value without one', () => {
+    const labelEl = render('above').querySelector('.property-name-above');
+    expect(labelEl).not.toBeNull();
+    expect(labelEl!.hasAttribute('dir')).toBe(false);
+  });
+});
+
+describe('renderCard — parked picture unpark pass', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+  let raf: FakeRaf;
+  let layoutRef: { current: Mock };
+  let renderer: SharedCardRenderer;
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    raf = installFakeRaf();
+    layoutRef = { current: vi.fn() };
+    renderer = new SharedCardRenderer(app as never, {} as never, layoutRef);
+    vi.mocked(parkCardPictureIfUnproven).mockClear();
+    vi.mocked(initializeTextPreviewClampForCards).mockClear();
+    vi.mocked(initializeScrollGradientsForCards).mockClear();
+    vi.mocked(clipPosterStaticOverflowBatch).mockClear();
+    vi.mocked(resetPosterClipping).mockClear();
+  });
+
+  afterEach(() => {
+    raf.restore();
+    vi.mocked(parkCardPictureIfUnproven).mockReset();
+    vi.mocked(parkCardPictureIfUnproven).mockReturnValue(false);
+    document.body.querySelector('.dynamic-views-pending-pictures')?.remove();
+  });
+
+  /** Renders a card whose picture the park rule parks, through the real holder, returning it with its proof: what the loader's unparkForProof does, the restore and then the follow-up the renderer handed over. */
+  function renderParked(
+    settings: ResolvedSettings,
+    over: Partial<CardData> = {}
+  ): { el: HTMLElement; unpark: () => void } {
+    resetPendingPicturesForTests();
+    vi.mocked(parkCardPictureIfUnproven).mockImplementationOnce(parkPicture);
+    const { el } = renderer.renderCard(
+      container(),
+      titledCardData(['note.title'], {
+        textPreview: 'Preview',
+        imageUrl: ['https://example.com/picture.png'],
+        ...over,
+      }),
+      NOTE_ENTRY,
+      settings
+    );
+    // Drain anything the render itself queued, so the unpark frame is the only one pending
+    raf.flush();
+    expect(el.classList.contains(IMAGE_PENDING_CLASS)).toBe(true);
+    return {
+      el,
+      unpark: () => {
+        const record = takeParkedPicture(el)!;
+        el.classList.remove(IMAGE_PENDING_CLASS);
+        record.swap.restore();
+        record.onUnparked(el);
+      },
+    };
+  }
+
+  const thumbnailSettings = () =>
+    titledSettings({
+      compactBreakpoint: COMPACT_BREAKPOINT,
+      imageFormat: 'thumbnail',
+      imagePosition: 'left',
+      imageProperty: 'note.image',
+      showFileImages: 'always',
+    });
+
+  /** jsdom lays nothing out: a card a flush should measure needs a width, and the responsive pass reads the thumbnail's. */
+  function giveSize(el: HTMLElement, width = 200, thumbnailWidth = 80): void {
+    for (const prop of ['clientWidth', 'offsetWidth']) {
+      Object.defineProperty(el, prop, { configurable: true, value: width });
+    }
+    Object.defineProperty(el, 'offsetHeight', {
+      configurable: true,
+      value: 300,
+    });
+    // The size state's own, which a parked card's query would not find
+    const thumbnailEl = sizeStateOf(el).thumbnailEl;
+    if (thumbnailEl) {
+      Object.defineProperty(thumbnailEl, 'offsetWidth', {
+        configurable: true,
+        value: thumbnailWidth,
+      });
+    }
+  }
+
+  /** The renderer's size state for `el`, private to it. */
+  const sizeStateOf = (el: HTMLElement) =>
+    (
+      renderer as unknown as {
+        cardSizeStates: WeakMap<
+          Element,
+          {
+            thumbnailEl: HTMLElement | null;
+            lastThumbnailWidth: number | null;
+            lastClipWidth: number;
+            lastClipHeight: number;
+          }
+        >;
+      }
+    ).cardSizeStates.get(el)!;
+
+  // A thumbnail alone in its box leaves it placeholder-only once parked, so the card has no visible body content left
+  it('re-derives the structural classes right after the render parks the picture', () => {
+    const { el } = renderParked(thumbnailSettings(), { textPreview: '' });
+
+    expect(parkCardPictureIfUnproven).toHaveBeenCalledExactlyOnceWith(
+      el,
+      expect.any(AbortSignal),
+      expect.any(Function)
+    );
+    expect(el.querySelector('.card-thumbnail')).toBeNull();
+    expect(el.classList.contains('has-card-content')).toBe(false);
+  });
+
+  it('batches every unparked card into one image-change frame, then runs resync, the responsive pass, clamp, gradients and one relayout', () => {
+    const first = renderParked(thumbnailSettings());
+    const second = renderParked(thumbnailSettings());
+    giveSize(first.el);
+    giveSize(second.el);
+    // Stale on purpose, so the flush's resync is what puts it back
+    first.el.classList.remove('has-title');
+
+    first.unpark();
+    second.unpark();
+    expect(raf.pending()).toBe(1);
+    expect(initializeTextPreviewClampForCards).not.toHaveBeenCalled();
+    raf.flush();
+
+    expect(first.el.classList.contains('has-title')).toBe(true);
+    // 200 < 80 x THUMBNAIL_STACK_MULTIPLIER: a height-locked card's box does not change at unpark, so the observer never delivers this
+    expect(first.el.classList.contains('thumbnail-stack')).toBe(true);
+    expect(sizeStateOf(first.el).lastThumbnailWidth).toBe(80);
+    expect(sizeStateOf(second.el).lastThumbnailWidth).toBe(80);
+    expect(initializeTextPreviewClampForCards).toHaveBeenCalledExactlyOnceWith([
+      first.el,
+      second.el,
+    ]);
+    expect(initializeScrollGradientsForCards).toHaveBeenCalledExactlyOnceWith([
+      first.el,
+      second.el,
+    ]);
+    expect(clipPosterStaticOverflowBatch).not.toHaveBeenCalled();
+    expect(resetPosterClipping).not.toHaveBeenCalled();
+    expect(layoutRef.current).toHaveBeenCalledExactlyOnceWith('picture-unpark');
+  });
+
+  // The unpark pass already ran its cards' gradient pass
+  it('runs the gradient pass once for a card queued by both an unpark and a row image', () => {
+    const { el, unpark } = renderParked(thumbnailSettings(), {
+      properties: [
+        { name: 'note.title', value: 'title' },
+        { name: 'note.a', value: 'a' },
+      ],
+    });
+    giveSize(el);
+    const queueImageChange = (
+      renderer as unknown as { queueImageChange: (el: HTMLElement) => void }
+    ).queueImageChange.bind(renderer);
+
+    queueImageChange(el.querySelector<HTMLElement>('.property')!);
+    unpark();
+    raf.flush();
+
+    expect(initializeScrollGradientsForCards).toHaveBeenCalledExactlyOnceWith([
+      el,
+    ]);
+  });
+
+  it('clips a clippable poster card and resets a poster card that is not, leaving other formats alone', () => {
+    const posterSettings = titledSettings({
+      imageFormat: 'poster',
+      imageProperty: 'note.image',
+      showFileImages: 'always',
+    });
+    const clippable = renderParked(posterSettings);
+    const free = renderParked(posterSettings);
+    const thumbnail = renderParked(thumbnailSettings());
+    // Clippable inside poster-static only, since it keeps its poster box
+    const staticHost = container().createDiv('poster-static');
+    staticHost.appendChild(clippable.el);
+    for (const card of [clippable, free, thumbnail]) giveSize(card.el, 250);
+
+    clippable.unpark();
+    free.unpark();
+    thumbnail.unpark();
+    raf.flush();
+
+    expect(clipPosterStaticOverflowBatch).toHaveBeenCalledExactlyOnceWith([
+      clippable.el,
+    ]);
+    expect(resetPosterClipping).toHaveBeenCalledExactlyOnceWith([free.el]);
+    // The clip's size is seeded from the pass's own reads, so the size observer's next delivery at that size skips it
+    expect(sizeStateOf(clippable.el).lastClipWidth).toBe(250);
+    expect(sizeStateOf(clippable.el).lastClipHeight).toBe(300);
+  });
+
+  it('runs with no subtitle card queued', () => {
+    const { el, unpark } = renderParked(thumbnailSettings());
+    giveSize(el);
+
+    unpark();
+    raf.flush();
+
+    expect(layoutRef.current).toHaveBeenCalledExactlyOnceWith('picture-unpark');
+  });
+
+  // A card proven in a hidden tab measures zero geometry: its clamp would count every paragraph as one line, and its poster clip would measure nothing
+  it('holds a zero-width card until a tab return, which flushes it with only unparked cards held', () => {
+    const { el, unpark } = renderParked(thumbnailSettings());
+
+    unpark();
+    raf.flush();
+    expect(initializeTextPreviewClampForCards).not.toHaveBeenCalled();
+    expect(layoutRef.current).not.toHaveBeenCalled();
+
+    giveSize(el);
+    renderer.refreshImageChangesWhileHidden();
+
+    expect(initializeTextPreviewClampForCards).toHaveBeenCalledExactlyOnceWith([
+      el,
+    ]);
+    expect(layoutRef.current).toHaveBeenCalledExactlyOnceWith('picture-unpark');
+  });
+
+  it('marks a content-hidden card stale for responsive classes without reading it, and forgets its thumbnail width', () => {
+    const { el, unpark } = renderParked(thumbnailSettings());
+    Object.defineProperty(el, 'clientWidth', {
+      configurable: true,
+      value: 200,
+    });
+    const offsetWidth = vi.fn(() => 200);
+    Object.defineProperty(el, 'offsetWidth', {
+      configurable: true,
+      get: offsetWidth,
+    });
+    el.classList.add(CONTENT_HIDDEN_CLASS);
+    sizeStateOf(el).lastThumbnailWidth = 0;
+
+    unpark();
+    raf.flush();
+
+    expect(offsetWidth).not.toHaveBeenCalled();
+    expect(hasStaleResponsiveClasses(el)).toBe(true);
+    expect(sizeStateOf(el).lastThumbnailWidth).toBeNull();
+    // Still handed over: collectPreviews records its skip for the reveal (tests/core/text-preview-dom.test.ts)
+    expect(initializeTextPreviewClampForCards).toHaveBeenCalledExactlyOnceWith([
+      el,
+    ]);
+  });
+
+  it('drops queued unparked cards at cleanup', () => {
+    const { el, unpark } = renderParked(thumbnailSettings());
+    giveSize(el);
+
+    unpark();
+    renderer.cleanup();
+    raf.flush();
+    renderer.refreshImageChangesWhileHidden();
+
+    expect(layoutRef.current).not.toHaveBeenCalled();
+  });
+});
+
+describe('renderCard — poster card click without a poster', () => {
+  const openFile = vi.fn();
+  const getLeaf = vi.fn(() => ({ openFile }));
+  const app = {
+    ...makeRenderApp(),
+    isMobile: true,
+    workspace: { trigger: vi.fn(), getLeaf },
+  };
+  const container = useCardContainer();
+  let file: TFile;
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    file = new TFile();
+    file.path = 'Note.md';
+    app.vault.getAbstractFileByPath.mockReturnValue(file);
+    getLeaf.mockClear();
+    openFile.mockClear();
+  });
+
+  const renderPoster = () =>
+    rendererFor(app).renderCard(
+      container(),
+      titledCardData(['note.title'], {
+        imageUrl: ['https://example.com/poster.png'],
+      }),
+      NOTE_ENTRY,
+      titledSettings({
+        imageFormat: 'poster',
+        imageProperty: 'note.image',
+        showFileImages: 'always',
+        interactToShowDetails: true,
+      })
+    ).el;
+
+  // A parked or failed poster has nothing to reveal, so a tap would otherwise open only from its title
+  it('opens the note on a card click when the card holds no .card-poster', () => {
+    const el = renderPoster();
+    el.querySelector('.card-poster')!.remove();
+
+    el.querySelector('.card-content')!.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+    );
+
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(file);
+  });
+
+  it('keeps a card click off the open while the card holds its poster', () => {
+    const el = renderPoster();
+
+    el.querySelector('.card-content')!.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+    );
+
+    expect(openFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('renderCard — one hover intent per card', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    vi.mocked(canHoverInput).mockReturnValue(true);
+    vi.mocked(canPrimaryHover).mockReturnValue(true);
+    for (const mock of [
+      setupCardHoverIntent,
+      setupHoverIntent,
+      subscribeCardHoverIntent,
+    ]) {
+      vi.mocked(mock).mockClear();
+    }
+  });
+
+  afterEach(() => {
+    vi.mocked(canHoverInput).mockReset();
+    vi.mocked(canPrimaryHover).mockReset();
+  });
+
+  // The poster reveal subscribes to the card's intent rather than running its own listeners beside it
+  it('wires a revealing poster card through the card intent alone', () => {
+    rendererFor(app).renderCard(
+      container(),
+      titledCardData(['note.title'], {
+        imageUrl: ['https://example.com/poster.png'],
+      }),
+      NOTE_ENTRY,
+      titledSettings({
+        imageFormat: 'poster',
+        imageProperty: 'note.image',
+        showFileImages: 'always',
+        interactToShowDetails: true,
+      })
+    );
+
+    expect(setupCardHoverIntent).toHaveBeenCalledTimes(1);
+    expect(subscribeCardHoverIntent).toHaveBeenCalledTimes(1);
+    expect(setupHoverIntent).not.toHaveBeenCalled();
   });
 });

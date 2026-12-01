@@ -190,10 +190,10 @@ body.theme-light
 /* One layout rule for all four formats. Absolute is required, not stylistic:
    .card-cover is padding-driven (height: 0 + padding-top) for cover-top, Grid
    cover-bottom in both trim modes, and Masonry top/bottom, so a static or
-   flex-centred SVG gets zero height and vanishes — which is why the img there is
+   flex-centered SVG gets zero height and vanishes — which is why the img there is
    absolutely positioned too. Percentages resolve against the padding box, and
    the SVG's default preserveAspectRatio scales the glyph to the shorter edge and
-   centres it. The width/height pair also overrides app.css's
+   centers it. The width/height pair also overrides app.css's
    `svg.svg-icon { width/height: var(--icon-size) }`, which applies to every
    setIcon output. Lucide strokes with currentColor, hence the color goes on
    the glyph rather than on the surface. */
@@ -219,7 +219,7 @@ body.theme-light
    the whole value drawn in it — any plain text that is not a link or URL,
    `🎉 🔥`, `★★★`, `★ Favorite` and `Favorite` alike, or an `html()` value's
    formatted text without its media, which shares this surface and its
-   `.image-emoji` class. Color is tested first at load time, then the icon
+   `.image-text` class. Color is tested first at load time, then the icon
    name, then an image reference, so this arm only ever sees a value none of
    the others claimed.
 
@@ -242,7 +242,7 @@ body.theme-light
    this by sizing an SVG on width/height percentages, which is why it needs only
    one element. */
 .dynamic-views {
-  .dynamic-views-image-emoji {
+  .dynamic-views-image-text {
     position: absolute;
     inset: 0;
     display: grid;
@@ -250,7 +250,7 @@ body.theme-light
     container-type: size;
   }
 
-  .dynamic-views-image-emoji > span {
+  .dynamic-views-image-text > span {
     /* One glyph matches the 55% the icon arm sizes its to, on cqmin rather than
        cqh or cqw so it scales to the shorter edge, as the SVG's default
        preserveAspectRatio does. The scale on that term is the emoji glyph
@@ -274,10 +274,10 @@ body.theme-light
        the text is wider than the box allows. */
     font-size: min(
       calc(55cqmin * var(--dynamic-views-emoji-scale, 1)),
-      calc(72cqw / var(--dynamic-views-image-emoji-advance, 1))
+      calc(72cqw / var(--dynamic-views-image-text-advance, 1))
     );
     /* The font the advance was measured in. */
-    font-family: var(--dynamic-views-image-emoji-font, inherit);
+    font-family: var(--dynamic-views-image-text-font, inherit);
     line-height: 1;
     color: var(--dynamic-views-image-icon-color);
     /* nowrap so the division is the only thing deciding the size, never a
@@ -310,7 +310,7 @@ body.theme-light
      draws at 15px, against 5.0px without the floor). 90% keeps a margin at the
      floor, where 100% ran edge to edge (measured 167.2 of 167.2px).
      Gated on the box being 120px wide, the query container being the
-     .dynamic-views-image-emoji box: on narrow side covers (Ratio down to 0.25,
+     .dynamic-views-image-text box: on narrow side covers (Ratio down to 0.25,
      Card size to 50) the floor cut values that draw whole without it
      (measured at 70.7px: `★ Favorite`, `In progress`, a date and `Reading
      list` cut; at 91.6px `html("<b>Reading list</b>")` and
@@ -320,13 +320,13 @@ body.theme-light
      values that fit there today. */
   @container (inline-size >= 120px) {
     :is(.card-cover, .card-poster, .card-backdrop)
-      > .dynamic-views-image-emoji
+      > .dynamic-views-image-text
       > span {
       font-size: max(
         1em,
         min(
           calc(55cqmin * var(--dynamic-views-emoji-scale, 1)),
-          calc(72cqw / var(--dynamic-views-image-emoji-advance, 1))
+          calc(72cqw / var(--dynamic-views-image-text-advance, 1))
         )
       );
     }

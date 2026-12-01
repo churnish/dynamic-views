@@ -21,11 +21,11 @@
   pointer-events: auto;
   /* Isolate from document: child transform changes won't trigger full-page style recalc */
   contain: strict;
-  /* Opt out of every default touch behaviour, as native does on `.lightbox-media` (app.css:8855). The gesture backend owns pan and zoom, so nothing here wants the browser's. Without it WebKit keeps its long-press image affordance alive: the press starts a system drag, fires the lift haptic, then aborts with no payload — a phantom native never has. `draggable="false"` alone does not stop it (odkb/ios-webkit-quirks.md, "Long-press image drag retargets on `draggable="false"`"); native sets that too, at element creation (app.js:97488), and still needs this. Line numbers read against Obsidian 1.14.2; re-resolve by string literal. */
+  /* Opt out of every default touch behavior, as native does on `.lightbox-media`. The gesture backend owns pan and zoom, so nothing here wants the browser's. Without it WebKit keeps its long-press image affordance alive: the press starts a system drag, fires the lift haptic, then aborts with no payload — a phantom native never has. `draggable="false"` alone does not stop it (odkb/ios-webkit-quirks.md, "Long-press image drag retargets on `draggable="false"`"); native's image carries that too and still needs this. */
   touch-action: none;
 }
 
-/* Native's `.lightbox-media` and `.media-wrapper` in one box: it fills the clone's padded content box and centres the image, which the gestures listen on and measure. */
+/* Native's `.lightbox-media` and `.media-wrapper` in one box: it fills the clone's padded content box and centers the image, which the gestures listen on and measure. */
 .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-media {
   position: relative;
   flex: 1 1 auto;
@@ -116,7 +116,7 @@ body.is-mobile
   opacity: 0;
 }
 
-/* `.is-dismissing` is on the clone for the whole of a drag-down dismiss or a pinch-to-close, added when the gesture arms and removed on spring-back. Native hides the titlebar for that window (app.css:8825) and kills the close button's opacity transition (app.css:8828) — see the close button rules below for the second. Line numbers read against Obsidian 1.14.2; re-resolve by string literal. */
+/* `.is-dismissing` is on the clone for the whole of a drag-down dismiss or a pinch-to-close, added when the gesture arms and removed on spring-back. Native hides the titlebar for that window and kills the close button's opacity transition — see the close button rules below for the second. */
 .dynamic-views-image-embed.is-zoomed.is-dismissing
   .dynamic-views-viewer-titlebar {
   opacity: 0;
@@ -166,7 +166,7 @@ body.is-mobile
   }
 }
 
-/* The press dim (`.clickable-icon.mobile-tap svg`). Obsidian's tap recogniser sets `mobile-tap` on a pressed `.tappable`, which the close button opts into; the hover opacity is 0.65 under `.is-mobile`, so this dims. */
+/* The press dim (`.clickable-icon.mobile-tap svg`). Obsidian's tap recognizer sets `mobile-tap` on a pressed `.tappable`, which the close button opts into; the hover opacity is 0.65 under `.is-mobile`, so this dims. */
 .dynamic-views-image-embed.is-zoomed
   .dynamic-views-viewer-close.mobile-tap
   .svg-icon {
@@ -215,7 +215,7 @@ body.is-mobile.is-floating-nav
   );
 }
 
-/* Native's iOS glass edge (`.is-mobile.is-floating-nav.is-ios .mod-raised:after`), verbatim through the wrapped variables. */
+/* Native's iOS glass edge (`.is-mobile.is-floating-nav.is-ios .mod-raised:after`), drawn through the wrapped variables. */
 body.is-mobile.is-floating-nav.is-ios
   .dynamic-views-image-embed.is-zoomed
   .dynamic-views-viewer-close::after {
@@ -240,7 +240,7 @@ body.is-phone .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-close {
   background: var(--raised, var(--dynamic-views-raised-background));
 }
 
-/* No drag-layer overrides here, deliberately. The previous rules raised `.workspace-drop-overlay` by redefining `--layer-dragged-item` as 51, which silently demoted Obsidian's drag ghost from the native 80 the `body` layer block gives it (app.css:2415) to below notices, menus and tooltips for as long as any image viewer was open. Line numbers read against Obsidian 1.13.6; re-resolve by symbol. */
+/* No drag-layer overrides here, deliberately. Raising `.workspace-drop-overlay` by redefining `--layer-dragged-item` as 51 silently demoted Obsidian's drag ghost from the native 80 the `body` layer block gives it to below notices, menus and tooltips for as long as any image viewer was open. */
 
 /* No focus ring on the source card while its image viewer is open. The clone takes focus on open, so this is reachable only by Tab escaping it back onto the card, whose ring would sit under the backdrop. Keyed on the card's own `viewer-active` rather than a body class, so toggling it restyles that card alone, never every card in the view; (0,4,1) beats the ring's (0,3,2) in _focus.scss. Resets to the card's own border rather than none, since `::after` is shared. */
 .dynamic-views .card.viewer-active:focus-visible::after {
@@ -289,7 +289,7 @@ body:not(.is-mobile) .dynamic-views-image-embed.is-zoomed img {
   cursor: grab;
 }
 
-/* Closed fist while a drag is panning. Native drives Obsidian's app-wide `is-grabbing` body class instead (app.js:97919), whose rule `body.is-grabbing *:not(.workspace-leaf-resize-handle)` (app.css:3282) restyles the whole document on every toggle — ~11ms per gesture at 60 cards. The clone covers the viewport, so scoping the identical cursor to it costs a recalc over the clone's own handful of elements. Keyed arms rather than a `*` descendant: that arm sat in Blink's universal bucket, so every element of every restyle anywhere paid a fast reject against it — 12,788 in one 100-card Grid re-render. `cursor` inherits, so only the descendants that declare their own cursor need an arm: the image (`grab` once pannable) and the close button. `!important` mirrors native's, and is needed to beat the `grab` above. Line numbers read against Obsidian 1.14.2; re-resolve by string literal. */
+/* Closed fist while a drag is panning. Native sets Obsidian's app-wide `is-grabbing` body class instead, whose rule `body.is-grabbing *:not(.workspace-leaf-resize-handle)` restyles the whole document on every toggle — ~11ms per gesture at 60 cards. The clone covers the viewport, so scoping the identical cursor to it costs a recalc over the clone's own handful of elements. Keyed arms rather than a `*` descendant: that arm sat in Blink's universal bucket, so every element of every restyle anywhere paid a fast reject against it — 12,788 in one 100-card Grid re-render. `cursor` inherits, so only the descendants that declare their own cursor need an arm: the image (`grab` once pannable) and the close button. `!important` mirrors native's, and is needed to beat the `grab` above. */
 .dynamic-views-image-embed.is-zoomed.is-grabbing,
 .dynamic-views-image-embed.is-zoomed.is-grabbing img,
 .dynamic-views-image-embed.is-zoomed.is-grabbing .dynamic-views-viewer-close {

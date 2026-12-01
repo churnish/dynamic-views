@@ -21,23 +21,31 @@ export interface ViewColorSetting {
   readonly stem: string;
   /** ViewDefaults key holding the preset — also names its option list in VALID_VIEW_VALUES */
   readonly key: PresetSettingKey;
-  /** ViewDefaults key holding the custom color; absent for dropdowns with no Custom option */
+  /** ViewDefaults key holding the custom color; absent for dropdowns with no Custom option, and its presence is what gives a setting its `colorCustomVar()` */
   readonly customKey?: CustomColorSettingKey;
-  /** Custom color variable. Stated rather than derived from the stem: cardBackgroundColor's stem is `card-background` but its variable is `--dynamic-views-card-background-color-custom`. */
-  readonly customVar?: string;
   /** ViewDefaults key naming the property a per-card color is read from; absent for dropdowns with no Property option */
   readonly propertyKey?: ColorPropertySettingKey;
-  /** Class marking a view whose Custom field holds a usable color, for arms that must not fire on an empty one. Custom is one value for the whole view, so the marker lands on the container, unlike the per-card `colorPropertyMarkerClass()`. */
-  readonly customMarkerClass?: string;
+  /** Whether the view carries `colorCustomMarkerClass()` while its Custom field holds a usable color, for arms that must not fire on an empty one. */
+  readonly marksCustom?: boolean;
 }
 
 /**
  * The per-card variable this setting's Property option writes.
  *
- * Derived rather than stated, unlike `customVar`: every name here follows the stem, and one derivation site keeps the writer, the clearer and the SCSS arms from disagreeing.
+ * Derived from the stem, as every color variable and marker here is: one derivation site keeps the writer, the clearer and the SCSS arms from disagreeing.
  */
 export function colorPropertyVar(setting: ViewColorSetting): string {
   return `--dynamic-views-${setting.stem}-property`;
+}
+
+/** The container variable this setting's Custom option writes its color to. */
+export function colorCustomVar(setting: ViewColorSetting): string {
+  return `--dynamic-views-${setting.stem}-custom`;
+}
+
+/** The class marking a view whose Custom field holds a usable color. Custom is one value for the whole view, so the marker lands on the container, unlike the per-card `colorPropertyMarkerClass()`. */
+export function colorCustomMarkerClass(setting: ViewColorSetting): string {
+  return `has-${setting.stem}-custom`;
 }
 
 /** The container class marking a view whose dropdown reads `property`. Not one of the exclusive preset classes: it sits beside the fallback preset's class, which paints every card the property leaves uncolored, and the Property arms gate on it together with the card's own marker. */
@@ -65,56 +73,48 @@ export const VIEW_COLOR_SETTINGS: readonly ViewColorSetting[] = [
     stem: 'title-color',
     key: 'titleColor',
     customKey: 'titleCustomColor',
-    customVar: '--dynamic-views-title-color-custom',
     propertyKey: 'titleColorProperty',
   },
   {
     stem: 'icon-color',
     key: 'iconColor',
     customKey: 'iconCustomColor',
-    customVar: '--dynamic-views-icon-color-custom',
     propertyKey: 'iconColorProperty',
   },
   {
     stem: 'subtitle-color',
     key: 'subtitleColor',
     customKey: 'subtitleCustomColor',
-    customVar: '--dynamic-views-subtitle-color-custom',
     propertyKey: 'subtitleColorProperty',
   },
   {
     stem: 'text-preview-color',
     key: 'textPreviewColor',
     customKey: 'textPreviewCustomColor',
-    customVar: '--dynamic-views-text-preview-color-custom',
     propertyKey: 'textPreviewColorProperty',
   },
   {
     stem: 'property-name-color',
     key: 'propertyNameColor',
     customKey: 'customPropertyNameColor',
-    customVar: '--dynamic-views-property-name-color-custom',
     propertyKey: 'propertyNameColorProperty',
   },
   {
     stem: 'property-value-color',
     key: 'propertyValueColor',
     customKey: 'customPropertyValueColor',
-    customVar: '--dynamic-views-property-value-color-custom',
     propertyKey: 'propertyValueColorProperty',
   },
   {
     stem: 'card-background',
     key: 'cardBackgroundColor',
     customKey: 'cardCustomBackgroundColor',
-    customVar: '--dynamic-views-card-background-color-custom',
     propertyKey: 'cardBackgroundColorProperty',
   },
   {
     stem: 'card-border-color',
     key: 'cardBorderColor',
     customKey: 'customBorderColor',
-    customVar: '--dynamic-views-card-border-color-custom',
     propertyKey: 'cardBorderColorProperty',
   },
   { stem: 'card-shadow', key: 'cardShadowDepth' },
@@ -122,9 +122,8 @@ export const VIEW_COLOR_SETTINGS: readonly ViewColorSetting[] = [
     stem: 'card-shadow-color',
     key: 'cardShadowColor',
     customKey: 'customShadowColor',
-    customVar: '--dynamic-views-card-shadow-color-custom',
     propertyKey: 'cardShadowColorProperty',
-    customMarkerClass: 'has-card-shadow-color-custom',
+    marksCustom: true,
   },
 ];
 
@@ -133,20 +132,14 @@ export const VIEW_BACKGROUND_SETTING: ViewColorSetting = {
   stem: 'view-background',
   key: 'viewBackgroundColor',
   customKey: 'viewCustomBackgroundColor',
-  customVar: '--dynamic-views-view-background-custom',
-  // The divider and end-of-view lines tint themselves from the view background,
-  // and an empty Custom field leaves that background transparent — deriving a
-  // line from it would make the line transparent too. The marker lets the tint
-  // rule require a background that actually exists.
-  customMarkerClass: 'has-view-background-custom',
+  // The divider and end-of-view lines tint themselves from the view background, and an empty Custom field leaves that background transparent — deriving a line from it would make the line transparent too. The marker lets the tint rule require a background that actually exists.
+  marksCustom: true,
 };
 
 /**
  * Every class this setting can carry, built once per setting object.
  *
- * The swap runs on every onDataUpdated() for ten settings, so deriving the
- * list inline would re-concatenate ~140 option strings per render even on the
- * passes that change nothing.
+ * The swap runs on every onDataUpdated() for ten settings, so deriving the list inline would re-concatenate ~140 option strings per render even on the passes that change nothing.
  */
 const classGroups = new Map<ViewColorSetting, readonly string[]>();
 
@@ -212,23 +205,19 @@ export function applyColorSetting(
   if (setting.propertyKey)
     el.classList.toggle(colorPropertyClass(setting), readsProperty);
 
-  if (!setting.customVar) return;
-  // Empty and unparseable are both rejected, for different reasons. An empty
-  // custom property substitutes as nothing, which makes `var(--x, fallback)`
-  // invalid rather than triggering the fallback. An unparseable one substitutes
-  // fine and poisons the consumer at computed-value time instead — which for the
-  // shadow tiers means no shadow at all rather than a wrong color. Screening
-  // both here lets every arm's declared fallback be what actually renders.
+  if (!setting.customKey) return;
+  // Empty and unparseable are both rejected, for different reasons. An empty custom property substitutes as nothing, which makes `var(--x, fallback)` invalid rather than triggering the fallback. An unparseable one substitutes fine and poisons the consumer at computed-value time instead — which for the shadow tiers means no shadow at all rather than a wrong color. Screening both here lets every arm's declared fallback be what actually renders.
   const candidate = paintedValue === 'custom' ? paintedCustom.trim() : '';
   const usable = isCssColor(candidate) ? candidate : '';
-  const current = el.style.getPropertyValue(setting.customVar);
+  const customVar = colorCustomVar(setting);
+  const current = el.style.getPropertyValue(customVar);
   if (usable) {
-    if (current !== usable) el.style.setProperty(setting.customVar, usable);
+    if (current !== usable) el.style.setProperty(customVar, usable);
   } else if (current) {
-    el.style.removeProperty(setting.customVar);
+    el.style.removeProperty(customVar);
   }
-  if (setting.customMarkerClass)
-    el.classList.toggle(setting.customMarkerClass, !!usable);
+  if (setting.marksCustom)
+    el.classList.toggle(colorCustomMarkerClass(setting), !!usable);
 }
 
 /** Each Property-capable setting's per-card variable and marker class, derived once: the override walk below runs per card on every render and every surgical update. */
@@ -247,12 +236,9 @@ const CARD_OVERRIDE_TARGETS: readonly {
 );
 
 /**
- * Write the per-card color overrides `data-transform` resolved, clearing any
- * the card no longer carries.
+ * Write the per-card color overrides `data-transform` resolved, clearing any the card no longer carries.
  *
- * Every Property-capable setting is walked rather than only the keys present,
- * because a surgical update reuses the card element: a variable left behind
- * from the previous data would keep painting after the property lost its value.
+ * Every Property-capable setting is walked rather than only the keys present, because a surgical update reuses the card element: a variable left behind from the previous data would keep painting after the property lost its value.
  *
  * Every variable travels with its marker class: the Property arms are gated on the marker as well as on the container's Property class, so a card whose property holds no color carries no marker and keeps the fallback preset the container paints every card with.
  */
@@ -271,11 +257,7 @@ export function applyCardColorOverrides(
 /**
  * Drop every class and variable this setting can carry.
  *
- * Teardown for the elements Obsidian owns and reuses for whatever view type
- * replaces this one. Walks the same option list applyColorSetting() adds from,
- * so the two can never disagree about what belongs to the setting — a prefix
- * strip cannot, because `dynamic-views-card-shadow-` also prefixes the shadow
- * color setting's classes and the hover-only toggle's class.
+ * Teardown for the elements Obsidian owns and reuses for whatever view type replaces this one. Walks the same option list applyColorSetting() adds from, so the two can never disagree about what belongs to the setting — a prefix strip cannot, because `dynamic-views-card-shadow-` also prefixes the shadow color setting's classes and the hover-only toggle's class.
  *
  * The Property class is removed beside that list, since applyColorSetting() toggles it outside it.
  */
@@ -285,6 +267,6 @@ export function clearColorSetting(
 ): void {
   for (const cls of classGroup(setting)) el.classList.remove(cls);
   if (setting.propertyKey) el.classList.remove(colorPropertyClass(setting));
-  if (setting.customMarkerClass) el.classList.remove(setting.customMarkerClass);
-  if (setting.customVar) el.style.removeProperty(setting.customVar);
+  if (setting.marksCustom) el.classList.remove(colorCustomMarkerClass(setting));
+  if (setting.customKey) el.style.removeProperty(colorCustomVar(setting));
 }

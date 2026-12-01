@@ -17,7 +17,7 @@ describe('getConfigBaseFile', () => {
   });
 
   // A ```base block is parsed from note text and never gets a file. Writing its
-  // config re-serialises the block into the user's Markdown, so the caller must
+  // config re-serializes the block into the user's Markdown, so the caller must
   // be able to tell this case apart from a resolution failure.
   it('returns null for a code block, which has no file', () => {
     expect(getConfigBaseFile(stub({ query: {} }))).toBeNull();

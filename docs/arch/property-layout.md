@@ -2,7 +2,7 @@
 title: Property layout system
 description: Property pairing, the CSS-only paired layout, placement above and below the title and the text preview, compact stacking, truncated values, the property name cap, the URL button's room beside a pair, and scroll gradients inside cards for both views.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # Property layout system
 
@@ -12,7 +12,7 @@ See also: [`odkb/webkit-compositor-constraints.md`](https://github.com/churnish/
 
 The property layout system arranges property rows inside Grid and Masonry cards. It decides which properties pair side by side, places the rows above or below the title and above or below the text preview, stacks pairs on narrow cards, and marks rows whose value overflows — with an edge fade, or with an ellipsis when truncation is on.
 
-Pair widths are pure CSS, chosen by the view's right-side property position: Column splits every pair's line into two equal halves, and Left and Right size each field to its value on a two-column grid. No JavaScript reads or allocates a property width. JavaScript runs at render time (pairing, the top/bottom split, structural classes), on card width changes (compact mode), and in the gradient passes, which read each row's overflow.
+Pair widths are pure CSS: every pair splits its line into two equal halves. No JavaScript reads or allocates a property width. JavaScript runs at render time (pairing, the top/bottom split, structural classes), on card width changes (compact mode), and in the gradient passes, which read each row's overflow.
 
 For the full row DOM (names, wrappers, value spans), see [card-dom-structure.md](card-dom-structure.md).
 
@@ -24,10 +24,10 @@ For the full row DOM (names, wrappers, value spans), see [card-dom-structure.md]
 | `src/bases/shared-renderer.ts` | `renderProperties()` (pairing walk, lead and body placement, top/bottom split, `.has-pairs`, empty-field handling), `rerenderProperties()`, `invertPairsFor()`, `leadNeeded()`, `syncResponsiveClasses()` and the card size observer (compact mode). |
 | `src/core/property-helpers.ts` | `computeInvertPairs()`, `shouldCollapseField()`, property type checks. |
 | `src/core/property-display.ts` | `parsePropertyList()` — comma-separated setting to `Set<string>`. |
-| `src/core/scroll-gradient.ts` | Gradient passes: the three gradient classes, the cut-link classes, and the record of cards a pass skipped while content-hidden. |
+| `src/core/scroll-gradient.ts` | Gradient passes: the three gradient classes, the cut-link classes, the record of cards a pass skipped while content-hidden, and `watchPropertyScrollGradients()`, the view's one listener for user scrolls of a row. |
 | `src/core/truncation-cut.ts` | `readCutLinkKind()` and `applyCutLinkKind()` — which link a truncated value's ellipsis cuts, written as a `cut-in-*` class. |
 | `src/core/constants.ts` | `COMPACT_BREAKPOINT`, `SCROLL_TOLERANCE`. |
-| `styles/_properties.scss` | Column's pair halves, the Left and Right pair grid and Right's mirrored field, unpaired rows beside pairs, compact stacking, the property name cap, truncation rules. |
+| `styles/_properties.scss` | Pair halves, unpaired rows beside pairs, compact stacking, the property name cap, truncation rules. |
 | `styles/card/_url-button.scss` | The URL button's reserve beside a marked first row or pair. |
 | `styles/_scroll-gradient.scss` | Edge-fade masks on `.property-value-wrapper`, switched off under truncation. |
 
@@ -98,7 +98,7 @@ For each unclaimed row `i` whose name is in `invertPairingSet`:
 
 ```ts
 {
-  items: Array<{ name; value; isDate?; fieldIndex; originalIndex }>;
+  items: VisibleProperty[]; // a property plus its fieldIndex and originalIndex
   paired: boolean;
 }
 ```
@@ -123,7 +123,7 @@ The Title property's place in the Properties menu decides which rows render abov
 - **Body sets**: every other set goes in the body by the text preview rule: `.card-properties-top` when every item's `originalIndex` is below `textPreviewIndex`, the text preview property's index in the card's rows, else `.card-properties-bottom`. With no text preview property, or one the card's list does not hold, `textPreviewIndex` is `-1` and every body set goes to the bottom.
 - **No lead**: `titleRow` places nothing; it only cuts pairing.
 - **The subtitle**: stays in `.card-title-block` beside the title; its own place decides nothing.
-- **Container classes**: Containers are created only when they receive a set, and removed again if they end up empty. All get `.names-above` when `propertyNames` is `'above'`, which widens the row gap from `--size-4-2` to `--size-4-3`.
+- **Container classes**: Containers are created only when they receive a set, and every set renders, so no container is left empty. All get `.names-above` when `propertyNames` is `'above'`, which widens the row gap from `--size-4-2` to `--size-4-3`.
 - **DOM order on re-render**: `rerenderProperties()` removes the lead's and the body's containers and re-runs `renderProperties()`, which appends them at the end of each. It then prepends each `.card-properties-top` to its container — the top rows are the first child in every layout, ahead of a stacked thumbnail too. It neither builds nor removes the lead, nor moves `.card-previews`, which is why a reorder across the title or the text preview takes the full render (see [config-reactivity.md](config-reactivity.md)). Both views' `updatePropertyOrder()` run `resyncCardStructure()` after it, since the rebuild destroys the row carrying the URL clearance mark.
 
 ### Empty fields
@@ -132,24 +132,13 @@ Every rendered field has content. `renderProperties()` drops a property before p
 
 ## Pair widths
 
-The stylesheet alone sizes pairs, from the view's right-side property position (`rightSidePropertyPosition`), which both container style writers put on the view container as `.dynamic-views-paired-property-{left|column|right}`. No class marks a pair as measured or pending, and nothing hides a pair before first paint.
+The stylesheet alone sizes pairs. No class marks a pair as measured or pending, and nothing hides a pair before first paint.
 
-| Position | Pair layout | Right-hand field |
-| --- | --- | --- |
-| Column (default) | Two equal halves: `.property-pair .property { flex: 1 1 0; max-width: 50% }`, inside a row flex container with `gap: var(--size-4-3)`. | Starts at the half line, name before value. |
-| Left | The grid split below, `justify-content: start`. | Sits right after the left field, name before value. |
-| Right | The grid split below, `justify-content: space-between`. | Sits against the card edge, mirrored: value, then inline name; a name above is right-aligned. |
-
-- **Grid split (Left, Right)**: `.property-pair` becomes `display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); column-gap: var(--size-4-3)`, and its fields drop the half cap (`max-width: none`). Each track may shrink to zero but grows only to its field's natural width, and the grid shares free space equally, freezing a track once its field fits. So:
-  - **Both fields fit**: each takes its natural width, with the free space after the pair (Left) or between the fields (Right).
-  - **One fits in half the line**: it takes its natural width, and the other takes the rest.
-  - **Both need more than half**: 50/50.
-- **Wide cards only**: The grid and mirror rules are scoped to `.card:not(.compact-mode)`, so a compact card stacks its pairs the same way in every position — names before values, left-aligned (see [Compact mode](#compact-mode)).
-- **Right-hand value under Right**: A value narrower than its field (a wider name above it) hugs the edge through `margin-left: auto` on `.property-value`, not `justify-content: flex-end` on the wrapper, which would push an overflowing value's start out of scroll reach; the margin collapses to 0 when the value overflows.
-- **Unpaired rows beside pairs**: Under Column, `.dynamic-views-paired-property-column .card:not(.compact-mode) .card-properties.has-pairs > .property { max-width: calc((100% - var(--size-4-3)) / 2) }` holds an unpaired row to the left half, the pair gap subtracted, so it lines up with the pairs in the same container. Left and Right pairs have no fixed half line, so an unpaired row beside them keeps the full width. The renderer adds `.has-pairs` to a container when it creates the first pair in it — a render-time class rather than a `:has()` selector, as card selectors require. Without the gate, every row would be held to half width with pairing off.
+- **Two equal halves**: `.property-pair .property { flex: 1 1 0; max-width: 50% }`, inside a row flex container with `gap: var(--size-4-3)`. The right-hand field starts at the half line, name before value.
+- **Unpaired rows beside pairs**: `.card:not(.compact-mode) .card-properties.has-pairs > .property { max-width: calc((100% - var(--size-4-3)) / 2) }` holds an unpaired row to the left half, the pair gap subtracted, so it lines up with the pairs in the same container. The renderer adds `.has-pairs` to a container when it creates the first pair in it — a render-time class rather than a `:has()` selector, as card selectors require. Without the gate, every row would be held to half width with pairing off.
 - **Inline names**: `.property.has-name-inline` lays the name and the wrapper out in a row with `gap: var(--size-2-2)`; the wrapper takes the remaining space (`flex: 1 1 0`). See [Property name cap](#property-name-cap) for the name's width.
 - **Names above**: `.property.has-name-above` stacks the name over the wrapper (`flex-direction: column`), and the name never scrolls.
-- **Alignment**: Every value but a Right-position right-hand one is left-aligned (`justify-content: flex-start` on `.pair-left .property-value` and on unpaired rows' `.property-value`).
+- **Alignment**: Every value is left-aligned: `.property-value` is a flex row at the default `justify-content`, which nothing overrides.
 
 ## Property name cap
 
@@ -160,7 +149,6 @@ A very long property name can no longer push its value off the card or run under
   - **(0,4,0)**: it must outrank the Open files from title rule in `_text-selection.scss` (`width: fit-content; max-width: 100%`, (0,3,0)), or the cap never arrives in that mode.
   - **`overflow-x: clip`, not `hidden`**: a hidden box is a scroll container, and a selection drag scrolled the name sideways. Inline axis only: clipping both axes cut ink above and below the line box (`﷽`, Tibetan stacks, stacked combining marks).
   - **`dir="auto"`**: `renderPropertyContent()` builds the label with it, so a right-to-left name in the row's `direction: ltr` keeps its start and the ellipsis cuts its end in Chromium and WebKit alike. `unicode-bidi: plaintext` alone fixes Chromium only.
-- **Left and Right pairs**: their fields are sized to their content (`minmax(0, max-content)`), and a percentage cap applies after that sizing, so 80% cut names that fit. Under those positions on a wide card the label drops the cap and shrinks to its field instead (`max-width: none; flex-shrink: 1; min-width: 0`, (0,6,0)): ordinary names keep their width, and a long name ends 4px short of its field's edge. A name longer than its whole field still leaves the value's wrapper 0px wide.
 - **Names above**: `.property.has-name-above .property-name-above` takes at most the whole row (`max-width: 100%; overflow-x: clip`), so the name rule's `text-overflow: ellipsis` shows. Right-to-left names above lose their start at the clip, as before the cap.
 - **Readers**: colors, hover, text selection and the poster clip's `TEXT_TARGET_SELECTOR` select the label itself, and are unchanged.
 
@@ -169,8 +157,8 @@ A very long property name can no longer push its value off the card or run under
 The card's first visible element reserves room beside the URL button (see [card-dom-structure.md](card-dom-structure.md#structural-content-classes) for the marks). For rows ([_url-button.scss](../../styles/card/_url-button.scss)):
 
 - **Unpaired row** (`url-clear`): `.property` is `direction: ltr` but its container follows the card, so the row is narrowed by the reserve and set to the container's start (`width: calc(100% - reserve); align-self: flex-start`).
-- **Pair** (`url-clear-pair`): the pair inherits the card's direction and takes the reserve as `padding-inline-end`. Under Column on a wide card, `.pair-left` takes `flex: 0 0 calc((100% + reserve - var(--size-4-3)) / 2)`, so the marked pair's half line matches the pairs below it, and both fields drop the half cap.
-- **Column-capped row**: an unpaired row beside pairs is already capped to the left half, away from the button, so a marked one keeps its width.
+- **Pair** (`url-clear-pair`): the pair inherits the card's direction and takes the reserve as `padding-inline-end`. On a wide card, `.pair-left` takes `flex: 0 0 calc((100% + reserve - var(--size-4-3)) / 2)`, so the marked pair's half line matches the pairs below it, and both fields drop the half cap.
+- **Half-capped row**: an unpaired row beside pairs is already capped to the left half, away from the button, so a marked one keeps its width.
 - **Block reserve**: at phone sizes a marked row or pair is at least as tall as the button's box reaches (32px), so the next element starts below it, and `flex-wrap: wrap; align-content: flex-start` keeps its single line packed at the top with its own centering.
 - **Zeroed** where the corner is on an image, through the two reserve variables.
 
@@ -189,8 +177,8 @@ The card's first visible element reserves room beside the URL button (see [card-
 
 - **Unconditional stacking**: `.card.compact-mode .property-pair` switches to `flex-direction: column; flex-wrap: nowrap`, with the container's `--size-4-2` gap. Every pair in a compact card stacks.
 - **Full-width fields**: `.card.compact-mode .property-pair .property` gets `width: auto !important; max-width: 100% !important`, overriding the halves.
-- **Unpaired rows**: Column's `.has-pairs` half-width rule is scoped to `.card:not(.compact-mode)`, so stacked cards have no halves to line up with.
-- **Settings visibility**: `showPropertiesSideBySide` and `invertPairingForProperty` are hidden (`sideBySideHidden()` in `settings-schema.ts`) when the view shows at most one property outside the text roles (`getDisplayablePropertyCount()`), or when `pairsAlwaysStack()` finds the card size, minimum columns and card gap keep every card at or below the breakpoint at every pane width. `rightSidePropertyPosition` sits below them, since a row revealed above the invert field while typing in it would push the field down, and hides in the same cases plus one (`pairPositionHidden()`): side by side off with `invertPairingForProperty` naming no property, read through `parsePropertyList()` as the renderer reads it, since no pair can form then.
+- **Unpaired rows**: The `.has-pairs` half-width rule is scoped to `.card:not(.compact-mode)`, so stacked cards have no halves to line up with.
+- **Settings visibility**: `showPropertiesSideBySide` and `invertPairingForProperty` are hidden (`sideBySideHidden()` in `settings-schema.ts`) when the view shows at most one property outside the text roles (`getDisplayablePropertyCount()`), or when `pairsAlwaysStack()` finds the card size, minimum columns and card gap keep every card at or below the breakpoint at every pane width.
 
 ## Scroll gradients
 
@@ -209,7 +197,7 @@ Edge state compares `scrollLeft` against `SCROLL_TOLERANCE = 1` (px). `setGradie
 ### Passes
 
 - **Batch passes**: `initializeScrollGradients(container)` and `initializeScrollGradientsForCards(cards)` both feed `initializeGradientFields()`, which reads every field (wrapper width, content `scrollWidth`, `scrollLeft`, and under truncation the cut-link rects) before writing any class — one forced layout per pass.
-- **User scroll**: `setupScrollGradients()`, called at the end of `renderProperties()`, attaches a scroll listener to each field's wrapper that runs `updateScrollGradient(field)` at most once per animation frame. This per-field path writes the gradient class only.
+- **User scroll**: `watchPropertyScrollGradients(containerEl)`, registered once per view in `CardViewShared.registerSharedListeners()` and removed at unload, puts one capturing `scroll` listener on the view container. `scroll` does not bubble, but its capture phase passes the container, so the listener sees every row's wrapper scroll; it ignores any other target (title, subtitle and poster body keep listeners of their own). The fields scrolled since the last frame run `updateScrollGradient(field)` together in the next frame, each once, from the container's current window, which follows the view into a popout; a frame left pending in the window the view left is canceled and requested again in the new one. This per-field path writes the gradient class only. A card mount wires nothing: a listener per row would cost a query per row and a listener with its closures on every mount, scroll-time mounts included, and most would never fire, since with truncation on a row's wrapper is not a scroll container and a checkbox's never is.
 - **Skipped fields**: A field whose wrapper or content reads zero width is left as it is, so invalid reads never clear an existing fade.
 
 ### When a batch pass runs
@@ -223,7 +211,6 @@ Edge state compares `scrollLeft` against `SCROLL_TOLERANCE = 1` (px). `setGradie
 | Pane resize | Grid: `syncResponsiveClasses()` then `initializeScrollGradients()`, on a column change and in a frame after a same-column width change. Masonry: `initializeScrollGradientsForCards()` a frame after the post-resize correction. |
 | Reveal of a recorded card | Both views' `syncVirtualScroll()` and keyboard navigation — see the invariants. |
 | `truncateLongProperties` toggle | `initializeScrollGradients()` on the view container, since truncation changes no card width and no other pass would re-read which rows overflow. |
-| `rightSidePropertyPosition` change | Both views' `onDataUpdated()` diff `readPairedPropertyPosition()` across `applyCssOnlySettings()` and run `initializeScrollGradients()` on the view container when it moved. The change is CSS-only, so no render follows to re-read which rows overflow; the pass runs in the same task as the class swap, whose new field widths its layout read already sees. |
 | Property image load or failure | `flushImageChanges()`: one `initializeScrollGradientsForCards()` a frame later over every card whose row image loaded after render or failed and became text, an `img` inside an `html()` value included (its `load` queues the card the same way). A card in a hidden tab is held for `refreshImageChangesWhileHidden()`, which both views call when the pane returns from zero width. See [image-loading.md](image-loading.md#property-images). |
 | Parked picture returned | The unpark pass, which `flushImageChanges()` runs first in the same frame: `initializeScrollGradientsForCards()` over the cards whose parked picture returned, after their responsive pass, clamp and poster clip, and the property-row pass then skips them. A card in a hidden tab waits in a third held set, `unparkedCardsWhileHidden`, which `refreshImageChangesWhileHidden()` returns with the other two. See [image-loading.md](image-loading.md#unpark-pass-rununparkpass). |
 
@@ -242,8 +229,7 @@ The `truncateLongProperties` plugin setting (**Truncate long properties**) write
 | --- | --- | --- | --- |
 | `.property-pair` | Pair wrapper | Renderer | Two fields in one row. |
 | `.pair-left`, `.pair-right` | Field | Renderer | Position within the pair. |
-| `.dynamic-views-paired-property-{left\|column\|right}` | View container (`.dynamic-views`) | `applyViewContainerStyles()`, `applyCssOnlySettings()` | The right-side property position, which picks the pair layout. |
-| `.has-pairs` | `.card-properties` | Renderer | The container holds a pair; under Column, unpaired rows hold to the left half. |
+| `.has-pairs` | `.card-properties` | Renderer | The container holds a pair; its unpaired rows hold to the left half. |
 | `.names-above` | `.card-properties` | Renderer | Names render above values; wider row gap. |
 | `.compact-mode` | Card | `syncResponsiveClasses()`, card size observer | Card narrower than `COMPACT_BREAKPOINT`; pairs stack. |
 | `.scroll-gradient-*` | Wrapper | Gradient passes | Which edge fades. |
@@ -261,7 +247,6 @@ The `truncateLongProperties` plugin setting (**Truncate long properties**) write
 | --- | --- | --- | --- |
 | `propertyNames` | `'hide' \| 'inline' \| 'above'` | `'inline'` | Renderer (name elements, `.names-above`), `shouldCollapseField()`, CSS. |
 | `showPropertiesSideBySide` | `boolean` | `false` | Renderer (pairing walk). |
-| `rightSidePropertyPosition` | `'left' \| 'column' \| 'right'` | `'column'` | View container class through the CSS fast path, no re-render; see [Pair widths](#pair-widths). |
 | `invertPairingForProperty` | `string` | `''` | Renderer via `parsePropertyList()` and `computeInvertPairs()`. A non-empty value also disables both views' property-reorder fast path, since it makes pairing depend on position. |
 | `textPreviewProperty` | `string` | `''` | Renderer (top/bottom split, a pairing cut, and whether the text preview sits in the lead). |
 | `titleProperty` | `string` | `''` | Its place in the order: `CardData.titleRow` (`titleSplitRow()`), the lead and a pairing cut. |
@@ -274,7 +259,7 @@ The `truncateLongProperties` plugin setting (**Truncate long properties**) write
 
 ## Invariants
 
-1. **Pair widths are CSS only.** No code reads or writes a property width. Column's equal halves come from `flex: 1 1 0; max-width: 50%`, and Left and Right's split from the two-column `minmax(0, max-content)` grid, so a pair needs no measurement pass after insert, resize, reveal or a position change, and paints at its final width on first paint.
+1. **Pair widths are CSS only.** No code reads or writes a property width. The equal halves come from `flex: 1 1 0; max-width: 50%`, so a pair needs no measurement pass after insert, resize or reveal, and paints at its final width on first paint.
 2. **Pairing classes are render-time.** `.has-pairs` is written by the renderer as it builds the rows, never derived with `:has()`, which would invalidate upward across every card.
 3. **Compact mode reads the rounded border box.** Both writers compare `offsetWidth` (or the observer entry's border-box width, rounded the same way) against the breakpoint. Comparing the content-box `contentRect.width` instead disagrees at boundary widths and toggles the class in a loop.
 4. **Gradient passes never read a content-hidden card.** A dimension read there forces layout of a subtree the browser skipped and raises Chromium's `content-visibility` warning. `initializeScrollGradients()`, `initializeScrollGradientsForCards()` and `updateScrollGradient()` skip such a card and record it in a `WeakSet` that `hasStaleScrollGradients()` reads; `initializeScrollGradientsForCards()` clears every card it reads.

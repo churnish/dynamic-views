@@ -3,10 +3,13 @@
  */
 
 import { FRAME_STEP_ANIMATION_MS } from '../constants';
-import { setupHoverIntent } from '../hover-and-touch';
-import { brokenImageUrls, markImageBroken } from '../image-loader';
-import { firstUnbrokenIndex } from '../viewer-navigation';
-import { heldFrame, slideElementsOf, type SlideElements } from './frame-state';
+import { subscribeCardHoverIntent } from '../hover-and-touch';
+import {
+  brokenImageUrls,
+  markImageBroken,
+  type ReserveRefill,
+} from '../image-loader';
+import { HIDDEN_CLASS, heldFrame, roleElements } from './frame-state';
 import {
   focusFrame,
   releaseFocus,
@@ -15,9 +18,9 @@ import {
   type PreloadState,
 } from './preload';
 import {
-  stepClassesFor,
+  createFrameStepAnimation,
+  firstUnbrokenIndex,
   stepFromShownFrame,
-  swapFrameRoles,
   type FrameNeighbors,
 } from './steps';
 
@@ -31,6 +34,8 @@ const WHEEL_SWIPE_THRESHOLD = 5; // Accumulated deltaX to trigger navigation
 const WHEEL_GESTURE_GAP_MS = 150; // Quiet period fallback to detect gesture end
 const TOUCH_SWIPE_THRESHOLD = 30; // Distance to trigger navigation
 const SWIPE_DETECT_THRESHOLD = 16; // Movement before a touch's direction is decided — aligns with platform paging slop
+// Added to the slide's duration before a failed incoming frame's move-on, so the exit keyframes finish before the next slide starts over them
+const MOVE_ON_MARGIN_MS = 50;
 
 // Gesture boundary detection via peak + decay phase: After navigating, track peak |deltaX|. Enter "decay" when |dX| drops below peak × DECAY_RATIO. After DECAY_MIN_EVENTS in decay, detect new gesture when |dX| rises to ≥ decay minimum × RESUME_RATIO and ≥ RESUME_DELTA.
 // Brief dips (< DECAY_MIN_EVENTS) are ignored as fluctuations in sustained swipes.
@@ -41,8 +46,10 @@ const WHEEL_RESUME_DELTA = 15;
 
 /** What `createSlideNavigator` drives: a Slide cover's live image set, its two frame elements, and the renderer's hooks. */
 export interface SlideNavigatorOptions {
-  /** Mutable array — spliced by the preload state's onBroken when a background prefetch finds a frame broken. A frame this navigator showed raw that then fails is marked broken by its own listeners instead, never spliced. */
+  /** Mutable array — refilled or spliced by the preload state's onBroken when a background prefetch finds a frame broken. A frame this navigator showed raw that then fails is marked broken by its own listeners instead, and gives its slot to `refill`'s picture, never spliced. */
   imageUrls: string[];
+  /** The surface's refill, shared with its preload broken handler so the two keep one bound. */
+  refill?: ReserveRefill;
   /** The image embed holding the two frame elements, which the navigator re-reads by role on every use: a finished slide swaps the roles. */
   imageEmbed: HTMLElement;
   /** Listener and timer cleanup signal. */
@@ -90,28 +97,23 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
     imageEmbed,
     signal,
     preloadState,
+    refill,
     onSlideChange,
     onAnimationComplete,
     onAllFailed,
   } = opts;
   const animationDuration = opts.animationDuration ?? FRAME_STEP_ANIMATION_MS;
-  // Never cached: a finished slide swaps the two frame elements' roles
-  const getElements = (): SlideElements | null => slideElementsOf(imageEmbed);
 
   // The frame on screen's index as of the last step — only the fallback a step starts from once the set no longer holds that frame, nor either of its neighbors
   let currentIndex = 0;
   // The entries either side of the frame on screen when it was shown. A splice below that frame shifts currentIndex, never these, so they are what places it once it is spliced out.
   let currentNeighbors = neighborsAt(imageUrls, 0);
-  let isAnimating = false;
   let lastWrapFromFirstTimestamp: number | null = null;
 
   // Track all pending timeouts for consolidated cleanup on abort
   const pendingTimeouts = new Set<number>();
 
-  // Track active animation state for cancel-and-restart
-  let activeAnimationTimeout: number | null = null;
-  let activeExitClass = '';
-  let activeEnterClass = '';
+  // The running slide's target, which becomes the frame on screen once it finishes
   let activeNewIndex = 0;
   let activeNeighbors: FrameNeighbors | null = null;
 
@@ -143,43 +145,23 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
     if (pendingMoveOn === null) return;
     window.clearTimeout(pendingMoveOn.timeoutId);
     pendingTimeouts.delete(pendingMoveOn.timeoutId);
-    pendingMoveOn.hiddenEl.removeClass('dynamic-views-hidden');
+    pendingMoveOn.hiddenEl.classList.remove(HIDDEN_CLASS);
     pendingMoveOn = null;
   };
 
-  /**
-   * Finishes the current animation immediately: removes classes, swaps image roles,
-   * updates state. Called by normal timeout completion, cancel-and-restart, and abort.
-   */
-  const finishAnimation = () => {
-    if (!isAnimating) return;
-
-    const els = getElements();
-    if (!els) {
-      isAnimating = false;
-      return;
-    }
-
-    // Clear the animation timeout
-    if (activeAnimationTimeout !== null) {
-      window.clearTimeout(activeAnimationTimeout);
-      activeAnimationTimeout = null;
-    }
-
-    swapFrameRoles(els.currImg, els.nextImg, activeExitClass, activeEnterClass);
+  // Finished on its timer, by cancel-and-restart, and on abort
+  const animation = createFrameStepAnimation(imageEmbed, (outgoing) => {
     // The swap emptied the outgoing element, so the frame it held takes its listeners and any hidden state with it
-    dropFrameListeners(els.currImg);
-    els.currImg.removeClass('dynamic-views-hidden');
-
+    dropFrameListeners(outgoing);
+    outgoing.classList.remove(HIDDEN_CLASS);
     currentIndex = activeNewIndex;
     currentNeighbors = activeNeighbors;
-    isAnimating = false;
-  };
+  });
 
   signal.addEventListener(
     'abort',
     () => {
-      finishAnimation();
+      animation.finish();
       pendingTimeouts.forEach(clearTimeout);
       pendingTimeouts.clear();
       for (const controller of frameListeners.values()) controller.abort();
@@ -191,6 +173,15 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
   // Whether no frame is left to show. Read from the global broken set, keyed by URL so a splice cannot shift it, and written by every failure path — the ones that never tell the navigator too, such as a preload download or the image viewer.
   const isExhausted = (): boolean =>
     imageUrls.every((url) => brokenImageUrls.has(url));
+
+  // Marks a frame this navigator showed as broken, and gives its slot to the next picture the note holds. With nothing to refill from, it stays a mark the skip loop passes and is never spliced. Before isExhausted and the single-image count, which then read the picture that took the slot.
+  const markShownBroken = (url: string): void => {
+    markImageBroken(url);
+    const index = imageUrls.indexOf(url);
+    if (index === -1) return;
+    const replacement = refill?.(imageUrls) ?? null;
+    if (replacement !== null) imageUrls[index] = replacement;
+  };
 
   // Runs onSlideChange once the frame an element was just given has loaded
   const notifyOnLoad = (
@@ -221,17 +212,19 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
         if (signal.aborted) return;
         // Only this frame's own failure counts, not the error a cleared or reassigned src fires
         if (heldFrame(el) !== url) return;
-        markImageBroken(url);
+        markShownBroken(url);
         if (isExhausted()) {
           onAllFailed?.();
           return;
         }
         // A slide is taking this frame off screen, and the frame it brings in is the one the user stepped to: stepping on in place would overwrite that frame with the one after it
-        if (isAnimating && getElements()?.currImg === el) return;
-        el.addClass('dynamic-views-hidden');
+        if (animation.isAnimating && roleElements(imageEmbed)?.currImg === el)
+          return;
+        el.classList.add(HIDDEN_CLASS);
         navigateFrame(direction, honorGestureDirection, true, false);
       },
-      { once: true, signal: frameSignal }
+      // Not `once`: an error the element's emptied src fires before this frame's source arrives would use the listener up, and the guard above already turns it away. The frame's own controller removes it.
+      { signal: frameSignal }
     );
   };
 
@@ -249,11 +242,9 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
     cancelPendingMoveOn();
 
     // Cancel-and-restart: snap current animation to end state
-    if (isAnimating) {
-      finishAnimation();
-    }
+    animation.finish();
 
-    const elements = getElements();
+    const elements = roleElements(imageEmbed);
     if (!elements) return;
 
     // From the frame on screen, not currentIndex: the set is spliced in place as frames prove broken, and a stored index goes stale with every splice before it. Navigation always wraps.
@@ -283,7 +274,7 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
 
     // Hide the Slide cover's controls when only 1 valid image remains
     if (imageUrls.filter((url) => !brokenImageUrls.has(url)).length <= 1) {
-      elements.imageEmbed.parentElement?.addClass('multi-image-single');
+      imageEmbed.parentElement?.classList.add('multi-image-single');
     }
 
     const { currImg, nextImg } = elements;
@@ -308,7 +299,6 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
       return;
     }
 
-    isAnimating = true;
     activeNewIndex = newIndex;
     activeNeighbors = newNeighbors;
 
@@ -317,28 +307,28 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
     // Notify about slide change. Armed here, past the skip branch: a step that shows its frame in place never loads this element, so a notice armed on it waited for the next slide's load and fired beside that slide's own.
     notifyOnLoad(nextImg, frameSignal);
 
-    // A failed incoming frame: hide it, let the slide finish, then move on without claiming. `loadFailed` records a load that failed here; a download found broken is already in brokenImageUrls, which the skip loop reads.
+    // A failed incoming frame: hide it, let the slide finish, then move on without claiming. `loadFailed` records a load that failed here; a download found broken is already in brokenImageUrls, which the skip loop reads, and its slot was refilled by the preload broken handler that reported it.
     const moveOnFromIncoming = (loadFailed: boolean): void => {
-      if (loadFailed) markImageBroken(newUrl);
+      if (loadFailed) markShownBroken(newUrl);
       if (isExhausted()) {
-        isAnimating = false;
+        animation.halt();
         onAllFailed?.();
         return;
       }
       // The failure landed after a newer step began, which already left this frame: a move-on would step on from that step's target
       if (step !== stepsStarted) return;
 
-      nextImg.addClass('dynamic-views-hidden');
+      nextImg.classList.add(HIDDEN_CLASS);
 
-      // After animation completes, try to advance to next slide. Leaves isAnimating alone: forcing it off let a second slide start over a running one without finishing it, and the timer left over cut a later slide short.
+      // After animation completes, try to advance to next slide. Leaves the slide running: forcing it off let a second slide start over a running one without finishing it, and the timer left over cut a later slide short.
       const timeoutId = window.setTimeout(() => {
         pendingTimeouts.delete(timeoutId);
         pendingMoveOn = null;
         if (!signal.aborted) {
-          nextImg.removeClass('dynamic-views-hidden');
+          nextImg.classList.remove(HIDDEN_CLASS);
           navigateFrame(direction, honorGestureDirection, false, false);
         }
-      }, animationDuration + 50);
+      }, animationDuration + MOVE_ON_MARGIN_MS);
       pendingTimeouts.add(timeoutId);
       pendingMoveOn = { timeoutId, hiddenEl: nextImg };
     };
@@ -352,7 +342,8 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
         if (heldFrame(nextImg) !== newUrl) return;
         moveOnFromIncoming(true);
       },
-      { once: true, signal: frameSignal }
+      // Not `once`: the error the outgoing element's emptied src fires when a step finishes the slide before it would use the listener up while this frame waits on a preload slot, leaving its own failure unheard. The guard above turns that one away, and the frame's own controller removes the listener.
+      { signal: frameSignal }
     );
 
     if (userInitiated) {
@@ -398,29 +389,14 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
 
     // Normal: next=left, prev=right. Last→first wrap: reverse direction
     const slideLeft = direction === 1 && !isWrapToFirst;
-    ({ exitClass: activeExitClass, enterClass: activeEnterClass } =
-      stepClassesFor(slideLeft));
-
-    currImg.classList.add(activeExitClass);
-    nextImg.classList.add(activeEnterClass);
-
-    // A timer still held here belongs to an earlier slide, and left armed it would finish this one partway through
-    if (activeAnimationTimeout !== null) {
-      window.clearTimeout(activeAnimationTimeout);
-    }
-    activeAnimationTimeout = window.setTimeout(() => {
-      activeAnimationTimeout = null;
-      if (signal.aborted) return;
-
-      finishAnimation();
-
-      onAnimationComplete?.();
-    }, animationDuration);
+    animation.start(currImg, nextImg, slideLeft, animationDuration, () =>
+      onAnimationComplete?.()
+    );
   };
 
   // Reset to first slide (called when view becomes visible)
   const reset = () => {
-    if (isAnimating) return;
+    if (animation.isAnimating) return;
     // The first frame not marked broken, through the stepper the touch swipe's reset runs too
     const resetIndex = firstUnbrokenIndex(0, 1, imageUrls, (url) =>
       brokenImageUrls.has(url)
@@ -433,7 +409,7 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
     currentNeighbors = neighborsAt(imageUrls, resetIndex);
     lastWrapFromFirstTimestamp = null;
     releaseFocus(preloadState);
-    const elements = getElements();
+    const elements = roleElements(imageEmbed);
     if (!elements) return;
     const { currImg } = elements;
     const resetUrl = imageUrls[resetIndex];
@@ -454,7 +430,7 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
     navigateFrame(direction, honorGestureDirection, skipAnimation, true);
 
   // The first frame, which the renderer showed before this navigator existed
-  const initialElements = getElements();
+  const initialElements = roleElements(imageEmbed);
   if (initialElements && imageUrls.length > 0) {
     const { currImg } = initialElements;
     watchShownFrame(currImg, imageUrls[0], 1, false, listenForFrame(currImg));
@@ -464,9 +440,9 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
 }
 
 /**
- * Setup swipe gestures for the Slide navigator
+ * The wheel and touch gestures that drive a Slide cover's navigator.
  *
- * `requiresHoverIntent` is whether wheel gestures must wait for hover intent — `canHover()`, true on hover-capable devices, which the renderer reads once per render rather than per card.
+ * `requiresHoverIntent` is whether wheel gestures must wait for the card's hover intent (`setupCardHoverIntent`), which the wheel listener subscribes to — `canHover()`, true on hover-capable devices, which the renderer reads once per render rather than per card.
  */
 export function setupSwipeGestures(
   coverEl: HTMLElement,
@@ -478,28 +454,23 @@ export function setupSwipeGestures(
   let accumulatedDeltaX = 0;
   let lastDeltaX = 0;
   let navigatedThisGesture = false;
-  let gestureResetTimeout: number | null = null;
+  // When the last horizontal wheel event arrived, so the next one can tell a quiet gap ended the gesture — compared at that event rather than timed, since only the next event acts on it
+  let lastWheelTime = -Infinity;
   // Peak + decay tracking for gesture boundary detection
   let peakSinceNav = 0;
   let inDecayPhase = false;
   let decayEventCount = 0;
   let minSinceDecay = Infinity;
 
-  const resetGestureState = () => {
+  // Every gesture boundary starts here. lastDeltaX is left alone, so a new gesture in the other direction still reads as a direction change.
+  const resetWheelGesture = () => {
+    accumulatedDeltaX = 0;
+    navigatedThisGesture = false;
     peakSinceNav = 0;
     inDecayPhase = false;
     decayEventCount = 0;
     minSinceDecay = Infinity;
   };
-
-  // Clean up gesture timeout on abort
-  signal.addEventListener(
-    'abort',
-    () => {
-      if (gestureResetTimeout) window.clearTimeout(gestureResetTimeout);
-    },
-    { once: true }
-  );
 
   const onWheel = (e: WheelEvent) => {
     // Ignore predominantly vertical scrolling
@@ -508,19 +479,14 @@ export function setupSwipeGestures(
     const deltaX = e.deltaX;
     const absDelta = Math.abs(deltaX);
 
-    // Quiet period: no wheel events for 150ms = gesture ended
-    if (gestureResetTimeout) window.clearTimeout(gestureResetTimeout);
-    gestureResetTimeout = window.setTimeout(() => {
-      accumulatedDeltaX = 0;
-      navigatedThisGesture = false;
-      resetGestureState();
-      gestureResetTimeout = null;
-    }, WHEEL_GESTURE_GAP_MS);
+    // Quiet period: a gap longer than WHEEL_GESTURE_GAP_MS since the last event ended the gesture
+    if (e.timeStamp - lastWheelTime > WHEEL_GESTURE_GAP_MS) resetWheelGesture();
+    lastWheelTime = e.timeStamp;
 
     // Track peak |deltaX| since last navigation
     if (absDelta > peakSinceNav) peakSinceNav = absDelta;
 
-    // Decay phase detection: |deltaX| dropped below 30% of peak
+    // Decay phase detection: |deltaX| dropped below WHEEL_DECAY_RATIO of the peak
     const decayThreshold = peakSinceNav * WHEEL_DECAY_RATIO;
     if (!inDecayPhase && navigatedThisGesture && absDelta < decayThreshold) {
       inDecayPhase = true;
@@ -544,20 +510,14 @@ export function setupSwipeGestures(
         absDelta >= minSinceDecay * WHEEL_RESUME_RATIO &&
         absDelta >= WHEEL_RESUME_DELTA
       ) {
-        accumulatedDeltaX = 0;
-        navigatedThisGesture = false;
-        resetGestureState();
+        resetWheelGesture();
       }
     }
 
     // Direction change within a gesture is always intentional
     const directionChanged =
       lastDeltaX !== 0 && Math.sign(deltaX) !== Math.sign(lastDeltaX);
-    if (directionChanged) {
-      accumulatedDeltaX = 0;
-      navigatedThisGesture = false;
-      resetGestureState();
-    }
+    if (directionChanged) resetWheelGesture();
 
     lastDeltaX = deltaX;
     accumulatedDeltaX += deltaX;
@@ -584,29 +544,18 @@ export function setupSwipeGestures(
       coverEl.removeEventListener('wheel', onWheel);
       wheelAttached = false;
       // Nothing accumulated in this hover session may leak into the next accepted gesture
-      accumulatedDeltaX = 0;
-      navigatedThisGesture = false;
+      resetWheelGesture();
       lastDeltaX = 0;
-      if (gestureResetTimeout) {
-        window.clearTimeout(gestureResetTimeout);
-        gestureResetTimeout = null;
-      }
-      resetGestureState();
+      lastWheelTime = -Infinity;
     };
-    setupHoverIntent(
-      cardEl,
-      () => {
+    subscribeCardHoverIntent(cardEl, {
+      onActivate: () => {
         if (wheelAttached || signal.aborted) return;
         coverEl.addEventListener('wheel', onWheel);
         wheelAttached = true;
       },
-      () => {
-        // The open image viewer's overlay fires pointerleave on a card the pointer never left. The card-level hover source in shared-renderer.ts survives it for the same reason, so a wheel gesture right after the image viewer closes still navigates.
-        if (cardEl.classList.contains('viewer-active')) return;
-        detachWheel();
-      },
-      signal
-    );
+      onDeactivate: detachWheel,
+    });
     signal.addEventListener('abort', detachWheel, { once: true });
   } else {
     // Touch-primary devices (hover: none) skip the gate — there is no persistent cursor for a card to scroll under
@@ -616,16 +565,22 @@ export function setupSwipeGestures(
   // Touch swipes on a desktop touchscreen. Slide never renders on mobile, so nothing here needs to keep Obsidian's mobile sidebar swipe out.
   let touchStartX = 0;
   let touchStartY = 0;
+  // The finger the swipe follows, the first to land: a second finger can replace touches[0], and must not move the start point the swipe measures from
+  let touchId: number | null = null;
   let touchNavigated = false;
-  let isHorizontalSwipe = false;
+  // Decided once the touch crosses SWIPE_DETECT_THRESHOLD on either axis, the first axis to cross winning for the rest of the touch: a scroll that later drifts sideways stays a scroll
+  let touchAxis: 'horizontal' | 'vertical' | null = null;
 
   coverEl.addEventListener(
     'touchstart',
     (e) => {
-      touchStartX = e.touches[0].clientX;
-      touchStartY = e.touches[0].clientY;
+      if (e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      touchId = touch.identifier;
+      touchStartX = touch.clientX;
+      touchStartY = touch.clientY;
       touchNavigated = false;
-      isHorizontalSwipe = false;
+      touchAxis = null;
       // No preload here: a finger landing on a cover is as often the start of a vertical scroll flick as of a swipe, so the set is warmed by the first navigation instead — the earliest point the touch has stated an intent.
     },
     // Passive: this only records where the touch began, and a blocking touchstart would make every touch on the cover wait on it before scrolling. The touchmove below is what holds the page still.
@@ -635,24 +590,29 @@ export function setupSwipeGestures(
   coverEl.addEventListener(
     'touchmove',
     (e) => {
-      const deltaX = e.touches[0].clientX - touchStartX;
-      const deltaY = e.touches[0].clientY - touchStartY;
+      if (touchAxis === 'vertical') return;
+      const touch = Array.from(e.touches).find((t) => t.identifier === touchId);
+      if (!touch) return;
+      const deltaX = touch.clientX - touchStartX;
+      const deltaY = touch.clientY - touchStartY;
 
-      // Determine swipe direction on first significant movement
-      if (!isHorizontalSwipe && Math.abs(deltaX) > SWIPE_DETECT_THRESHOLD) {
-        isHorizontalSwipe = Math.abs(deltaX) > Math.abs(deltaY);
+      if (touchAxis === null) {
+        const absX = Math.abs(deltaX);
+        const absY = Math.abs(deltaY);
+        if (absX <= SWIPE_DETECT_THRESHOLD && absY <= SWIPE_DETECT_THRESHOLD)
+          return;
+        touchAxis = absX > absY ? 'horizontal' : 'vertical';
+        if (touchAxis === 'vertical') return;
       }
 
       // Hold the page still during a horizontal swipe
-      if (isHorizontalSwipe) {
-        e.preventDefault();
+      e.preventDefault();
 
-        // Navigate once threshold is hit
-        // Swipe right (positive deltaX) = previous slide (natural scrolling convention)
-        if (!touchNavigated && Math.abs(deltaX) >= TOUCH_SWIPE_THRESHOLD) {
-          navigate(deltaX > 0 ? -1 : 1, true);
-          touchNavigated = true;
-        }
+      // Navigate once threshold is hit
+      // Swipe right (positive deltaX) = previous slide (natural scrolling convention)
+      if (!touchNavigated && Math.abs(deltaX) >= TOUCH_SWIPE_THRESHOLD) {
+        navigate(deltaX > 0 ? -1 : 1, true);
+        touchNavigated = true;
       }
     },
     { signal, capture: true }

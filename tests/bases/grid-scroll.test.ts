@@ -3,12 +3,11 @@
  *   - getBatchSize calculation (columns × ROWS_PER_COLUMN, capped at MAX_BATCH_SIZE)
  *   - checkAndLoadMore guard conditions (isLoading, virtualItemCount, distanceFromBottom)
  *   - compensating-write echo (noteCompensatingWrite, takeCompensationEcho)
- *   - expandGroup data-derived start index
  *   - remeasureMountedCards collapsed-pane guard
  *
  * All of these are private on DynamicViewsGridView. Most are covered by
  * replicating the same pure arithmetic here — those replicas can drift from the
- * source silently, so they document behaviour rather than pin it. The
+ * source silently, so they document behavior rather than pin it. The
  * collapsed-pane guard is the exception: it drives the real method off the
  * prototype with a minimal stub as `this`, the pattern mount-roundtrip.test.ts
  * uses, so removing the guard fails the test.
@@ -264,56 +263,6 @@ describe('scroll compensation echo', () => {
 });
 
 // ---------------------------------------------------------------------------
-// expandGroup data-derived start index
-// ---------------------------------------------------------------------------
-
-describe('expandGroup start index', () => {
-  /** Replicates the data-derived start index from expandGroup */
-  function computeStartIndex(
-    groups: { collapseKey: string; count: number }[],
-    targetKey: string,
-    collapsed: Set<string>,
-    virtualItemsLength: number
-  ): number {
-    let precedingEntries = 0;
-    for (const g of groups) {
-      if (g.collapseKey === targetKey) break;
-      if (!collapsed.has(g.collapseKey)) {
-        precedingEntries += g.count;
-      }
-    }
-    return Math.min(precedingEntries, virtualItemsLength);
-  }
-
-  const GROUPS = [
-    { collapseKey: 'a', count: 10 },
-    { collapseKey: 'b', count: 5 },
-    { collapseKey: 'c', count: 7 },
-  ];
-
-  it('returns 0 for the first group', () => {
-    expect(computeStartIndex(GROUPS, 'a', new Set(), 100)).toBe(0);
-  });
-
-  it('sums entry counts of all preceding groups', () => {
-    expect(computeStartIndex(GROUPS, 'c', new Set(), 100)).toBe(15);
-  });
-
-  it('skips collapsed preceding groups', () => {
-    expect(computeStartIndex(GROUPS, 'c', new Set(['a']), 100)).toBe(5);
-  });
-
-  it('counts entries, not mounted cards — virtual scroll does not shift the index', () => {
-    // A DOM walk over mounted .card elements would return far less than 15 here
-    expect(computeStartIndex(GROUPS, 'c', new Set(), 100)).toBe(15);
-  });
-
-  it('clamps to virtualItems length when a preceding group was budget-truncated', () => {
-    expect(computeStartIndex(GROUPS, 'c', new Set(), 12)).toBe(12);
-  });
-});
-
-// ---------------------------------------------------------------------------
 // remeasureMountedCards collapsed-pane guard
 // ---------------------------------------------------------------------------
 
@@ -405,7 +354,7 @@ describe('remeasureMountedCards collapsed-pane guard', () => {
 
 describe('remeasureMountedCards collapsed-pane guard (real method)', () => {
   interface RemeasureStub {
-    feedContainerRef: { current: { isConnected: boolean } | null };
+    cardContainerRef: { current: { isConnected: boolean } | null };
     scrollEl: { clientHeight: number; scrollTop: number };
     virtualItems: VirtualItem[];
     cachedGroupOffsets: Map<string | undefined, number>;
@@ -442,7 +391,7 @@ describe('remeasureMountedCards collapsed-pane guard (real method)', () => {
 
   function makeStub(clientHeight: number, items: VirtualItem[]): RemeasureStub {
     return {
-      feedContainerRef: { current: { isConnected: true } },
+      cardContainerRef: { current: { isConnected: true } },
       scrollEl: { clientHeight, scrollTop: 0 },
       virtualItems: items,
       cachedGroupOffsets: new Map([[undefined, 0]]),
@@ -498,7 +447,7 @@ describe('remeasureMountedCards collapsed-pane guard (real method)', () => {
   it('bails before the guard when the feed container is gone', () => {
     const items = [mountedItem(208, 0)];
     const stub = makeStub(784, items);
-    stub.feedContainerRef.current = null;
+    stub.cardContainerRef.current = null;
 
     remeasureMountedCards.call(stub);
 

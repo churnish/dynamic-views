@@ -104,7 +104,7 @@ describe('resolveGlyphText', () => {
       expect(resolveGlyphText('🏳︎‍🌈')?.text).toBe('🏳︎‍🌈');
     });
 
-    // `★️` names no emoji, so the selector would be noise no font honours
+    // `★️` names no emoji, so the selector would be noise no font honors
     it('leaves a pictographic symbol with no emoji form as text', () => {
       expect(resolveGlyphText('★')?.text).toBe('★');
     });

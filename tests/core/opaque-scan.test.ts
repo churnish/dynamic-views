@@ -264,10 +264,10 @@ describe('opaque-scan', () => {
     });
 
     it('should agree on an opener inside an indented fenced block', async () => {
-      // A fence inside a list item is indented on both sides. `removeCodeBlocks`
-      // once required a flush-left closer, so the block stayed open and its body
-      // leaked into the preview while the extractor hid it — the one shape where
-      // the two consumers disagreed outright
+      // A fence inside a list item is indented on both sides. A `removeCodeBlocks`
+      // that required a flush-left closer would leave the block open and leak its
+      // body into the preview while the extractor hid it — the one shape where
+      // the two consumers would disagree outright
       expect(
         await verdicts(
           ['- item:', '', '    ```js', '    %%', '    ```', '', REGION].join(

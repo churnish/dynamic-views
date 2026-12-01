@@ -27,9 +27,12 @@ vi.mock('../../src/core/image-viewer-gestures', async (importOriginal) => {
 import {
   handleImageViewerTrigger,
   setViewerImageSet,
+} from '../../src/core/image-viewer';
+import {
   VIEWER_ANIM_FALLBACK_MS,
   VIEWER_ANIM_TIMING,
-} from '../../src/core/image-viewer';
+} from '../../src/core/image-viewer-pose';
+import type { ViewerHost } from '../../src/core/image-viewer-session';
 import { VIEWER_DISMISS_SUPPRESS_MS } from '../../src/core/constants';
 import {
   focusFrame,
@@ -39,6 +42,7 @@ import {
   assignFrame,
   awaitingFrame,
   clearFrame,
+  roleElements,
 } from '../../src/core/multi-image/frame-state';
 import { brokenImageUrls } from '../../src/core/image-loader';
 import { setupImageViewerGestures } from '../../src/core/image-viewer-gestures';
@@ -52,7 +56,7 @@ import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
 import {
   buildCard,
   CARD_RECT,
-  finishAnimations,
+  completeRecordedAnimations,
   lastScopeHandler,
   setupViewerHarness,
   stubRect,
@@ -76,27 +80,18 @@ function gesturesAttached(): boolean {
 
 describe('Image viewer preload claim', () => {
   let app: App;
-  let cleanupFns: Map<HTMLElement, () => void>;
-  let clones: Map<HTMLElement, HTMLElement>;
+  let host: ViewerHost;
 
   const open = (embed: HTMLElement) =>
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
 
   beforeEach(() => {
-    ({ app, cleanupFns, clones } = setupViewerHarness());
+    ({ app, host } = setupViewerHarness());
     vi.mocked(focusFrame).mockClear();
   });
 
   afterEach(() => {
-    teardownViewerHarness({ app, cleanupFns, clones });
+    teardownViewerHarness({ app, host });
   });
 
   it('claims the registered state once on open', () => {
@@ -126,7 +121,7 @@ describe('Image viewer preload claim', () => {
     const onSwipeNavigate = vi
       .mocked(setupImageViewerGestures)
       .mock.calls.at(-1)?.[5];
-    const img = clones.get(embed)!.querySelector('img')!;
+    const img = host.sessions.get(embed)!.clone.querySelector('img')!;
     const srcBefore = img.src;
 
     const moved = onSwipeNavigate?.(1);
@@ -158,7 +153,7 @@ describe('Image viewer preload claim', () => {
     lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
     vi.mocked(focusFrame).mockClear();
 
-    const clone = clones.get(embed)!;
+    const clone = host.sessions.get(embed)!.clone;
     clone.querySelector('img')!.dispatchEvent(new Event('error'));
 
     expect(focusFrame).not.toHaveBeenCalled();
@@ -181,7 +176,7 @@ describe('Image viewer preload claim', () => {
     open(embed);
 
     expect(focusFrame).not.toHaveBeenCalled();
-    expect(clones.size).toBe(0);
+    expect(host.sessions.size).toBe(0);
   });
 
   it('a setup that throws claims nothing', () => {
@@ -193,14 +188,14 @@ describe('Image viewer preload claim', () => {
     open(embed);
 
     expect(focusFrame).not.toHaveBeenCalled();
-    expect(clones.size).toBe(0);
+    expect(host.sessions.size).toBe(0);
   });
 
   // A real bubbling click, since what a disabled image viewer owes the card is the click itself: it opens nothing and leaves the click unstopped for the card's own click handler
   it('does not claim when the image viewer is disabled', () => {
     const { card, embed } = buildCard('disabled');
     embed.addEventListener('click', (e) =>
-      handleImageViewerTrigger(e, 'n.md', app, cleanupFns, clones, false, true)
+      handleImageViewerTrigger(e, app, host, true)
     );
     const cardClick = vi.fn();
     card.addEventListener('click', cardClick);
@@ -215,8 +210,7 @@ describe('Image viewer preload claim', () => {
 
 describe('Image viewer navigation to an image still loading', () => {
   let app: App;
-  let cleanupFns: Map<HTMLElement, () => void>;
-  let clones: Map<HTMLElement, HTMLElement>;
+  let host: ViewerHost;
 
   const stepRight = () =>
     lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
@@ -232,25 +226,17 @@ describe('Image viewer navigation to an image still loading', () => {
   };
 
   beforeEach(() => {
-    ({ app, cleanupFns, clones } = setupViewerHarness());
+    ({ app, host } = setupViewerHarness());
   });
 
   afterEach(() => {
-    teardownViewerHarness({ app, cleanupFns, clones });
+    teardownViewerHarness({ app, host });
   });
 
   it('keeps the image hidden until the new source loads', () => {
     const { embed } = buildCard('pending');
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    const img = clones.get(embed)!.querySelector('img')!;
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    const img = host.sessions.get(embed)!.clone.querySelector('img')!;
     // Only the opening image is loaded — the step below targets a cold one
     markLoaded(img, new Set([img.src]));
 
@@ -263,16 +249,8 @@ describe('Image viewer navigation to an image still loading', () => {
 
   it('leaves an already available image visible', () => {
     const { embed, state } = buildCard('available');
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    const img = clones.get(embed)!.querySelector('img')!;
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    const img = host.sessions.get(embed)!.clone.querySelector('img')!;
     markLoaded(img, new Set(state.imageUrls));
 
     stepRight();
@@ -283,16 +261,8 @@ describe('Image viewer navigation to an image still loading', () => {
   // A vault frame is assigned its raw URL at once, which can stream: the image viewer still shows nothing of it until its file is complete
   it('keeps a vault frame hidden until its load, then shows it with gestures', () => {
     const { embed, state } = buildCard('vault-step', { vault: true });
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    const img = clones.get(embed)!.querySelector('img')!;
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    const img = host.sessions.get(embed)!.clone.querySelector('img')!;
     const loaded = new Set([img.src]);
     markLoaded(img, loaded);
     Object.defineProperty(img, 'naturalWidth', {
@@ -315,35 +285,26 @@ describe('Image viewer navigation to an image still loading', () => {
 
 describe('Image viewer navigation through a pending frame request', () => {
   let app: App;
-  let cleanupFns: Map<HTMLElement, () => void>;
-  let clones: Map<HTMLElement, HTMLElement>;
+  let host: ViewerHost;
 
   const open = (embed: HTMLElement) =>
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
 
   const stepRight = () =>
     lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
 
   beforeEach(() => {
-    ({ app, cleanupFns, clones } = setupViewerHarness());
+    ({ app, host } = setupViewerHarness());
   });
 
   afterEach(() => {
-    teardownViewerHarness({ app, cleanupFns, clones });
+    teardownViewerHarness({ app, host });
   });
 
   it('a pending step adds the loading class at once and leaves the image unchanged until it settles', () => {
     const { embed, state } = buildCard('pending-step');
     open(embed);
-    const img = clones.get(embed)!.querySelector('img')!;
+    const img = host.sessions.get(embed)!.clone.querySelector('img')!;
     const { promise } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
 
@@ -356,7 +317,7 @@ describe('Image viewer navigation through a pending frame request', () => {
   it('a broken result marks the URL broken and retries onto the next image with no further focusFrame call', async () => {
     const { embed, state } = buildCard('pending-broken');
     open(embed);
-    const img = clones.get(embed)!.querySelector('img')!;
+    const img = host.sessions.get(embed)!.clone.querySelector('img')!;
     const { promise, resolve } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
 
@@ -373,7 +334,7 @@ describe('Image viewer navigation through a pending frame request', () => {
   it('a transient result shows the raw URL with no further focusFrame call', async () => {
     const { embed, state } = buildCard('pending-transient');
     open(embed);
-    const img = clones.get(embed)!.querySelector('img')!;
+    const img = host.sessions.get(embed)!.clone.querySelector('img')!;
     const { promise, resolve } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
 
@@ -390,7 +351,7 @@ describe('Image viewer navigation through a pending frame request', () => {
   it('a native result shows the raw URL, hidden until its load, with no further focusFrame call', async () => {
     const { embed, state } = buildCard('pending-native');
     open(embed);
-    const img = clones.get(embed)!.querySelector('img')!;
+    const img = host.sessions.get(embed)!.clone.querySelector('img')!;
     const { promise, resolve } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
 
@@ -421,14 +382,14 @@ describe('Image viewer navigation through a pending frame request', () => {
     resolve({ kind: 'transient' });
     await promise;
 
-    const img = clones.get(embed)!.querySelector('img')!;
+    const img = host.sessions.get(embed)!.clone.querySelector('img')!;
     expect(img.src).toBe(state.imageUrls[2]);
   });
 
   it('a load fired on the image while a step is still pending does not clear the loading class', () => {
     const { embed } = buildCard('pending-stale-load');
     open(embed);
-    const img = clones.get(embed)!.querySelector('img')!;
+    const img = host.sessions.get(embed)!.clone.querySelector('img')!;
     const { promise } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
 
@@ -442,32 +403,23 @@ describe('Image viewer navigation through a pending frame request', () => {
 
 describe('showIndex data-navigated tracking', () => {
   let app: App;
-  let cleanupFns: Map<HTMLElement, () => void>;
-  let clones: Map<HTMLElement, HTMLElement>;
+  let host: ViewerHost;
 
   const open = (embed: HTMLElement) =>
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
 
   beforeEach(() => {
-    ({ app, cleanupFns, clones } = setupViewerHarness());
+    ({ app, host } = setupViewerHarness());
   });
 
   afterEach(() => {
-    teardownViewerHarness({ app, cleanupFns, clones });
+    teardownViewerHarness({ app, host });
   });
 
   it('showIndex returning to the opening index deletes data-navigated', () => {
     const { embed } = buildCard('navigated');
     open(embed);
-    const clone = clones.get(embed)!;
+    const clone = host.sessions.get(embed)!.clone;
     expect(clone.dataset.navigated).toBeUndefined();
 
     lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
@@ -577,24 +529,15 @@ describe.each<[label: string, pixelsAtOpen: number]>([
     let savedImageState: ImageStateDescriptors;
 
     let app: App;
-    let cleanupFns: Map<HTMLElement, () => void>;
-    let clones: Map<HTMLElement, HTMLElement>;
+    let host: ViewerHost;
     let animateCalls: AnimateCall[];
     let raf: FakeRaf;
 
     const open = (
       embed: HTMLElement
     ): { clone: HTMLElement; img: HTMLImageElement } => {
-      handleImageViewerTrigger(
-        triggerClick(embed, 10, 10),
-        'n.md',
-        app,
-        cleanupFns,
-        clones,
-        false,
-        false
-      );
-      const clone = clones.get(embed)!;
+      handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+      const clone = host.sessions.get(embed)!.clone;
       return { clone, img: clone.querySelector('img')! };
     };
 
@@ -606,7 +549,7 @@ describe.each<[label: string, pixelsAtOpen: number]>([
     };
 
     beforeEach(() => {
-      ({ app, cleanupFns, clones, animateCalls } = setupViewerHarness());
+      ({ app, host, animateCalls } = setupViewerHarness());
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       raf = installFakeRaf();
       complete = false;
@@ -619,7 +562,7 @@ describe.each<[label: string, pixelsAtOpen: number]>([
     });
 
     afterEach(() => {
-      teardownViewerHarness({ app, cleanupFns, clones });
+      teardownViewerHarness({ app, host });
       restoreImageState(savedImageState);
       raf.restore();
       vi.useRealTimers();
@@ -672,10 +615,10 @@ describe.each<[label: string, pixelsAtOpen: number]>([
       expect(clone.dataset.closing).toBe('1');
       expect(clone.isConnected).toBe(true);
 
-      finishAnimations(animateCalls);
+      completeRecordedAnimations(animateCalls);
 
       expect(clone.isConnected).toBe(false);
-      expect(clones.size).toBe(0);
+      expect(host.sessions.size).toBe(0);
       // The fade's backstop went with its finish. What remains is the close's own dismiss-suppression timer.
       expect(vi.getTimerCount()).toBe(1);
       vi.advanceTimersByTime(VIEWER_DISMISS_SUPPRESS_MS);
@@ -693,7 +636,7 @@ describe.each<[label: string, pixelsAtOpen: number]>([
       vi.advanceTimersByTime(VIEWER_ANIM_FALLBACK_MS);
 
       expect(clone.isConnected).toBe(false);
-      expect(clones.size).toBe(0);
+      expect(host.sessions.size).toBe(0);
     });
 
     it('an error while it waits takes the bail, revealing the picture without animating', () => {
@@ -733,13 +676,12 @@ describe('Image viewer open on a complete picture', () => {
   let savedImageState: ImageStateDescriptors;
 
   let app: App;
-  let cleanupFns: Map<HTMLElement, () => void>;
-  let clones: Map<HTMLElement, HTMLElement>;
+  let host: ViewerHost;
   let animateCalls: AnimateCall[];
   let raf: FakeRaf;
 
   beforeEach(() => {
-    ({ app, cleanupFns, clones, animateCalls } = setupViewerHarness());
+    ({ app, host, animateCalls } = setupViewerHarness());
     raf = installFakeRaf();
     savedImageState = saveImageState();
     forceImageState(
@@ -749,7 +691,7 @@ describe('Image viewer open on a complete picture', () => {
   });
 
   afterEach(() => {
-    teardownViewerHarness({ app, cleanupFns, clones });
+    teardownViewerHarness({ app, host });
     restoreImageState(savedImageState);
     raf.restore();
   });
@@ -763,16 +705,8 @@ describe('Image viewer open on a complete picture', () => {
       right: 100,
       bottom: 100,
     });
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    const clone = clones.get(embed)!;
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    const clone = host.sessions.get(embed)!.clone;
     const img = clone.querySelector('img')!;
     stubRect(img, { width: 400, height: 400, right: 400, bottom: 400 });
     Object.defineProperty(img, 'offsetWidth', { get: () => 400 });
@@ -810,7 +744,7 @@ describe('Image viewer open on a complete picture', () => {
   });
 
   // A 100x50 card image against the same 400x400/50x50 image viewer setup: the picture renders at 100x100 (scale 0.25), overflowing the card's 50px height by 50px, so the crop is real and object-position decides which rows the card shows.
-  it('grows out of a centred crop when object-position is unset', () => {
+  it('grows out of a centered crop when object-position is unset', () => {
     const { embed } = buildCard('complete-open-centered');
     stubRect(embed.querySelector('img')!, {
       width: 100,
@@ -818,16 +752,8 @@ describe('Image viewer open on a complete picture', () => {
       right: 100,
       bottom: 50,
     });
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    const clone = clones.get(embed)!;
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    const clone = host.sessions.get(embed)!.clone;
     const img = clone.querySelector('img')!;
     stubRect(img, { width: 400, height: 400, right: 400, bottom: 400 });
     Object.defineProperty(img, 'offsetWidth', { get: () => 400 });
@@ -848,16 +774,8 @@ describe('Image viewer open on a complete picture', () => {
     const cardImg = embed.querySelector('img')!;
     stubRect(cardImg, { width: 100, height: 50, right: 100, bottom: 50 });
     cardImg.style.objectPosition = '50% 0%';
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    const clone = clones.get(embed)!;
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    const clone = host.sessions.get(embed)!.clone;
     const img = clone.querySelector('img')!;
     stubRect(img, { width: 400, height: 400, right: 400, bottom: 400 });
     Object.defineProperty(img, 'offsetWidth', { get: () => 400 });
@@ -873,7 +791,7 @@ describe('Image viewer open on a complete picture', () => {
     ]);
   });
 
-  // The translate and the clip window follow the card's object-position on both axes. A computed calc() falls back to centred on every piece the split makes of it — before, its `calc(50%` read as a percentage and put NaN in the transform.
+  // The translate and the clip window follow the card's object-position on both axes. A computed calc() falls back to centered on every piece the split makes of it — before, its `calc(50%` read as a percentage and put NaN in the transform.
   it.each([
     [
       'top',
@@ -906,16 +824,8 @@ describe('Image viewer open on a complete picture', () => {
       const cardImg = embed.querySelector('img')!;
       stubRect(cardImg, { width: 100, height: 50, right: 100, bottom: 50 });
       cardImg.style.objectPosition = objectPosition;
-      handleImageViewerTrigger(
-        triggerClick(embed, 10, 10),
-        'n.md',
-        app,
-        cleanupFns,
-        clones,
-        false,
-        false
-      );
-      const clone = clones.get(embed)!;
+      handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+      const clone = host.sessions.get(embed)!.clone;
       const img = clone.querySelector('img')!;
       stubRect(img, { width: 400, height: 400, right: 400, bottom: 400 });
       Object.defineProperty(img, 'offsetWidth', { get: () => 400 });
@@ -931,7 +841,7 @@ describe('Image viewer open on a complete picture', () => {
     }
   );
 
-  it('closes a centred crop back into the rows it grew from', () => {
+  it('closes a centered crop back into the rows it grew from', () => {
     const { embed } = buildCard('complete-close-centered');
     stubRect(embed.querySelector('img')!, {
       width: 100,
@@ -939,16 +849,8 @@ describe('Image viewer open on a complete picture', () => {
       right: 100,
       bottom: 50,
     });
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    const clone = clones.get(embed)!;
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    const clone = host.sessions.get(embed)!.clone;
     const img = clone.querySelector('img')!;
     stubRect(img, { width: 400, height: 400, right: 400, bottom: 400 });
     Object.defineProperty(img, 'offsetWidth', { get: () => 400 });
@@ -973,8 +875,7 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
   let savedImageState: ImageStateDescriptors;
 
   let app: App;
-  let cleanupFns: Map<HTMLElement, () => void>;
-  let clones: Map<HTMLElement, HTMLElement>;
+  let host: ViewerHost;
   let animateCalls: AnimateCall[];
   let raf: FakeRaf;
 
@@ -995,16 +896,8 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
   const open = (
     embed: HTMLElement
   ): { clone: HTMLElement; img: HTMLImageElement } => {
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    const clone = clones.get(embed)!;
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    const clone = host.sessions.get(embed)!.clone;
     return { clone, img: clone.querySelector('img')! };
   };
 
@@ -1012,7 +905,7 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
     clone.querySelector('.dynamic-views-viewer-titlebar-text')!.textContent;
 
   beforeEach(() => {
-    ({ app, cleanupFns, clones, animateCalls } = setupViewerHarness());
+    ({ app, host, animateCalls } = setupViewerHarness());
     vi.mocked(focusFrame).mockClear();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     raf = installFakeRaf();
@@ -1028,7 +921,7 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
   });
 
   afterEach(() => {
-    teardownViewerHarness({ app, cleanupFns, clones });
+    teardownViewerHarness({ app, host });
     restoreImageState(savedImageState);
     raf.restore();
     vi.useRealTimers();
@@ -1112,6 +1005,37 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
     expect(img.getAttribute('src')).toBe(urls[2]);
   });
 
+  // The roles swap only once a slide lands, so for the length of one the frame the user stepped to still holds the incoming role
+  it('opens on the frame a running slide brings in, not the one sliding out', () => {
+    const { embed, currImg, state, urls } = buildFrameCard('mid-slide');
+    const { nextImg } = roleElements(embed)!;
+    assignFrame(nextImg, urls[1]);
+    loaded.add(urls[1]);
+    currImg.classList.add('multi-image-exit-left');
+    nextImg.classList.add('multi-image-enter-left');
+
+    const { clone, img } = open(embed);
+
+    expect(focusFrame).toHaveBeenCalledWith(state, urls[1], true);
+    expect(titlebarText(clone)).toBe('mid-slide-2.png');
+    expect(img.getAttribute('src')).toBe(urls[1]);
+    // The frame sliding out is not carried into the clone
+    expect(clone.querySelectorAll('img')).toHaveLength(1);
+  });
+
+  // A swipe in the Android app leaves `decoding="async"` on the frames it slid in, and the image viewer swaps its one image in place on every step, which `async` would paint blank for each decode
+  it('drops the decoding attribute a swiped-in frame carries from the clone', () => {
+    const { embed, currImg, urls } = buildFrameCard('swiped');
+    const { nextImg } = roleElements(embed)!;
+    currImg.setAttribute('decoding', 'async');
+    nextImg.setAttribute('decoding', 'async');
+
+    const { img } = open(embed);
+
+    expect(img.getAttribute('src')).toBe(urls[0]);
+    expect(img.hasAttribute('decoding')).toBe(false);
+  });
+
   it('an awaited frame proving broken retries onto the next frame without claiming, and that frame shows on its own load', async () => {
     const { embed, currImg, urls } = buildFrameCard('awaited-broken');
     awaitingFrame(currImg, urls[1]);
@@ -1140,30 +1064,20 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
 // With the image viewer disabled, an image click is the card's to open: the trigger opens nothing and stops nothing, and the card's own click handler decides, with its guards and pane types (tests/bases/shared-renderer.test.ts)
 describe('Image viewer trigger with the image viewer disabled', () => {
   let app: App;
-  let cleanupFns: Map<HTMLElement, () => void>;
-  let clones: Map<HTMLElement, HTMLElement>;
+  let host: ViewerHost;
 
   beforeEach(() => {
-    ({ app, cleanupFns, clones } = setupViewerHarness());
+    ({ app, host } = setupViewerHarness());
   });
 
   afterEach(() => {
-    teardownViewerHarness({ app, cleanupFns, clones });
+    teardownViewerHarness({ app, host });
   });
 
   const clickWithViewerDisabled = (
     embed: HTMLElement,
     openFilesFromTitle: boolean
-  ) =>
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      openFilesFromTitle,
-      true
-    );
+  ) => handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, true);
 
   it('opens nothing under open-on-title', () => {
     const { embed } = buildCard('disabled-title');
@@ -1171,7 +1085,7 @@ describe('Image viewer trigger with the image viewer disabled', () => {
     clickWithViewerDisabled(embed, true);
 
     expect(app.workspace.openLinkText).not.toHaveBeenCalled();
-    expect(clones.size).toBe(0);
+    expect(host.sessions.size).toBe(0);
   });
 
   it.each([false, true])(
@@ -1181,15 +1095,7 @@ describe('Image viewer trigger with the image viewer disabled', () => {
       const cardClick = vi.fn();
       card.addEventListener('click', cardClick);
       embed.addEventListener('click', (e) =>
-        handleImageViewerTrigger(
-          e,
-          'n.md',
-          app,
-          cleanupFns,
-          clones,
-          openFilesFromTitle,
-          true
-        )
+        handleImageViewerTrigger(e, app, host, true)
       );
 
       embed.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -1205,13 +1111,13 @@ describe('Image viewer trigger with the image viewer disabled', () => {
     const cardClick = vi.fn();
     card.addEventListener('click', cardClick);
     embed.addEventListener('click', (e) =>
-      handleImageViewerTrigger(e, 'n.md', app, cleanupFns, clones, false, true)
+      handleImageViewerTrigger(e, app, host, true)
     );
 
     embed.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
     expect(app.workspace.openLinkText).not.toHaveBeenCalled();
-    expect(clones.size).toBe(0);
+    expect(host.sessions.size).toBe(0);
     expect(cardClick).toHaveBeenCalledTimes(1);
   });
 });

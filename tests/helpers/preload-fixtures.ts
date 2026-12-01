@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, vi, type Mock } from 'vitest';
+import { resetBrokenImageUrls } from '../../src/core/image-loader';
 import {
-  cleanupImageCaches,
-  initImageCaches,
+  cleanupStatusProbe,
+  initStatusProbe,
 } from '../../src/core/multi-image/preload';
+
+// Lives in the generic async helpers, re-exported for the preload, status probe and image viewer suites that import it from here
+export { deferred } from './async';
 
 // Stubs for driving the preload workers and the external image status probe under jsdom, shared by the status probe and preload suites. A worker loads every frame through the `Image` stub, and `requestUrl` is the seam of the status probe behind a failed one: each suite hoists its own mock and hands it to `usePreloadStubs` and the response helpers below.
 
@@ -144,13 +148,15 @@ export function usePreloadStubs(
   beforeEach(() => {
     installPreloadStubs(image);
     requestUrl.mockReset();
-    cleanupImageCaches();
-    initImageCaches();
+    cleanupStatusProbe();
+    initStatusProbe();
+    resetBrokenImageUrls();
   });
   afterEach(() => {
-    cleanupImageCaches();
+    cleanupStatusProbe();
     // Re-initialized as well as cleaned: cleanup alone leaves the probe refusing every request for the suites after this one
-    initImageCaches();
+    initStatusProbe();
+    resetBrokenImageUrls();
     vi.unstubAllGlobals();
   });
 }
@@ -184,19 +190,4 @@ export function notFoundError(): Error & { status: number } {
 /** The rejection `requestUrl` gives a request that timed out: no `status`, so the image itself may well be fine. */
 export function timeoutError(): Error {
   return new Error('Request failed. The request timed out.');
-}
-
-/** A promise the test settles, standing in for one in-flight `requestUrl` or load. */
-export function deferred<T>(): {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  reject: (reason: unknown) => void;
-} {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
 }

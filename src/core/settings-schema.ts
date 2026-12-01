@@ -27,6 +27,7 @@ import {
   getMinimumColumnsDefault,
   fromMinimumColumnsYaml,
   toMinimumColumnsYaml,
+  SEEDED_TITLE_PROPERTY,
 } from '../constants';
 import {
   VALID_VIEW_VALUES,
@@ -36,11 +37,7 @@ import {
   parseEmbeddedHeight,
   formatEmbeddedHeight,
 } from './view-validation';
-import {
-  stripNotePrefix,
-  isSameProperty,
-  parsePropertyList,
-} from './property-display';
+import { stripNotePrefix, isSameProperty } from './property-display';
 import { isConfigEmbedded, lastRenderedKind } from '../bases/view-context';
 import { getConfigBaseFile, newViewOverridesFor } from '../bases/base-file';
 import { getFirstPropertyName } from './property-extraction';
@@ -61,7 +58,7 @@ type BasesConfig = Pick<BasesViewConfig, 'get' | 'getOrder'>;
  * as "these are the accepted notations", where three different colors would read
  * as "pick one of these".
  */
-const CUSTOM_COLOR_PLACEHOLDER = '#ff0000, rgb(255 0 0), red';
+const CUSTOM_COLOR_PLACEHOLDER = '#ffc0cb, rgb(255 192 203), pink';
 
 /** Labels for THEME_COLOR_PRESETS (preset-values.ts), spread into every option
  *  map below at its own position — one source for the eight theme color names. */
@@ -237,13 +234,13 @@ export function getBasesViewOptions(
    * title, no card carried `has-title`, and every title row stayed on offer,
    * `Title` in the icon `Position` list included.
    *
-   * Deliberately NOT memoised, unlike `getDisplayablePropertyCount()`: Obsidian
+   * Deliberately NOT memoized, unlike `getDisplayablePropertyCount()`: Obsidian
    * re-runs `shouldHide` per control on every config change, and the order is one of
    * the things that changes, so a cached set would answer for the previous order.
    *
    * `isDisplayedProperty` rather than `inViewOrder` so the tolerance for a bare vs
    * qualified spelling matches `readBasesSettings` exactly — a gate that disagrees
-   * with the read path is the defect this fixes.
+   * with the read path is the defect described above.
    */
   const titleHidden = (): boolean => {
     const prop = getString('titleProperty', d.titleProperty).trim();
@@ -270,7 +267,7 @@ export function getBasesViewOptions(
   const subtitleHidden = (): boolean =>
     titleHidden() || !getString('subtitleProperty', d.subtitleProperty).trim();
 
-  // A titleless view stores `Title` for Icon position but draws the icon at `Top` (resolveIconPosition), and the dropdown, which drops `Title` there, would show a blank value. Building the menu is the one moment Obsidian reads the stored value into the dropdown, so the stored value is reset to the default first and the dropdown and the cards agree. The user chose this over keeping `Title` stored and labelling it `Top`: adding a title later leaves the icon at `Top` until `Title` is picked again. A ```base code block is never written: its save rewrites the host note.
+  // A titleless view stores `Title` for Icon position but draws the icon at `Top` (resolveIconPosition), and the dropdown, which drops `Title` there, would show a blank value. Building the menu is the one moment Obsidian reads the stored value into the dropdown, so the stored value is reset to the default first and the dropdown and the cards agree. The user chose this over keeping `Title` stored and labeling it `Top`: adding a title later leaves the icon at `Top` until `Title` is picked again. A ```base code block is never written: its save rewrites the host note.
   if (
     config?.get('iconPosition') === 'title' &&
     titleHidden() &&
@@ -398,11 +395,7 @@ export function getBasesViewOptions(
    * Count properties that render as property rows (excludes every live text
    * role — none of those renders as a property row).
    *
-   * Deliberately NOT memoised: Obsidian rebuilds the schema once per menu open
-   * but re-runs every `shouldHide` after each control change (app.js
-   * `updateHiddenOptions`), and the excluded text-role set changes with those
-   * edits — a cached count answered for the config as it stood when the menu
-   * first opened, going stale within one session the moment a title changed.
+   * Deliberately NOT memoized: Obsidian rebuilds the schema once per menu open but re-runs every `shouldHide` after each control change, and the excluded text-role set changes with those edits — a cached count answered for the config as it stood when the menu first opened, going stale within one session the moment a title changed.
    */
   function getDisplayablePropertyCount(): number {
     if (!config) return 0;
@@ -470,14 +463,6 @@ export function getBasesViewOptions(
   const sideBySideHidden = (): boolean =>
     getDisplayablePropertyCount() <= 1 || pairsAlwaysStack();
 
-  /** Gate for the right-side position row — no pair can form with side by side off and no property listed to pair, so there is no right-hand field to place. The list is parsed as the renderer parses it, so a list of only separators counts as empty. */
-  const pairPositionHidden = (): boolean =>
-    sideBySideHidden() ||
-    (!getBool('showPropertiesSideBySide', d.showPropertiesSideBySide) &&
-      parsePropertyList(
-        getString('invertPairingForProperty', d.invertPairingForProperty)
-      ).size === 0);
-
   const schema = [
     {
       type: 'slider',
@@ -535,11 +520,7 @@ export function getBasesViewOptions(
     {
       type: 'group',
       displayName: 'Subtitle',
-      // The group gate enforces the standing rule that a subtitle never renders
-      // without a title, so a row added here later cannot escape it. Obsidian
-      // would hide the heading anyway once every item is hidden — it re-checks
-      // `items.some(item => !item.shouldHide())` per group in
-      // `updateHiddenOptions` — but that is emergent, and this is the invariant.
+      // The group gate enforces the standing rule that a subtitle never renders without a title, so a row added here later cannot escape it. Obsidian would hide the heading anyway once every item is hidden, but that is emergent, and this is the invariant.
       shouldHide: titleHidden,
       items: [
         {
@@ -717,19 +698,6 @@ export function getBasesViewOptions(
           default: d.invertPairingForProperty,
           shouldHide: sideBySideHidden,
         },
-        // Below the invert field, not above it: Obsidian re-runs shouldHide on every keystroke there, so a row it reveals above the field would push the field down mid-typing.
-        {
-          type: 'dropdown',
-          displayName: 'Right-side property position',
-          key: 'rightSidePropertyPosition',
-          options: {
-            left: 'Left',
-            column: 'Column',
-            right: 'Right',
-          },
-          default: d.rightSidePropertyPosition,
-          shouldHide: pairPositionHidden,
-        },
       ],
     },
     {
@@ -877,7 +845,7 @@ export function getBasesViewOptions(
           // accurate once later work makes the title repositionable.
           // `Title` is dropped when the view renders no title — the property unset,
           // or naming one the view stopped displaying. It is the one option a
-          // titleless card cannot honour, and offering a choice that silently
+          // titleless card cannot honor, and offering a choice that silently
           // resolves to `Top` is worse than not offering it. The other two are
           // card-relative and work without a title, which is why the row itself
           // stays visible. Note this list is built once, when the options are
@@ -893,11 +861,10 @@ export function getBasesViewOptions(
           // Gated on the Icon property alone: the setting governs only the glyph
           // that property supplies, never the extension badge, which stays
           // beside the title in every position.
-          // Deliberately NOT also gated on `titleHidden()`, which it was while
-          // only `Top` and `Title` existed and a titleless card therefore had one
-          // possible position. Two of the three now work without a title;
-          // `Title` is the only one that cannot, and it falls back to `Top`
-          // rather than needing the whole row hidden — see resolveIconPosition.
+          // Deliberately NOT also gated on `titleHidden()`: two of the three
+          // positions work without a title; `Title` is the only one that cannot,
+          // and it falls back to `Top` rather than needing the whole row hidden
+          // — see resolveIconPosition.
           shouldHide: () => iconHidden(),
         },
         {
@@ -1203,10 +1170,10 @@ function cardWidthUpperBound(
  * with optional stale-config fallback for the two enum fields Obsidian's
  * duplicate onDataUpdated() calls can revert (imageFormat, propertyNames).
  *
- * The single table readBasesSettings and extractBasesTemplate each used to
- * hand-maintain separately. Neither the property-role post-processing
- * (order-set blanking, subtitle gating — readBasesSettings) nor the sparse
- * filter (extractBasesTemplate) live here; both run on this function's result.
+ * The one table readBasesSettings and extractBasesTemplate both read from.
+ * Neither the property-role post-processing (order-set blanking, subtitle
+ * gating — readBasesSettings) nor the sparse filter (extractBasesTemplate)
+ * live here; both run on this function's result.
  */
 function readViewDefaultsFromConfig(
   config: BasesConfig,
@@ -1324,11 +1291,6 @@ function readViewDefaultsFromConfig(
     showPropertiesSideBySide: getBool(
       'showPropertiesSideBySide',
       defaults.showPropertiesSideBySide
-    ),
-    rightSidePropertyPosition: getValidEnum(
-      config,
-      'rightSidePropertyPosition',
-      defaults.rightSidePropertyPosition
     ),
     invertPairingForProperty: getString(
       'invertPairingForProperty',
@@ -1467,7 +1429,7 @@ export function readBasesSettings(
 
   // Reduced to one name here, the single place that happens: each picker
   // writes exactly one, so a comma can only come from a hand-edited file, and
-  // resolving it as a list would be behaviour the UI can neither produce nor
+  // resolving it as a list would be behavior the UI can neither produce nor
   // show. Every downstream reader then gets a single property name.
   viewSettings.imageProperty = getFirstPropertyName(viewSettings.imageProperty);
   viewSettings.iconProperty = getFirstPropertyName(viewSettings.iconProperty);
@@ -1530,8 +1492,11 @@ export function claimTextRoles(settings: {
 /**
  * Extract view-specific settings from Bases config for template storage.
  * Only extracts ViewDefaults keys. Returns a sparse object — only values that
- * differ from the effective default (`effectiveViewDefaults`: VIEW_DEFAULTS, with
- * the view-type-specific minimumColumns default layered on top).
+ * differ from what a new view starts with: `effectiveViewDefaults` (VIEW_DEFAULTS,
+ * with the view-type-specific minimumColumns default layered on top), except
+ * titleProperty, which a new view starts as `SEEDED_TITLE_PROPERTY`. A cleared
+ * title is therefore kept as `''`, so new views stay titleless instead of
+ * taking the seed.
  */
 export function extractBasesTemplate(
   config: BasesConfig,
@@ -1545,5 +1510,8 @@ export function extractBasesTemplate(
   // Filter to only non-default values (sparse). mergedDefaults.minimumColumns
   // already holds the view-type-specific default, so no special case is needed
   // for it here.
-  return keepNonDefaultValues(full, mergedDefaults);
+  return keepNonDefaultValues(full, {
+    ...mergedDefaults,
+    titleProperty: SEEDED_TITLE_PROPERTY,
+  });
 }

@@ -147,7 +147,7 @@ export function toInlineImageReference(value: string): string | null {
   return hasValidImageExtension(cleanPath) ? cleanPath : null;
 }
 
-/** The src an image drawn at text size draws from now: the Icon property's image and `image()` property values. A URL as is, a link path through the vault. Null when the link names no file, or one without an image extension. */
+/** The src an image drawn at text size draws from: the Icon property's image and `image()` property values. A URL as is, a link path through the vault. Null when the link names no file, or one without an image extension. */
 export function resolveInlineImageSrc(
   reference: string,
   sourcePath: string,

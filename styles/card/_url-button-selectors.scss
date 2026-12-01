@@ -1,14 +1,14 @@
 // Shared URL button selector list.
 //
-// Consumed by card/_title-area.scss, which owns the header and body layout these
-// cards need, and by card/_url-button.scss, which paints and positions the icon
-// itself. The two files describe the same set of cards from opposite sides, so
-// the selectors live here rather than being repeated — a change to what counts
-// as, say, a top-right card is then one edit that reaches both.
+// Consumed by card/_url-button.scss, which paints the button, zeroes its
+// clearance where the card's corner is on an image, and gives the glyph the
+// over-image look there. The selectors live in a module of their own so a change
+// to what counts as, say, a top-right image card is one edit that reaches every
+// rule built from it.
 //
-// This module emits NO CSS, so `@use`-ing it from either partial cannot disturb
-// the cascade order main.scss establishes. A partial that `@use`d a rule-emitting
-// module would pull that module's output to the earlier position.
+// This module emits NO CSS, so `@use`-ing it cannot disturb the cascade order
+// main.scss establishes. A partial that `@use`d a rule-emitting module would pull
+// that module's output to the earlier position.
 
 /* Cards whose cover box has painted. Under contain fit, in a view the Trim
    letterbox bars setting names, a top or bottom cover stays collapsed until its
@@ -17,24 +17,25 @@
    card's text — offline it stayed there until the image failed. A known shape, a
    side cover, crop fit, or trim off for the view all mean the box is already
    there. :where() so the selectors built from this keep their specificity. */
-$cover-box-painted: ":where(.image-ratio-known, .card-cover-left, .card-cover-right, .image-fit-crop .card, body:is(.dynamic-views-trim-letterbox-bars-grid, .dynamic-views-trim-letterbox-bars-none) [data-view-type='dynamic-views-masonry'] .card, body:is(.dynamic-views-trim-letterbox-bars-masonry, .dynamic-views-trim-letterbox-bars-none) .dynamic-views-grid .card)";
+$cover-box-painted: ":where(.image-ratio-known, .card-cover-left, .card-cover-right, .image-fit-crop .card, body:is(.dynamic-views-trim-letterbox-bars-grid, .dynamic-views-trim-letterbox-bars-none) [data-view-type='dynamic-views-masonry'] .card, body:is(.dynamic-views-trim-letterbox-bars-grid, .dynamic-views-trim-letterbox-bars-none) .dynamic-views-grid .card)";
 
-/* Cover card whose content area holds nothing but the URL button: the content area
-   leaves flow so the cover fills the card, and the icon is painted over the
-   cover's top-right corner. Absolute rather than a DOM move — the icon keeps its
-   listeners, its urlButtonRerenderController lifecycle, and updateUrlButton()'s
-   header-empty cleanup all unchanged. */
-$url-button-over-cover: '.card.image-format-cover:is(.card-cover-top, .card-cover-bottom).has-cover#{$cover-box-painted}.has-url-icon:not(.has-card-content, .has-title-block)';
+/* Cover-only card with a URL: a top or bottom cover and a content area with
+   nothing in it — no rows, previews, title, subtitle or marker glyph — so the
+   cover fills the card (card/_cover.scss) and the button sits on its top-right
+   corner. Its color, shadow and hover readers keep the glyph white with the
+   shadow over the image. */
+$url-button-over-cover: '.card.image-format-cover:is(.card-cover-top, .card-cover-bottom).has-cover#{$cover-box-painted}.has-url-icon:not(.has-card-content, .has-title-block, .has-promoted-markers)';
 
-/* Body states in which a cover placeholder actually renders. Mirrors the
-   enumeration in card/_cover-side.scss: Grid is the default, Masonry requires
-   explicit opt-in. */
-$ph-body-grid: 'body:is(.dynamic-views-show-cover-placeholder-grid, .dynamic-views-show-cover-placeholder-both)';
-$ph-body-masonry: 'body:is(.dynamic-views-show-cover-placeholder-masonry, .dynamic-views-show-cover-placeholder-both)';
-
-/* Cards whose URL button leaves the header for the card's top-right corner.
-   Cover-top excludes the cover-only card: $url-button-over-cover already pins its
-   whole content area there. Cover-right needs no exclusion — the collapse is
-   top/bottom only. */
-$url-button-tr-image: '.card.image-format-cover.has-cover#{$cover-box-painted}.has-url-icon:is(.card-cover-right, .card-cover-top:is(.has-card-content, .has-title-block))';
+/* Cards whose top-right corner, where the URL button is pinned, is on a cover
+   image ($url-button-tr-image) or a Grid cover placeholder ($url-button-tr-ph):
+   the button reserves no room beside the text there, and over an image the
+   glyph takes the over-image look. Cover-top excludes the cover-only card,
+   which $url-button-over-cover covers. Cover-right needs no exclusion — the
+   collapse is top/bottom only. */
+$url-button-tr-image: '.card.image-format-cover.has-cover#{$cover-box-painted}.has-url-icon:is(.card-cover-right, .card-cover-top:is(.has-card-content, .has-title-block, .has-promoted-markers))';
 $url-button-tr-ph: '.card.image-format-cover.has-cover-placeholder.has-url-icon:is(.card-cover-right, .card-cover-top)';
+
+/* Card whose first visible element is previews with a right thumbnail beside the
+   text, unstacked: the button sits inside the thumbnail's top-right corner
+   (measured 20 × 20px inside it), so the glyph takes the over-image look. */
+$url-button-tr-thumb: '.card.url-previews-first.url-previews-thumb.card-thumbnail-right:not(.thumbnail-stack)';

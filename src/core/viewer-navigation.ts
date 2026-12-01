@@ -1,7 +1,9 @@
 /**
- * Pure deciders for image viewer navigation: the index stepper that arrow keys and swipes share, the swipe arm and commit tests, and the key zoom step.
+ * Pure deciders for image viewer gestures: the swipe arm and commit tests, the exit duration, and the key zoom step. The index stepper arrow keys and swipes share lives in multi-image/steps.ts with the card engines' skip loop.
  *
- * The stepper is shared with `createSlideNavigator` in multi-image/slide.ts, whose skip loop runs through `firstUnbrokenIndex`: navigation always wraps at the ends, and known-broken entries are skipped with an exhaustion guard. The swipe deciders port the native image viewer's `checkEdges`, `detectGesture` and `commitHorizontalSwipe`.
+ * The swipe deciders match the native image viewer's swipe thresholds.
+ *
+ * Dynamic Views Help's image viewer (`help/plugins/image-viewer/dist/index.js`) carries a hand copy of this module: apply a fix or tuning change there too.
  */
 
 /** Native's zoom ceiling, shared by every zoom path — wheel, pinch, keys. */
@@ -14,7 +16,7 @@ export function clampZoom(zoom: number): number {
 /** The multiplicative step of native's `=` and `-` keys. */
 const KEY_ZOOM_FACTOR = 1.2;
 
-/** Travel a one-finger drag must exceed before native's `detectGesture` arms anything — the swipe here and the dismiss in image-viewer-gestures.ts share it. */
+/** Travel a one-finger drag must exceed before it arms anything, as in native — the swipe here and the dismiss in image-viewer-gestures.ts share it. */
 export const GESTURE_MIN_TRAVEL_PX = 20;
 /** A swipe must be this many times more horizontal than vertical, so a loose diagonal drag arms nothing. */
 const SWIPE_AXIS_DOMINANCE = 2.5;
@@ -32,67 +34,26 @@ export const EXIT_OVERSHOOT_PX = 50;
 const EXIT_MAX_MS = 300;
 const EXIT_MIN_MS = 80;
 
-/**
- * The first entry from `start` on, stepping by `direction` and wrapping at the ends, that is not broken — `start` itself included.
- * @returns that entry's index, or -1 when every entry is broken or the entry found is `stop`
- */
-export function firstUnbrokenIndex(
-  start: number,
-  direction: 1 | -1,
-  urls: readonly string[],
-  isBroken: (url: string) => boolean,
-  stop: number | null = null
-): number {
-  const length = urls.length;
-  let index = start;
-  for (let checked = 0; checked < length; checked++) {
-    if (!isBroken(urls[index])) return index === stop ? -1 : index;
-    index = (index + direction + length) % length;
-  }
-  return -1;
-}
-
-/**
- * Next index, wrapping at the ends and skipping broken entries.
- * @returns the next index, or -1 when no move is possible
- */
-export function getNextImageIndex(
-  current: number,
-  direction: 1 | -1,
-  urls: readonly string[],
-  isBroken: (url: string) => boolean
-): number {
-  if (urls.length <= 1) return -1;
-  // Stopping at the start point: a scan that wraps all the way back to it found no other entry to move to
-  return firstUnbrokenIndex(
-    (current + direction + urls.length) % urls.length,
-    direction,
-    urls,
-    isBroken,
-    current
-  );
-}
-
-/** Native's `checkEdges`, horizontal half. At 1x there is no pan to run out of, so both edges count as reached. */
+/** Whether the pan sits at each horizontal edge. At 1x there is no pan to run out of, so both edges count as reached. */
 export function getHorizontalEdges(
   scale: number,
   panX: number,
-  maxPanX: number
-): { atLeftEdge: boolean; atRightEdge: boolean } {
-  if (scale <= 1) return { atLeftEdge: true, atRightEdge: true };
+  panLimitX: number
+): { leftEdgeReached: boolean; rightEdgeReached: boolean } {
+  if (scale <= 1) return { leftEdgeReached: true, rightEdgeReached: true };
   return {
-    atLeftEdge: panX >= maxPanX - SWIPE_EDGE_TOLERANCE_PX,
-    atRightEdge: panX <= SWIPE_EDGE_TOLERANCE_PX - maxPanX,
+    leftEdgeReached: panX >= panLimitX - SWIPE_EDGE_TOLERANCE_PX,
+    rightEdgeReached: panX <= SWIPE_EDGE_TOLERANCE_PX - panLimitX,
   };
 }
 
-/** Native `detectGesture`'s horizontal branch. A zoomed drag swipes only once the pan can go no further in the drag's direction; until then it is `'blocked'`, which still keeps it from reaching the dismiss test, as native's `else` does. */
+/** Whether a drag is a horizontal swipe. A zoomed drag swipes only once the pan can go no further in the drag's direction; until then it is `'blocked'`, which still keeps it from reaching the dismiss test, as in native. */
 export function classifyHorizontalDrag(
   deltaX: number,
   deltaY: number,
   scale: number,
   panX: number,
-  maxPanX: number
+  panLimitX: number
 ): 'none' | 'swipe' | 'blocked' {
   const travelX = Math.abs(deltaX);
   if (
@@ -101,39 +62,45 @@ export function classifyHorizontalDrag(
   ) {
     return 'none';
   }
-  const { atLeftEdge, atRightEdge } = getHorizontalEdges(scale, panX, maxPanX);
-  return scale <= 1 || (deltaX > 0 && atLeftEdge) || (deltaX < 0 && atRightEdge)
+  const { leftEdgeReached, rightEdgeReached } = getHorizontalEdges(
+    scale,
+    panX,
+    panLimitX
+  );
+  return scale <= 1 ||
+    (deltaX > 0 && leftEdgeReached) ||
+    (deltaX < 0 && rightEdgeReached)
     ? 'swipe'
     : 'blocked';
 }
 
-/** Native's `commitHorizontalSwipe`: 1 steps to the next image, -1 to the previous, 0 springs back. A flick follows its velocity even against the drag, and a zoomed flick must also travel a minimum distance. */
+/** Where a released swipe goes: 1 steps to the next image, -1 to the previous, 0 springs back. A flick follows its velocity even against the drag, and a zoomed flick must also travel a minimum distance. */
 export function decideSwipeCommit(
   deltaX: number,
-  velocityX: number,
+  releaseVelocityX: number,
   scale: number,
   width: number
 ): -1 | 0 | 1 {
   const flung =
-    Math.abs(velocityX) > SWIPE_COMMIT_VELOCITY &&
+    Math.abs(releaseVelocityX) > SWIPE_COMMIT_VELOCITY &&
     (scale <= 1 || Math.abs(deltaX) > SWIPE_ZOOMED_MIN_WIDTH_FRACTION * width);
-  if (flung) return velocityX > 0 ? -1 : 1;
+  if (flung) return releaseVelocityX > 0 ? -1 : 1;
   if (Math.abs(deltaX) > SWIPE_COMMIT_WIDTH_FRACTION * width) {
     return deltaX > 0 ? -1 : 1;
   }
   return 0;
 }
 
-/** The exit duration native's `animateDismiss` and `navigateMedia` share: the more of the exit the finger already covered, the shorter the rest, floored so a nearly finished exit still reads as motion. */
+/** The exit duration a dismiss and a swipe slide share, as in native: the more of the exit the finger already covered, the shorter the rest, floored so a nearly finished exit still reads as motion. */
 export function computeExitDurationMs(
-  travelled: number,
+  traveled: number,
   target: number
 ): number {
-  const remaining = Math.max(0, 1 - Math.abs(travelled) / target);
+  const remaining = Math.max(0, 1 - Math.abs(traveled) / target);
   return Math.max(EXIT_MIN_MS, Math.round(EXIT_MAX_MS * remaining));
 }
 
-/** Native's `=`/`-` key zoom, verbatim: a 1.2x step rounded to one decimal away from the current zoom, so repeated presses land on 1.2, 1.5, 1.8. The product goes through `toFixed(2)` first so float noise cannot push the ceiling or floor a whole tenth. */
+/** The `=`/`-` key zoom, as native's: a 1.2x step rounded to one decimal away from the current zoom, so repeated presses land on 1.2, 1.5, 1.8. The product goes through `toFixed(2)` first so float noise cannot push the ceiling or floor a whole tenth. */
 export function computeKeyZoom(zoom: number, direction: 1 | -1): number {
   const factor = direction > 0 ? KEY_ZOOM_FACTOR : 1 / KEY_ZOOM_FACTOR;
   const round = direction > 0 ? Math.ceil : Math.floor;

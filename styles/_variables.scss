@@ -51,13 +51,13 @@ body {
   /* Plugin-owned: --shadow-xs/-s/-l are all multi-layer box-shadow values and
      drop-shadow() takes exactly one shadow, so none can be substituted. They
      are also elevation shadows under 0.12 alpha, where this needs an opaque
-     centred glow to keep a glyph legible over arbitrary photography.
+     centered glow to keep a glyph legible over arbitrary photography.
      drop-shadow, not box-shadow, so it follows the glyph's alpha not its box. */
   --dynamic-views-icon-shadow: drop-shadow(0 0 1px rgba(0, 0, 0, 0.55))
     drop-shadow(0 0 2px rgba(0, 0, 0, 0.3));
 
   /* Plugin-owned: the multi-image glyph, shared by the cover icon and the
-     thumbnail indicator so the two cannot drift apart again. Both values are
+     thumbnail indicator so the two cannot drift apart. Both values are
      derived against the URL button's glyph — see card/_multi-image.scss for the
      arithmetic. The stroke is an explicit override of --icon-stroke, which
      renders too thin at this size to hold up over arbitrary photography.
@@ -130,7 +130,7 @@ body {
   --dynamic-views-layer-modal: var(--layer-modal, 50);
   --dynamic-views-cursor: var(--cursor, default);
   /* Optical space either side of the path separator glyph (`/`). In em so it tracks the font size of the text it separates rather than staying fixed as text grows. */
-  --dynamic-views-separator-spacing: 0.15em;
+  --dynamic-views-path-separator-padding: 0.15em;
 
   /* Colors */
   --dynamic-views-color-base-100: var(--color-base-100, #222222);
@@ -210,10 +210,10 @@ body {
 
   /* Text */
   --dynamic-views-text-faint: var(--text-faint, #ababab);
-  /* What a GLYPH reads, as opposed to text. Declared here on body, ABOVE the card, which is the whole point: a custom property substitutes its var() references at the element that declares it, so these resolve against the theme's tokens and a card's over-image contrast boost can never reach them. That boost is a treatment for TEXT over a photograph; a glyph keeps the theme's own three-step ladder in every format, on a dark-veil card in light mode the title's Normal and the dark theme's Muted and Faint (re-declared on the card in _property-colors.scss), which is also what keeps Normal, Muted and Faint distinguishable from one another on a glyph. */
-  --dynamic-views-icon-normal: var(--text-normal, #222222);
-  --dynamic-views-icon-muted: var(--text-muted, #5c5c5c);
-  --dynamic-views-icon-faint: var(--text-faint, #ababab);
+  /* The title icon's own Normal, Muted and Faint, declared on body so a card's over-image text boost never reaches them; see the icon-color include in _property-colors.scss. */
+  --dynamic-views-title-icon-normal: var(--text-normal, #222222);
+  --dynamic-views-title-icon-muted: var(--text-muted, #5c5c5c);
+  --dynamic-views-title-icon-faint: var(--text-faint, #ababab);
   --dynamic-views-text-muted: var(--text-muted, #5c5c5c);
   --dynamic-views-text-normal: var(--text-normal, #222222);
   --dynamic-views-text-accent: var(--text-accent, hsl(258, 88%, 66%));

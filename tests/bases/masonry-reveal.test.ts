@@ -18,6 +18,7 @@ import {
   SCROLL_CORRECTION_INTERVAL_MS,
 } from '../../src/core/constants';
 import { isCorrectionBlocked } from '../../src/bases/correction-guards';
+import { contentHiddenReveal } from '../helpers/card-view-harness';
 import {
   hasStaleScrollGradients,
   initializeScrollGradientsForCards,
@@ -69,6 +70,7 @@ function makeItem(el: HTMLElement, y: number): VirtualItem {
 
 function makeSyncStub(virtualItems: VirtualItem[]) {
   return {
+    ...contentHiddenReveal,
     virtualItems,
     lastRenderedSettings: {
       compactBreakpoint: COMPACT_BREAKPOINT,

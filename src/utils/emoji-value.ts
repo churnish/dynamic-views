@@ -71,7 +71,7 @@ const patterns: EmojiPatterns | null = (() => {
  * appending to every pictographic produces `1F389 FE0F` and
  * `1F468 FE0F 200D …`, neither of which is an RGI string. A glyph is upgraded
  * only when the upgrade names an emoji: `★` is pictographic but `★️` is no RGI
- * string, so it stays text rather than carrying a selector no font honours.
+ * string, so it stays text rather than carrying a selector no font honors.
  *
  * The stray-selector pass exists because `1F44D FE0F` fails RGI raw and no
  * amount of appending repairs it; some editors and pickers emit exactly that.

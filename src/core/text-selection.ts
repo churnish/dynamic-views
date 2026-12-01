@@ -11,7 +11,7 @@ export interface SelectionScoping {
 /**
  * Marks the card a text selection started in, so CSS can block selection on
  * every other card (counterparts in styles/_text-selection.scss). Without this,
- * a drag that leaves the origin card keeps extending across neighbours and
+ * a drag that leaves the origin card keeps extending across neighbors and
  * produces a selection spanning unrelated notes.
  *
  * The marker classes are applied only once the selection actually extends, not

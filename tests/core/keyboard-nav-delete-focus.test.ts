@@ -14,7 +14,7 @@ describe('resolveSuccessorIndex', () => {
   // A render renumbers items from scratch, so a group of four whose second card
   // was deleted comes back as [0, 1, 2] — the deleted index is never present and
   // the indices below it name DIFFERENT cards than they did before.
-  const renumberedGroup = [0, 1, 2];
+  const renumberedGroup = [0, 1, 2].map((index) => ({ index }));
 
   it('focuses the card that shifted into the deleted slot', () => {
     expect(resolveSuccessorIndex(renumberedGroup, 0)).toBe(0);
@@ -37,42 +37,64 @@ describe('resolveSuccessorIndex', () => {
 /**
  * Deleting a group's only card empties the group, and focus crosses into a
  * neighbor: the first card of the nearest group below, else the last card of
- * the nearest group above. Each group arrives as its post-render indices,
- * nearest group first; a folded group renders no cards and arrives empty.
+ * the nearest group above. The groups arrive as keys, nearest group first, with
+ * a lookup for each group's post-render cards; a folded group renders no cards.
  */
 describe('resolveEmptiedGroupSuccessor', () => {
+  /** A lookup over `groups`, recording which keys the walk read. */
+  function cardsBy(groups: Record<string, number[]>) {
+    const read: string[] = [];
+    const cardsIn = (key: string) => {
+      read.push(key);
+      return groups[key]?.map((index) => ({ index }));
+    };
+    return { cardsIn, read };
+  }
+
   it('focuses the first card of the group below', () => {
-    expect(
-      resolveEmptiedGroupSuccessor(
-        [
-          [4, 5, 6],
-          [7, 8],
-        ],
-        [[0, 1, 2, 3]]
-      )
-    ).toBe(4);
+    const { cardsIn } = cardsBy({ b: [4, 5, 6], c: [7, 8], a: [0, 1, 2, 3] });
+
+    expect(resolveEmptiedGroupSuccessor(['b', 'c'], ['a'], cardsIn)).toBe(4);
   });
 
   it('skips a folded group below for the next one that has cards', () => {
-    expect(resolveEmptiedGroupSuccessor([[], [4, 5]], [[0, 1]])).toBe(4);
+    const { cardsIn } = cardsBy({ b: [], c: [4, 5], a: [0, 1] });
+
+    expect(resolveEmptiedGroupSuccessor(['b', 'c'], ['a'], cardsIn)).toBe(4);
+  });
+
+  it('passes over a group with no cards rendered at all', () => {
+    const { cardsIn } = cardsBy({ c: [4, 5] });
+
+    expect(resolveEmptiedGroupSuccessor(['b', 'c'], [], cardsIn)).toBe(4);
   });
 
   it('falls back to the last card of the group above when nothing below has cards', () => {
+    const above = cardsBy({ b: [2, 3], a: [0, 1] });
+    expect(resolveEmptiedGroupSuccessor([], ['b', 'a'], above.cardsIn)).toBe(3);
+
+    const folded = cardsBy({ c: [], b: [], a: [0, 1] });
     expect(
-      resolveEmptiedGroupSuccessor(
-        [],
-        [
-          [2, 3],
-          [0, 1],
-        ]
-      )
-    ).toBe(3);
-    expect(resolveEmptiedGroupSuccessor([[]], [[], [0, 1]])).toBe(1);
+      resolveEmptiedGroupSuccessor(['c'], ['b', 'a'], folded.cardsIn)
+    ).toBe(1);
+  });
+
+  it('reads no group past the one it settles on', () => {
+    const { cardsIn, read } = cardsBy({ b: [4], c: [7], a: [0] });
+
+    resolveEmptiedGroupSuccessor(['b', 'c'], ['a'], cardsIn);
+
+    expect(read).toEqual(['b']);
   });
 
   it('focuses nothing when no other group has a card', () => {
-    expect(resolveEmptiedGroupSuccessor([], [])).toBeNull();
-    expect(resolveEmptiedGroupSuccessor([[]], [[]])).toBeNull();
+    expect(
+      resolveEmptiedGroupSuccessor([], [], cardsBy({}).cardsIn)
+    ).toBeNull();
+    const folded = cardsBy({ b: [], a: [] });
+    expect(
+      resolveEmptiedGroupSuccessor(['b'], ['a'], folded.cardsIn)
+    ).toBeNull();
   });
 });
 

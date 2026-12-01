@@ -1,7 +1,7 @@
 /**
  * Behavior the Grid and Masonry card views share.
  *
- * Owns everything both views do the same way: the resize settle pass that re-anchors the focused or topmost card, the plugin settings listener and the text re-measure and poster re-clip that settings, theme and font changes drive, config initialization and repair, ordering-change detection, settings reading, the embed scroll fade, template toggling, group collapse bookkeeping, full screen wiring, the end indicator, the empty state and hidden-render reveal, ephemeral scroll intake, the delete restore, the focus restore after a redraw, and the keyboard navigation wiring: card hooks, container binding, navigation rects and the cull guard.
+ * Owns everything both views do the same way: the resize settle pass that re-anchors the focused or topmost card, the plugin settings listener and the text re-measure and poster re-clip that settings, theme and font changes drive, config initialization and repair, ordering-change detection, settings reading, the embed scroll fade, template toggling, group collapse and expand, full screen wiring, the end indicator, the empty state and hidden-render reveal, ephemeral scroll intake, the group offsets, the un-hide of a content-hidden card with the passes it skipped, the delete restore, the focus restore after a redraw, and the keyboard navigation wiring: card hooks, container binding, navigation rects and the cull guard.
  *
  * The layout engines, virtual scrolling and card rendering stay in the subclasses, which differ substantially.
  */
@@ -23,9 +23,13 @@ import {
   getSortMethod,
   getTopmostVisibleGroupIndex,
   hasGroupBy,
+  loadContentForEntries,
+  processGroups,
+  renderGroupHeader,
   scrollToGroupIndex,
   serializeGroupKey,
   setGroupHeadingCollapsed,
+  setGroupKeyDataset,
   setupBasesSwipePrevention,
   UNDEFINED_GROUP_KEY_SENTINEL,
 } from './utils';
@@ -36,13 +40,21 @@ import {
   anyChangeIsRenderedDisplay,
   detectFormulaResultChanges,
   formulaDefinitionsKey,
-  toggleSerializedFold,
   type RenderHashes,
 } from './change-detection';
+import {
+  createCardDataContext,
+  transformBasesEntries,
+} from '../core/data-transform';
+import type { CardData } from '../core/card-data';
+import { releaseDiscardedCardImages } from '../utils/image-release';
 import { getConfigBaseFile, newViewOverridesFor } from './base-file';
 import {
   applyCssOnlySettings,
+  measureEmbedChrome,
+  syncResponsiveClasses,
   type CardKeyboardNavHooks,
+  type SharedCardRenderer,
 } from './shared-renderer';
 import {
   planViewConfigRepair,
@@ -68,7 +80,11 @@ import { getBasesEmbedWrapper } from '../utils/bases-embed';
 import { isEditableKeyTarget } from '../utils/editable-target';
 import { showNotice } from '../utils/notice';
 import { sanitizeString } from '../utils/sanitize';
-import { SCROLL_KEYS, watchUserScrollIntent } from '../core/user-scroll-intent';
+import {
+  SCROLL_KEYS,
+  USER_SCROLL_INPUT_EVENTS,
+  watchUserScrollIntent,
+} from '../core/user-scroll-intent';
 import {
   createEmbedScrollFade,
   type EmbedScrollFadeController,
@@ -80,15 +96,26 @@ import {
   isMountEstimateProfile,
   type VirtualItem,
 } from '../core/virtual-scroll';
-import { clipPosterStaticOverflowBatch } from '../core/poster';
-import { initializeScrollGradients } from '../core/scroll-gradient';
-import { initializeTextPreviewClamp } from '../core/text-preview-dom';
+import {
+  clipPosterStaticOverflowBatch,
+  hasStalePosterClip,
+  isClippablePosterCard,
+} from '../core/poster';
+import {
+  hasStaleScrollGradients,
+  initializeScrollGradients,
+  initializeScrollGradientsForCards,
+  watchPropertyScrollGradients,
+} from '../core/scroll-gradient';
+import {
+  initializeTextPreviewClamp,
+  initializeTextPreviewClampForCards,
+} from '../core/text-preview-dom';
 import {
   readBasesSettings,
   claimTextRoles,
   extractBasesTemplate,
 } from '../core/settings-schema';
-import { smartTimestampForTitlePair } from '../core/data-transform';
 import {
   normalizeSettingsPropertyNames,
   pickerPropertyIds,
@@ -101,7 +128,11 @@ import {
   PENDING_DELETE_FOCUS_TTL_MS,
   SCROLL_IDLE_SYNC_MS,
 } from '../core/constants';
-import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
+import {
+  CONTENT_HIDDEN_CLASS,
+  hasStaleResponsiveClasses,
+  hasStaleTextPreviewClamp,
+} from '../core/content-visibility';
 import { REDRAW_NO_FADE_CLASS } from '../core/image-loader';
 import {
   holdsFocus,
@@ -113,13 +144,13 @@ import {
   setKeyboardNavActive,
   setupHoverKeyboardNavigation,
   toVirtualCardRect,
-  unhideFocusTarget,
+  writeVirtualCardRect,
   type VirtualCardRect,
 } from '../core/keyboard-nav';
 import type {
   AnchorScrollState,
   ContentCache,
-  FocusState,
+  CardNavMemory,
   LegacyScrollState,
   PendingDeleteFocus,
   PluginSettings,
@@ -149,6 +180,12 @@ const MOMENTUM_FUSE_DRIFT_MIN_PX = 2;
 const MOMENTUM_FUSE_DRIFT_MAX_PX = 60;
 /** Hides the scroller's overflow on both axes for two frames — see killMomentum. */
 const MOMENTUM_KILL_CLASS = 'dynamic-views-momentum-kill';
+/** Hides the scroller's overflow for a Tab press's glide hold on desktop and keeps a new gesture latched to it — see holdGlideForTab. */
+const GLIDE_HOLD_CLASS = 'dynamic-views-glide-hold';
+/** A gesture has gone quiet once its wheel events have stopped for this long: macOS sends a glide's every 8–33ms (measured) until the deceleration ends. Also how recent the last wheel event must be for a Tab press to find a gesture under way. */
+const GLIDE_QUIET_MS = 80;
+/** Longest a Tab press holds a gesture off, should its wheel events never pause. */
+const GLIDE_HOLD_CAP_MS = 1500;
 /** How far a landed anchor may sit from its mark and still count as where the settle pass left it: wider than the landing's own band (up to a pixel plus one device pixel above the mark), narrower than any real scroll. */
 const LANDED_ANCHOR_TOLERANCE_PX = 2;
 
@@ -204,6 +241,52 @@ interface CardFocusSnapshot {
 /** The controls inside a card a redraw restore puts focus back on. Any other focused descendant is a non-interactive tabIndex -1 element. */
 const RESTORABLE_CONTROL = 'input, a[href], button, select, textarea';
 
+/** Whether any pixel of `rect` lies inside the pane `portRect`, below the `visibleTop` px the full screen notch band covers: the one visibility test the top-left record and the tab stop's placement share. */
+function showsInPane(
+  rect: DOMRect,
+  portRect: DOMRect,
+  visibleTop: number
+): boolean {
+  return (
+    rect.bottom - portRect.top > visibleTop &&
+    rect.top - portRect.top < portRect.height
+  );
+}
+
+/** Whether all of `rect` lies inside the pane `portRect`, below the notch band: the test for the card Tab may land on, since Chromium's focus scroll centers a card that is only partly in view (measured: a card 56px above the pane top, focused by Tab, moved the pane 393px). */
+function fitsInPane(
+  rect: DOMRect,
+  portRect: DOMRect,
+  visibleTop: number
+): boolean {
+  return (
+    rect.top - portRect.top >= visibleTop - 0.5 &&
+    rect.bottom - portRect.top <= portRect.height + 0.5
+  );
+}
+
+/** The cards one reveal un-hid that a pass skipped while they were content-hidden, one list per pass: filled by unhideCard, drained by catchUpResponsiveClasses and then catchUpRevealedPasses. */
+export interface RevealCatchUp {
+  responsive: HTMLElement[];
+  gradients: HTMLElement[];
+  posterClips: HTMLElement[];
+  clamps: HTMLElement[];
+}
+
+/** An empty catch-up, one per reveal: a pass that throws midway leaves nothing behind for the next. */
+export function createRevealCatchUp(): RevealCatchUp {
+  return { responsive: [], gradients: [], posterClips: [], clamps: [] };
+}
+
+/** What a surgical expand hands the view to draw, once the group's content has loaded: the group's raw key as the full render files its items under, its entries in display order with their card data, the settings to draw them with, and the flat index of its first card. */
+export interface GroupExpansion {
+  groupKey: string | undefined;
+  settings: ResolvedSettings;
+  entries: BasesEntry[];
+  cards: CardData[];
+  startIndex: number;
+}
+
 export abstract class CardViewShared extends BasesView {
   // TEMP DEBUG — kept intentionally for ongoing mount ordering work.
   // Toggle: __slowMount() / __slowMount(false). Auditors: ignore.
@@ -218,6 +301,8 @@ export abstract class CardViewShared extends BasesView {
   // containerEl is created inside it, both before any shared member runs.
   protected scrollEl: HTMLElement;
   protected containerEl: HTMLElement;
+  /** Assigned by each subclass constructor too, before its onload() registers keyboard navigation, whose hover-to-start press hands the card renderer its preview and Mod+Arrow open. */
+  protected cardRenderer: SharedCardRenderer;
   /** Whether this view sits inside a `.bases-embed` wrapper — both the
    *  `![[file.base]]` form and the ```base code block, since core sets that
    *  class on both. An embed skips the end indicator, and it alone gets the edge
@@ -242,6 +327,16 @@ export abstract class CardViewShared extends BasesView {
   }
 
   protected collapsedGroups: Set<string> = new Set();
+  /** The collapse key of the one surgical expand loading its content, or null. While it loads no batch starts and a heading toggle only queues an update, so nothing moves the window it draws into. */
+  private expandLoading: string | null = null;
+  /** Whether a surgical expand is loading its content — a batch waits it out. */
+  protected isExpandLoading(): boolean {
+    return this.expandLoading !== null;
+  }
+  /** Whether a batch append holds the view's loading flag. */
+  protected abstract isBatchLoading(): boolean;
+  /** Run the view's viewport fill check, as its own settle sites do — never through a synthetic scroll event, which marks the view user-scrolled and lets virtual scroll unmount far-off cards with no scroll. */
+  protected abstract requestFillCheck(): void;
   private collapsedGroupsLoaded = false;
   /** The view name the in-memory folds were loaded for — undefined until the first load. */
   private collapsedGroupsViewName: string | undefined = undefined;
@@ -251,7 +346,7 @@ export abstract class CardViewShared extends BasesView {
   protected pendingRevealCssChanges: Set<keyof PluginSettings> | null = null;
   /** Ref box shouldProcessDataUpdate keeps the throttle stamp in. Every replay zeroes it, or the replay would be rejected as a duplicate of the update it stands in for. */
   protected lastDataUpdateTime = { value: 0 };
-  /** A data update arrived while a batch held isLoading or a full render was pending — replayed by consumePendingDataUpdate() when the batch settles or bails, or once the render has drawn. */
+  /** An update that waits for the load in progress: a data update that arrived while a batch held isLoading or a full render was pending, or a heading toggled while a full render was pending or a batch or a surgical expand was loading. consumePendingDataUpdate() replays it when the batch or the expand settles or bails, or once the render has drawn. */
   protected pendingDataUpdate = false;
   /** The end-of-view line once shown, so neither the dedupe nor the removal walks every card. A full render's empty() detaches it without clearing this, which is why the dedupe tests its parent. */
   private endIndicatorEl: HTMLElement | null = null;
@@ -275,11 +370,11 @@ export abstract class CardViewShared extends BasesView {
     lastSettingsHashExcludingOrder: null,
     lastRenderHashExcludingOrder: null,
     lastFormulasKey: null,
-    lastCollapsedHash: null,
+    lastDrawnFolds: null,
     lastMtimes: new Map(),
   };
 
-  /** Record `hashes` as what the cards now show — the claim both views' full render and property reorder fast path make, and what the next update compares against. The full render records lastFormulasKey beside it. */
+  /** Record `hashes` as what the cards now show — the claim both views' full render and property reorder fast path make, and what the next update compares against. The full render records lastFormulasKey beside it, and claims the fold set again as its tail begins drawing, since a heading toggled during its load moves the set the tail draws. */
   protected claimRenderHashes(hashes: RenderHashes): void {
     this.renderState.lastRenderHash = hashes.renderHash;
     this.renderState.lastSettingsHash = hashes.settingsHash;
@@ -288,18 +383,16 @@ export abstract class CardViewShared extends BasesView {
       hashes.settingsHashExcludingOrder;
     this.renderState.lastRenderHashExcludingOrder =
       hashes.renderHashExcludingOrder;
-    this.renderState.lastCollapsedHash = hashes.collapsedHash;
+    // A copy of the live set, which is the one the update compared: both claim sites run in the task that computed `hashes`, with no await between
+    this.renderState.lastDrawnFolds = new Set(this.collapsedGroups);
   }
 
-  /** Record one group's fold as drawn — the claim a surgical collapse (`folded`), and a surgical expand that finished drawing, make in place of a forced full render, so the next note edit keeps the in-place path. Only that group changes in the claimed fold set: a fold an earlier toggle left to the next full render stays unclaimed, which the current set would mark drawn. Claims nothing before a render has claimed a set. */
+  /** Record one group's fold as drawn — the claim a surgical collapse (`folded`), and a surgical expand that finished drawing or left its group's cards to appendBatch, make in place of a forced full render, so the next note edit keeps the in-place path. Only that group changes in the claimed fold set: a fold an earlier toggle left to the next full render stays unclaimed, which the current set would mark drawn. Claims nothing before a render has claimed a set. */
   protected claimDrawnFoldSet(collapseKey: string, folded: boolean): void {
-    const drawn = this.renderState.lastCollapsedHash;
+    const drawn = this.renderState.lastDrawnFolds;
     if (drawn === null) return;
-    this.renderState.lastCollapsedHash = toggleSerializedFold(
-      drawn,
-      collapseKey,
-      folded
-    );
+    if (folded) drawn.add(collapseKey);
+    else drawn.delete(collapseKey);
   }
 
   /** Force the next update to a full render, the one way every invalidation site does it. Both render hashes go, so neither the early return and the in-place path (lastRenderHash) nor the reorder fast path (lastRenderHashExcludingOrder) can match; the settings hashes stay, so the forced render is not read as a settings change and keeps scroll and the content caches. */
@@ -358,6 +451,13 @@ export abstract class CardViewShared extends BasesView {
    *  unavailable to subsequent processDataUpdate calls during initialization.
    *  Every completed full render clears it, as does the unchanged-render early return once it has restored scroll. */
   protected deferredMountState: ScrollRestoreState = null;
+
+  /** Ends both views' `skip` path once it has restored scroll, running the view's fill check, since a CSS-only setting change takes this path and can leave the pane underfilled. In the update's own task, not a frame out: isPaneHidden() read the pane's height at the top of the update and a scrollTop write dirties no layout, so the check's scrollHeight and clientHeight reads forced no layout in a trace of either view (desktop popout, 2026-11-29: 3–8 µs per check). */
+  protected endSkipPath(checkFill: () => void): void {
+    // This restore is complete too — see the clear at the end of a full render
+    this.deferredMountState = null;
+    checkFill();
+  }
 
   /** Whether handleTemplateToggle has run its first-call reset of a stale toggle. */
   private templateInitialized = false;
@@ -453,6 +553,32 @@ export abstract class CardViewShared extends BasesView {
     return { below: order.slice(at + 1), above: order.slice(0, at).reverse() };
   }
 
+  // #region Group offsets
+  /** Each group's card container by group key, ungrouped included under undefined, in render order. */
+  protected groupContainers = new Map<string | undefined, HTMLElement>();
+  /** Each group's offset from the top of the view, which lifts an item's group-local `y` into view coordinates: read by virtual scroll, the scroll anchors and pin, and keyboard navigation. */
+  protected cachedGroupOffsets = new Map<string | undefined, number>();
+  /** Set by every layout change that can move a group; updateCachedGroupOffsets clears it once it has read the offsets again. */
+  protected groupOffsetsDirty = true;
+
+  /** Read every connected group container's offset into cachedGroupOffsets, when a layout change has marked them dirty or `force` asks. A layout read, so a scroll-only frame, with the flag down, reads nothing. Only valid until the next layout change: callers run it in the same synchronous block as the reads that follow. */
+  protected updateCachedGroupOffsets(force = false): void {
+    if (!force && !this.groupOffsetsDirty) return;
+    this.groupOffsetsDirty = false;
+    const scrollRect = this.scrollEl.getBoundingClientRect();
+    const scrollTop = this.scrollEl.scrollTop;
+    this.cachedGroupOffsets.clear();
+    for (const [groupKey, container] of this.groupContainers) {
+      if (!container.isConnected) continue;
+      const containerRect = container.getBoundingClientRect();
+      this.cachedGroupOffsets.set(
+        groupKey,
+        containerRect.top - scrollRect.top + scrollTop
+      );
+    }
+  }
+  // #endregion Group offsets
+
   // #region Delete restore
   /** All virtual items this render mounted or scheduled, in data order.
    *  Declared here rather than per-subclass: both views populate it the same
@@ -473,8 +599,9 @@ export abstract class CardViewShared extends BasesView {
    *  which moves the ring to whichever card takes its place. */
   protected pendingDeleteFocus: PendingDeleteFocus | null = null;
   protected pendingDeleteExpiry: number | undefined;
-  /** A successor the delete's render found while that delete's prompt was still open. It shows the ring without taking focus, and takes focus once the prompt settles. */
-  protected deferredDeleteFocus: HTMLElement | null = null;
+  /** A successor the delete's render found while that delete's prompt was still open, with its note's path: a full render landing before the prompt settles replaces the element. It shows the ring without taking focus, and takes focus once the prompt settles. */
+  protected deferredDeleteFocus: { el: HTMLElement; path: string } | null =
+    null;
   /** Paths the vault reported deleted that no render has dropped yet. Kept until a render drops them, never on a timer: a hidden view replays its render on reveal, however late. */
   private deletedPaths = new Set<string>();
 
@@ -487,14 +614,7 @@ export abstract class CardViewShared extends BasesView {
     pending: PendingDeleteFocus
   ): number | null;
 
-  /** The element `setKeyboardNavActive` and the roving-tabindex system key
-   *  off — Grid's card feed, Masonry's masonry container. */
-  protected abstract getKeyboardNavContainer(): HTMLElement | null;
-
-  /** Mount a specific virtual item by index — for keyboard nav to an
-   *  unmounted card, and for the delete restore's successor below.
-   *  View-specific: Grid and Masonry mount into different containers and
-   *  post-mount differently. */
+  /** Mount the virtual item at `index` and return its card, already mounted or newly so, with its post-mount passes done or scheduled, so no caller depends on a scroll sync following. Callers: arrow navigation to an unmounted card, the delete restore's successor, and the redraw restore's card. View-specific: Grid and Masonry mount into different containers and finish a mount differently. */
   protected abstract mountVirtualItemByIndex(index: number): HTMLElement | null;
 
   protected clearPendingDeleteFocus(): void {
@@ -563,54 +683,69 @@ export abstract class CardViewShared extends BasesView {
     // Belt and braces: with the views' processDataUpdate scroll resets gated off for a delete render, restoreAfterRender() has already put the pane back here. No clamping of our own — the browser clamps a bare write against the current scrollHeight, and again on any later shrink.
     this.scrollEl.scrollTop = pending.scrollTop;
     const candidates = this.virtualItemsByGroup.get(pending.groupKey);
-    const groupIndices = (key: string | undefined): number[] =>
-      this.virtualItemsByGroup.get(key)?.map((item) => item.index) ?? [];
     const successor = candidates?.length
       ? this.resolveInGroupSuccessor(candidates, pending)
       : resolveEmptiedGroupSuccessor(
-          pending.groupsBelow.map(groupIndices),
-          pending.groupsAbove.map(groupIndices)
+          pending.groupsBelow,
+          pending.groupsAbove,
+          (key) => this.virtualItemsByGroup.get(key)
         );
     if (successor === null) return;
-    // A delete render over DEFERRED_MOUNT_THRESHOLD mounts only the window, so the successor can still be unmounted, and this mounts it. The un-hide is a cheap defense against a content-hidden successor.
+    // A delete render over DEFERRED_MOUNT_THRESHOLD mounts only the window, so the successor can still be unmounted, and this mounts it.
     const el = this.mountVirtualItemByIndex(successor);
     if (!el) return;
-    unhideFocusTarget(el);
-    // Activate BEFORE focusing. After keyboard input, which every delete restore follows, a script focus() matches :focus-visible, so handleFocusin would otherwise activate first — on the animated path — and this call would then early-return on active === wasActive with the fade already running.
-    setKeyboardNavActive(this.getKeyboardNavContainer(), true, {
-      animate: false,
-    });
     if (pending.settled) {
-      el.focus({ preventScroll: true });
+      this.focusCardWithRing(el);
     } else {
-      // Obsidian's unlinked-attachment question is open and holds the keyboard. Focusing the card here routed that question's Escape and Enter to the card: Escape dropped the ring and Enter opened the note.
+      // Obsidian's unlinked-attachment question is open and holds the keyboard. Focusing the card here routed that question's Escape and Enter to the card: Escape dropped the ring and Enter opened the note. The ring is held on it instead, shown at once, until the question settles.
+      this.unhideFocusTarget(el);
+      setKeyboardNavActive(this.getKeyboardNavContainer(), true, {
+        animate: false,
+      });
       setCardRingHeld(el, true);
-      this.deferredDeleteFocus = el;
+      this.deferredDeleteFocus = {
+        el,
+        path: this.virtualItems[successor].cardData.path,
+      };
     }
     // Any successor can land off screen: the card before a group's deleted last
     // card sits a row up, Masonry's nearest card may reach past the pane in
     // another column, and a neighboring group's card can lie beyond it. One
     // that is fully visible — which includes every card that slid into the
     // deleted slot — stays put; revealIfClipped aligns any other by position.
-    revealIfClipped(el);
-    // focusState.cardIndex is left alone: the card's own focus listener reports
-    // the same index through onFocusChange.
+    revealIfClipped(el, this.scrollEl, {
+      onSmoothScroll: (scroller) => this.noteRevealScroll(scroller),
+    });
+    // cardNavMemory.lastFocusedPath is left alone: the successor's own focus listener records its note through onFocusChange.
   }
 
-  /** Give focus to a successor held back while its delete's prompt was open. Focus first, then drop the held ring, so no frame goes without one. */
+  /** Give focus to a successor held back while its delete's prompt was open, or to its note's new card when a full render replaced it meanwhile. Focus first, then drop the held ring, so no frame goes without one. */
   protected focusDeferredDeleteSuccessor(): void {
-    const el = this.deferredDeleteFocus;
-    if (!el) return;
+    const deferred = this.deferredDeleteFocus;
+    if (!deferred) return;
     this.deferredDeleteFocus = null;
-    if (el.isConnected) el.focus({ preventScroll: true });
+    const { el, path } = deferred;
+    if (el.isConnected) {
+      el.focus({ preventScroll: true });
+    } else {
+      // The render that replaced it captured no focus, which sat in the prompt, and started its new container with the ring off
+      const item = this.virtualItems.find((v) => v.cardData.path === path);
+      const fresh = item ? this.mountVirtualItemByIndex(item.index) : null;
+      if (fresh) this.focusCardWithRing(fresh);
+    }
     setCardRingHeld(el, false);
   }
 
-  /** Whether the render reading `allEntries` is the one a delete is waiting for: the deleted path has left the result. */
-  protected isDeleteRender(allEntries: readonly BasesEntry[]): boolean {
+  /** The delete record the render reading `allEntries` consumes, or null when no delete is waiting or its path is still in the result. */
+  protected deleteRenderFor(
+    allEntries: readonly BasesEntry[]
+  ): PendingDeleteFocus | null {
     const pending = this.pendingDeleteFocus;
+    if (!pending) return null;
     // The full result, never virtualItems: that holds only the rendered window — 40 of 3808 entries, measured — so it would report the deleted card as still present on nearly every delete.
-    return !!pending && !allEntries.some((e) => e.file.path === pending.path);
+    return allEntries.some((e) => e.file.path === pending.path)
+      ? null
+      : pending;
   }
 
   /** Move the ring for the delete whose render this is, then retire its record — only that one: a record replaced since belongs to a later delete's render. */
@@ -621,77 +756,111 @@ export abstract class CardViewShared extends BasesView {
   // #endregion Delete restore
 
   // #region Keyboard navigation
-  /** The roving tab stop's card index and the card holding hover intent, which every card's keyboard hooks read and write. */
-  protected focusState: FocusState = { cardIndex: 0, hoveredEl: null };
+  /** Where Tab re-enters this view and which card holds hover intent, which every card's keyboard hooks read and write. */
+  protected cardNavMemory: CardNavMemory = {
+    lastFocusedPath: null,
+    hoveredCard: null,
+  };
   /** Removes focus management from the current keyboard-nav container, or null before the first render. */
   protected focusCleanup: (() => void) | null = null;
-  /** Each group's offset from the top of the view, which lifts an item's group-local `y` into view coordinates. */
-  protected cachedGroupOffsets = new Map<string | undefined, number>();
+  /** The element each full render draws its cards into, directly or through group containers: Grid's card feed, Masonry's masonry container. Also the keyboard-nav container. Every card's hooks capture the box, so it is never reassigned; bindKeyboardNavContainer writes it. */
+  protected readonly cardContainerRef: { current: HTMLElement | null } = {
+    current: null,
+  };
+  /** The keyboard navigation hooks every card shares, built once per view rather than once per card per mount — renderCard adds only the card's own index. Declared after the ref it captures. */
+  protected readonly keyboardNavHooks = this.createKeyboardNavHooks();
+  /** The rects getVirtualRects hands out, overwritten in place on each call and resized only when the item count changes: arrow navigation reads them synchronously, so no press outlives the next call. */
+  private readonly navigationRects: VirtualCardRect[] = [];
+  /** Group ordinals by key, rebuilt by each getVirtualRects call. */
+  private readonly navigationGroupOrdinals = new Map<
+    string | undefined,
+    number
+  >();
 
   /** Whether this view has grouped data */
   public get isGrouped(): boolean {
     return hasGroupBy(this.config) && (this.data?.groupedData?.length ?? 0) > 0;
   }
 
-  /** The hooks every card shares, built once per view: renderCard adds only the two indices. */
-  protected createKeyboardNavHooks(containerRef: {
-    current: HTMLElement | null;
-  }): CardKeyboardNavHooks {
+  /** The hooks every card shares: renderCard adds only the card's own index. */
+  private createKeyboardNavHooks(): CardKeyboardNavHooks {
+    const onMountItem = (index: number) => this.mountVirtualItemByIndex(index);
+    const unhide = (card: HTMLElement) => this.unhideFocusTarget(card);
+    const onSmoothScroll = (scroller: HTMLElement) =>
+      this.noteRevealScroll(scroller);
     return {
-      containerRef,
-      onFocusChange: (el, renderedIndex) => {
-        this.focusState.cardIndex =
-          this.currentIndexOf(el, renderedIndex) ?? renderedIndex;
+      containerRef: this.cardContainerRef,
+      onFocusChange: (path) => {
+        this.cardNavMemory.lastFocusedPath = path;
       },
       onHoverStart: (el) => {
-        this.focusState.hoveredEl = el;
+        this.cardNavMemory.hoveredCard = el;
       },
       onHoverEnd: () => {
-        this.focusState.hoveredEl = null;
+        this.cardNavMemory.hoveredCard = null;
       },
-      getVirtualRects: () => this.getVirtualRects(),
-      onMountItem: (idx) => this.mountVirtualItemByIndex(idx),
+      getArrowNavigationInputs: (el, renderedIndex) => {
+        const currentIndex = this.currentIndexOf(el, renderedIndex);
+        if (currentIndex === undefined) return null;
+        return {
+          virtualRects: this.getVirtualRects(),
+          currentIndex,
+          // Grid's cards sit in rows; Masonry's columns are independent streams
+          rowLayout: this.viewKind === 'grid',
+          viewScroller: this.scrollEl,
+          onMountItem,
+          unhide,
+          onSmoothScroll,
+        };
+      },
       onCardDeleteRequested: (path) => this.recordPendingDeleteFocus(path),
       onCardDeleteSettled: (path) => this.expirePendingDeleteFocus(path),
     };
   }
 
-  /** Set up hover-to-start keyboard navigation, unbound until the view's container exists — see bindKeyboardNavContainer. */
-  protected registerKeyboardNavigation(
-    onNavigationStart: (e: KeyboardEvent, cardEl: HTMLElement) => void
-  ): void {
+  /** The element `setKeyboardNavActive` and the roving-tabindex system key off, or null before the first render. */
+  protected getKeyboardNavContainer(): HTMLElement | null {
+    return this.cardContainerRef.current;
+  }
+
+  /** Set up hover-to-start keyboard navigation, unbound until the view's container exists — see bindKeyboardNavContainer. Called from each view's onload(), after the constructor has made the card renderer. */
+  protected registerKeyboardNavigation(): void {
     this.keyboardNav = setupHoverKeyboardNavigation(
-      () => this.focusState.hoveredEl,
+      () => this.cardNavMemory.hoveredCard,
       () => this.getKeyboardNavContainer(),
-      onNavigationStart
+      (e, cardEl) => this.cardRenderer.handleNavigationStart(e, cardEl)
     );
     this.register(this.keyboardNav.cleanup);
   }
 
   /** Make a full render's new container the keyboard-nav container, moving focus management off the one it replaced. */
-  protected bindKeyboardNavContainer(
-    containerRef: { current: HTMLElement | null },
-    el: HTMLElement
-  ): void {
-    containerRef.current = el;
+  protected bindKeyboardNavContainer(el: HTMLElement): void {
+    this.cardContainerRef.current = el;
+    // The replaced cards left with their listeners aborted, so no pointerleave cleared the record, which would keep the old card tree reachable until the pointer next moves over a card
+    this.cardNavMemory.hoveredCard = null;
     // Hover-to-start binds here, the first point its container exists; later renders make this a no-op.
     this.keyboardNav?.reattach();
     this.focusCleanup?.();
     this.focusCleanup = initializeContainerFocus(el);
   }
 
-  /** Every item's navigation rect, mounted or not, in view coordinates. */
-  protected getVirtualRects(): VirtualCardRect[] {
+  /** Every item's navigation rect, mounted or not, in view coordinates. The array is the view's own and the next call overwrites it, so a caller reads it before asking again. */
+  protected getVirtualRects(): readonly VirtualCardRect[] {
+    // A keypress may force the layout read that dirty offsets need, which Masonry's layout passes defer until the first user scroll: offsets from before a layout put every group below a moved one in the wrong place
+    this.updateCachedGroupOffsets();
+    const items = this.virtualItems;
+    const rects = this.navigationRects;
+    if (rects.length > items.length) rects.length = items.length;
     // Group ordinals are display-order positions among distinct group
     // keys — including the "no value" group's own key — so a grouped
     // view's boundary walk (findColumnOnlyVerticalTarget /
     // findColumnOnlyHorizontalTarget) never conflates that group with an
     // actually ungrouped view, which has nothing to walk into.
     // Grid gets them too, harmlessly: its row search never reads a rect's group.
-    const groupOrdinals = this.isGrouped
-      ? new Map<string | undefined, number>()
-      : null;
-    return this.virtualItems.map((item) => {
+    const groupOrdinals = this.isGrouped ? this.navigationGroupOrdinals : null;
+    groupOrdinals?.clear();
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
       let group: number | undefined;
       if (groupOrdinals) {
         group = groupOrdinals.get(item.groupKey) ?? groupOrdinals.size;
@@ -699,18 +868,40 @@ export abstract class CardViewShared extends BasesView {
       }
       // The item's own index equals its array position, since both views' rebuildGroupIndex renumbers every item, and mountVirtualItemByIndex reads it back as one.
       // Grid's x is already absolute (groups span full width via subgrid). The group offset converts the group-local y to absolute; without it, all groups overlap near y=0.
-      return toVirtualCardRect(
-        item,
-        item.index,
-        this.cachedGroupOffsets.get(item.groupKey) ?? 0,
-        group
-      );
-    });
+      const offsetY = this.cachedGroupOffsets.get(item.groupKey) ?? 0;
+      if (i < rects.length) {
+        writeVirtualCardRect(rects[i], item, item.index, offsetY, group);
+      } else {
+        rects.push(toVirtualCardRect(item, item.index, offsetY, group));
+      }
+    }
+    return rects;
   }
 
   /** Forget `el` as the card holding hover intent once it leaves the DOM, so the record never holds a detached card. */
   protected forgetHovered(el: HTMLElement): void {
-    if (this.focusState.hoveredEl === el) this.focusState.hoveredEl = null;
+    if (this.cardNavMemory.hoveredCard === el)
+      this.cardNavMemory.hoveredCard = null;
+  }
+
+  /** Show a card focus is about to land on, and catch up every pass it skipped while content-hidden, in the order the views' own reveals run them. Every path that moves focus onto a card goes through here — arrow navigation, the delete restore and the redraw restore — so a card un-hidden by focus rather than by a scroll sync, which would then no longer see it as hidden, keeps no stale classes, row fades or poster clip. */
+  protected unhideFocusTarget(el: HTMLElement): void {
+    const revealed = createRevealCatchUp();
+    this.unhideCard(el, revealed);
+    const settings = this.lastRenderedSettings;
+    if (settings) {
+      this.catchUpResponsiveClasses(revealed, settings.compactBreakpoint);
+    }
+    this.catchUpRevealedPasses(revealed);
+  }
+
+  /** Un-hide `el`, show the ring without its fade, then focus it, in that order. After keyboard input, which every restore follows, a script focus() matches :focus-visible, so handleFocusin would otherwise activate first — on the animated path — and the no-fade activation would then find nav already on with the fade running. */
+  private focusCardWithRing(el: HTMLElement): void {
+    this.unhideFocusTarget(el);
+    setKeyboardNavActive(this.getKeyboardNavContainer(), true, {
+      animate: false,
+    });
+    el.focus({ preventScroll: true });
   }
   // #endregion Keyboard navigation
 
@@ -803,7 +994,7 @@ export abstract class CardViewShared extends BasesView {
       (i) => i.cardData.path === snapshot.path
     );
     if (!item) return;
-    const el = item.el ?? this.mountVirtualItemByIndex(item.index);
+    const el = this.mountVirtualItemByIndex(item.index);
     if (!el) return;
     const { control } = snapshot;
     const target = control
@@ -811,20 +1002,19 @@ export abstract class CardViewShared extends BasesView {
       : el;
     // The note lost that control in the redraw: focus stays on body, as it did before this restore existed
     if (!target) return;
-    // Only once something will take focus, so a card nothing focuses keeps the state virtual scroll gave it. A control's card can be one virtual scroll hid and kept (a ringless focused card is not cull-exempt, so it hides before it unmounts), so the passes skipped while hidden are caught up too.
-    unhideFocusTarget(el);
+    // Each branch un-hides only now that something will take focus, so a card nothing focuses keeps the state virtual scroll gave it. A control's card can be one virtual scroll hid and kept (a ringless focused card is not cull-exempt, so it hides before it unmounts), so the passes skipped while hidden are caught up too.
     if (control) {
+      this.unhideFocusTarget(el);
       // handleFocusin tests the card, never the control, so this cannot switch card navigation on. Obsidian's own focus save and restore reads and passes focusVisible the same way.
       target.focus({ preventScroll: true, focusVisible: control.focusVisible });
       return;
     }
-    const container = this.getKeyboardNavContainer();
     if (snapshot.ring) {
-      // Activate BEFORE focusing: after keyboard input a script focus() matches :focus-visible, so handleFocusin would otherwise start the fade first
-      setKeyboardNavActive(container, true, { animate: false });
-      el.focus({ preventScroll: true });
+      this.focusCardWithRing(el);
       return;
     }
+    this.unhideFocusTarget(el);
+    const container = this.getKeyboardNavContainer();
     el.focus({ preventScroll: true, focusVisible: false });
     // Engines before Chrome 145 and Safari 18.4 ignore focusVisible, so after keyboard input handleFocusin lit a ring nobody had. Switching it off in the same task paints nothing.
     if (isKeyboardNavActive(container)) setKeyboardNavActive(container, false);
@@ -1059,6 +1249,10 @@ export abstract class CardViewShared extends BasesView {
   /** Config and filters the last render saw; the config is null until the first render. */
   private lastScopeConfig: unknown = null;
   private lastFiltersKey = '';
+  /** A query scope change not yet reported, waiting for the results Bases computes from the new scope. */
+  private queryScopeChangePending = false;
+  /** The data object the last render saw: Bases builds a new one with every notification, and the plugin's own updates reuse it. */
+  private lastScopeData: unknown = null;
 
   /**
    * Whether the user changed what the query selects since the previous render — a filter edit, or a switch to another view — recording it for the next. The first render counts as changed.
@@ -1071,12 +1265,20 @@ export abstract class CardViewShared extends BasesView {
       this.config.query?.filters ?? null,
       this.config.filters ?? null,
     ]);
-    const changed =
+    if (
       this.lastScopeConfig !== this.config ||
-      this.lastFiltersKey !== filtersKey;
+      this.lastFiltersKey !== filtersKey
+    ) {
+      this.queryScopeChangePending = true;
+    }
     this.lastScopeConfig = this.config;
     this.lastFiltersKey = filtersKey;
-    return changed;
+    // Reported only with results Bases delivered after the change: each notification brings a new data object built from the config current at that moment, and none arrives while a filter edit's query re-run scans. A plugin-internal update (late config recheck, trailing throttle, pending replay, settings event) reuses the data the previous render saw, so reporting the change there would spend it on the old results, and the update bringing the new ones would count as note-driven and keep the old scroll position.
+    const dataIsNew = this.data !== this.lastScopeData;
+    this.lastScopeData = this.data;
+    if (!this.queryScopeChangePending || !dataIsNew) return false;
+    this.queryScopeChangePending = false;
+    return true;
   }
 
   /** Key of the group at the pane top, or null when ungrouped. Read before the render empties the container, which leaves no group DOM to query. */
@@ -1145,6 +1347,8 @@ export abstract class CardViewShared extends BasesView {
   private motionBurst = false;
   /** Undoes killMomentum, or null. */
   private momentumKillRestore: (() => void) | null = null;
+  /** When the last wheel event reached the view's scroller: a Tab press holds a gesture only while these are arriving, and until they stop. */
+  private lastWheelAt = -Infinity;
   /** The card the last settle pass released at its mark. Per the user, it stays the top-left record while it still sits there, so back-and-forth resizes keep one card at the top until the view scrolls away from it, even where the 1px rule would pick a card overhanging from another Masonry column (measured: four resizes pushed the original card 276px down). */
   private landedAnchorPath: string | null = null;
 
@@ -1170,9 +1374,8 @@ export abstract class CardViewShared extends BasesView {
       this.containerEl?.querySelectorAll<HTMLElement>('.card') ?? [];
     for (const card of cards) {
       const rect = card.getBoundingClientRect();
+      if (!showsInPane(rect, portRect, visibleTop)) continue;
       const top = rect.top - portRect.top;
-      if (rect.bottom - portRect.top <= visibleTop || top >= portRect.height)
-        continue;
       if (
         top < bestTop - 0.5 ||
         (top <= bestTop + 0.5 && rect.left < bestLeft)
@@ -1216,6 +1419,80 @@ export abstract class CardViewShared extends BasesView {
     this.motionTopLeftPath = this.idleTopLeftPath;
     this.motionRecordFrozen = false;
     this.motionAtReflow = false;
+    this.placeTabStopInPane();
+  }
+
+  /** Put the view's one tab stop where Tab lands without scrolling the pane: on the card the user last focused while all of it shows there, else on the top-left card that shows whole, else on the card that shows most. Run here, where the pane's visible cards have settled, so a Tab press needs no layout read of its own. A stop left outside the pane let Tab focus a content-hidden card and throw the pane back to it — measured, from 2700 to 693, and from 1766 to the first card after a full render. */
+  private placeTabStopInPane(): void {
+    // A card holding focus keeps the stop wherever it has scrolled: moving it to a card on screen let Tab from the focused card land on that card when it came next in the page (measured: M052 scrolled above the pane, the stop moved to M073, and Tab went to M073 instead of leaving the base)
+    const focused = this.focusedCardInView();
+    if (focused) {
+      this.cardRenderer.moveTabStop(focused);
+      return;
+    }
+    const lastFocused = this.mountedCardEl(this.cardNavMemory.lastFocusedPath);
+    if (lastFocused && this.isCardWhollyOnScreen(lastFocused)) {
+      this.cardRenderer.moveTabStop(lastFocused);
+      return;
+    }
+    const target = this.tabStopCardInPane();
+    if (target) this.cardRenderer.moveTabStop(target);
+  }
+
+  /** The card Tab may land on without moving the pane far: the top-left mounted card that shows whole, or, when none does (cards taller than the pane), the one showing the most of itself. Chromium's focus scroll centers a card that fits the pane but shows only in part (measured: a card 56px above the pane top moved the pane 393px), while it scrolls a taller card only to its nearest edge, and not at all when it covers the pane (measured on a 420px card in a 185px pane: no scroll when it covered the pane, a 57px nudge when cut at one edge, 300px when only 3px of it showed). */
+  private tabStopCardInPane(): HTMLElement | null {
+    const portRect = this.scrollEl.getBoundingClientRect();
+    const visibleTop = this.fullScreenNotchInset(portRect.top);
+    let whole: HTMLElement | null = null;
+    let wholeTop = Infinity;
+    let wholeLeft = Infinity;
+    let most: HTMLElement | null = null;
+    let mostShown = 0;
+    for (const card of this.containerEl.querySelectorAll<HTMLElement>(
+      '.card'
+    )) {
+      if (card.classList.contains(CONTENT_HIDDEN_CLASS)) continue;
+      const rect = card.getBoundingClientRect();
+      const top = rect.top - portRect.top;
+      if (fitsInPane(rect, portRect, visibleTop)) {
+        if (
+          top < wholeTop - 0.5 ||
+          (top <= wholeTop + 0.5 && rect.left < wholeLeft)
+        ) {
+          whole = card;
+          wholeTop = top;
+          wholeLeft = rect.left;
+        }
+        continue;
+      }
+      const shown =
+        Math.min(rect.bottom - portRect.top, portRect.height) -
+        Math.max(top, visibleTop);
+      if (shown > mostShown + 0.5) {
+        most = card;
+        mostShown = shown;
+      }
+    }
+    return whole ?? most;
+  }
+
+  /** The mounted card rendering `path`, or null. */
+  private mountedCardEl(path: string | null): HTMLElement | null {
+    if (path === null) return null;
+    return this.containerEl.querySelector<HTMLElement>(
+      `.card[data-path="${CSS.escape(path)}"]`
+    );
+  }
+
+  /** Whether all of `card` shows in the pane. A content-hidden card paints nothing, so it never counts. */
+  private isCardWhollyOnScreen(card: HTMLElement): boolean {
+    if (card.classList.contains(CONTENT_HIDDEN_CLASS)) return false;
+    const portRect = this.scrollEl.getBoundingClientRect();
+    return fitsInPane(
+      card.getBoundingClientRect(),
+      portRect,
+      this.fullScreenNotchInset(portRect.top)
+    );
   }
 
   /** Both views call this on every scroll. It stamps the velocity samples and per-scroll top-left record that scrollWasInMotion and resizeAnchorPath read, then schedules the idle top-left record — trailing, so a rotation's own reflow scroll cannot overwrite the record before the first width-change callback reads it. */
@@ -1278,31 +1555,153 @@ export abstract class CardViewShared extends BasesView {
   private scrollInputAt = -Infinity;
   /** When the current scroll session began: the first scroll event after SCROLL_IDLE_SYNC_MS without one, whatever moved the view. */
   private scrollSessionAt = -Infinity;
-  /** When a key that can animate this pane last reached body or this view's leaf from outside an editor: an edge key, a step key, or a first Left/Right press. Read by isKeyScrollRunning. */
+  /** When a smooth scroll of this pane last started: an edge or step key that reached body or this view's leaf from outside an editor with nothing consuming it, or a keyboard-nav reveal's own smooth scroll. Read by isKeyScrollRunning. */
   private keyScrollAt = -Infinity;
   /** When this view's pane last fired scrollend, which closes a key scroll before KEY_SCROLL_MAX_MS runs out. */
   private scrollEndAt = -Infinity;
-  /** The document onScrollKey is attached to, so a popout move can detach it there. */
+  /** The document the key watch is attached to, so a popout move can detach it there. */
   private scrollKeyDoc: Document | null = null;
 
   private readonly onScrollInput = (): void => {
     this.scrollInputAt = performance.now();
   };
 
+  /** Capture phase: an edge key reaching a card still counts as one for isEdgeJump, though the card handler may consume it. */
   private readonly onScrollKey = (e: KeyboardEvent): void => {
+    if (e.key === 'Tab') {
+      this.placeTabStopForTab(e);
+      return;
+    }
     const isEdge = isEdgeKey(e);
-    const isStep = !isEdge && SCROLL_KEYS.has(e.key);
-    const isSideways = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
-    // Left/Right start no scroll session, so they stamp keyScrollAt alone, and only on a first press: its card reveal animates through keyboard-nav's smooth scrollIntoView, while a repeat's reveal jumps instantly
-    if (!isEdge && !isStep && (!isSideways || e.repeat)) return;
-    // A key aimed at another pane — the file explorer, a Reading view, another card view — scrolls nothing here, and stamping it held off this view's compensating writes for up to KEY_SCROLL_MAX_MS
+    if (!isEdge && !SCROLL_KEYS.has(e.key)) return;
+    // A key aimed at another pane — the file explorer, a Reading view, another card view — scrolls nothing here
     if (!this.isOwnKeyTarget(e.target)) return;
-    const now = performance.now();
-    if (isEdge) this.edgeKeyAt = now;
-    else if (isStep) this.scrollInputAt = now;
-    // A key typed in an editor or a field inside this leaf, such as the note an embed sits in or the toolbar's search, animates no card view, and stamping it would hold off this view's scroll corrections for up to a second
-    if (!isEditableKeyTarget(e.target)) this.keyScrollAt = now;
+    if (isEdge) this.edgeKeyAt = performance.now();
+    else this.scrollInputAt = performance.now();
   };
+
+  /** Bubble phase, after the card handlers in the target phase: a key one of them consumed, such as an arrow press moving the ring, starts no native scroll, and stamping it held this view's compensating writes for up to KEY_SCROLL_MAX_MS. A reveal it starts reports its own smooth scroll through noteRevealScroll instead. */
+  private readonly onUnconsumedScrollKey = (e: KeyboardEvent): void => {
+    if (e.defaultPrevented) return;
+    if (!isEdgeKey(e) && !SCROLL_KEYS.has(e.key)) return;
+    // Another pane's key scrolls nothing here, and would hold off this view's writes for nothing
+    if (!this.isOwnKeyTarget(e.target)) return;
+    // A key typed in an editor or a field inside this leaf, such as the note an embed sits in or the toolbar's search, animates no card view, and stamping it would hold off this view's scroll corrections for up to a second
+    if (!isEditableKeyTarget(e.target)) this.keyScrollAt = performance.now();
+  };
+
+  /** Place the tab stop as a Tab press aimed at this view is about to move focus, since the stop placed at scroll idle goes stale until the next idle: mid-scroll, and after a group fold or an in-place update. Capture phase runs before the browser picks the next element, and the browser takes the tabindex this writes (measured: Tab mid-scroll landed on the card in the pane with no scroll, where the idle-placed stop threw the pane from 1384 to 0). A Tab from inside the card container moves among one card's controls, so it leaves the stop where it is. */
+  private placeTabStopForTab(e: KeyboardEvent): void {
+    // A view whose container has left the document has no cards to place a stop on
+    if (!this.containerEl.isConnected || !this.isOwnKeyTarget(e.target)) return;
+    if (this.getKeyboardNavContainer()?.contains(e.target as Node | null))
+      return;
+    this.placeTabStopInPane();
+    this.holdGlideForTab();
+  }
+
+  /** The card in this view that holds focus, or null. */
+  private focusedCardInView(): HTMLElement | null {
+    // Duck-typed: instanceof HTMLElement is false for a popout's elements
+    const active = this.containerEl.ownerDocument
+      .activeElement as HTMLElement | null;
+    const container = this.getKeyboardNavContainer();
+    if (!active || !container?.contains(active)) return null;
+    return active.closest<HTMLElement>('.card');
+  }
+
+  private readonly onGlideWheel = (): void => {
+    this.lastWheelAt = performance.now();
+  };
+
+  /**
+   * Stop the gesture moving the pane as Tab moves focus into the view — finger travel and its glide alike — so the card Tab lands on stays in view, and let the next gesture scroll at once.
+   *
+   * Chromium latches a whole gesture (travel plus glide) to one scroller at its first wheel event, the only one it sends blocking: with a non-passive wheel listener on the scroller that event alone reads cancelable (measured with synthetic gestures, Chrome 150: true on the first event of each gesture, false on the rest; with passive listeners only, false on all). So the hold ends exactly at a new gesture's first event, with no guess from delta sizes or quiet gaps. Web content cannot tell finger travel from glide: WheelEvent.momentum is behind a Blink flag that is off.
+   *
+   * Hidden overflow is the stop: measured on macOS (Obsidian 1.15.1, Chrome 150), a glide's events cannot be canceled, one scrollTop write or two frames of hidden overflow let it carry on (5–141px), and resetting scrollTop in a scroll listener jittered, since the compositor paints each glide step first. Programmatic scrolls still run under it, so arrow navigation's reveals work during the hold.
+   */
+  private holdGlideForTab(): void {
+    if (this.momentumKillRestore) return;
+    if (performance.now() - this.lastWheelAt < GLIDE_QUIET_MS) {
+      this.holdWheelGesture();
+      return;
+    }
+    // A finger flick sends no wheel events, so its glide shows only as scroll motion, and killMomentum's two frames of hidden overflow end it (measured on iPhone). Off mobile, motion with no wheel events is a key, scrollbar or programmatic scroll, which a Tab has no reason to stop. With no scroll under way nothing is held, so a swipe right after the Tab scrolls.
+    if (!Platform.isMobile || !this.scrollWasInMotion()) return;
+    this.killMomentum();
+    this.revealFocusedAfterSlip(() => false);
+  }
+
+  /** The wheel half of holdGlideForTab: hidden overflow from the Tab keydown until the gesture goes quiet, the cap passes, or a new gesture begins. */
+  private holdWheelGesture(): void {
+    const el = this.scrollEl;
+    const startedAt = performance.now();
+    // The latch keeper and the first-event release were read and measured in Chromium only, so WebKit keeps the plain hidden overflow and the quiet-gap release
+    const holdClass = Platform.isDesktopApp
+      ? GLIDE_HOLD_CLASS
+      : MOMENTUM_KILL_CLASS;
+    // Main window, like the other timers here: a popout's timers die with it
+    let timer = 0;
+    let newGestureBegan = false;
+    const onNewGesture = (e: WheelEvent): void => {
+      // Every later event of the held gesture arrives non-cancelable, so this is a new gesture's first event; GLIDE_HOLD_CLASS has kept it latched to this scroller, and it scrolls once the released style reaches the compositor
+      if (!e.cancelable) return;
+      newGestureBegan = true;
+      release();
+    };
+    const release = () => {
+      if (this.momentumKillRestore !== release) return;
+      this.momentumKillRestore = null;
+      window.clearTimeout(timer);
+      el.removeEventListener('wheel', onNewGesture);
+      el.classList.remove(holdClass);
+    };
+    this.momentumKillRestore = release;
+    el.classList.add(holdClass);
+    // Non-passive only so a gesture's first event reads cancelable; it never prevents, and it lives only as long as the hold, so ordinary scrolling never waits on the main thread
+    if (Platform.isDesktopApp) {
+      el.addEventListener('wheel', onNewGesture, { passive: false });
+    }
+    const poll = () => {
+      const now = performance.now();
+      if (
+        now - this.lastWheelAt >= GLIDE_QUIET_MS ||
+        now - startedAt >= GLIDE_HOLD_CAP_MS
+      ) {
+        release();
+        return;
+      }
+      timer = window.setTimeout(poll, 20);
+    };
+    timer = window.setTimeout(poll, 20);
+    // A new swipe is the user moving the pane on purpose; pulling the card back would fight it
+    this.revealFocusedAfterSlip(() => newGestureBegan);
+  }
+
+  /** The glide slips 2–14px between the Tab keydown and the hidden overflow taking effect (measured), which can leave the focused card cut off; by two frames out focus has landed and the slip has painted, and the pane holds still from then on, so the card is shown whole now rather than when the glide ends up to a second later (measured: 945ms). */
+  private revealFocusedAfterSlip(standDown: () => boolean): void {
+    const win = getOwnerWindow(this.containerEl);
+    win.requestAnimationFrame(() =>
+      win.requestAnimationFrame(() => {
+        if (standDown()) return;
+        const focused = this.focusedCardInView();
+        if (!focused) return;
+        // Instant, as a held arrow key's reveal: the slip is a few pixels
+        // The view's own scroller, named: its overflow may still be hidden for the hold, which hides it from the reveal's own scroller search
+        revealIfClipped(focused, this.scrollEl, {
+          onSmoothScroll: (scroller) => this.noteRevealScroll(scroller),
+          instant: true,
+          port: this.scrollEl,
+        });
+      })
+    );
+  }
+
+  /** Hold this view's compensating writes while a keyboard-nav reveal's smooth scroll moves its pane, which a scrollTop write would cancel. Only the reveal knows whether a press animates: a press onto a card already in view scrolls nothing, and a key repeat jumps. */
+  protected noteRevealScroll(scroller: HTMLElement): void {
+    if (scroller === this.scrollEl) this.keyScrollAt = performance.now();
+  }
 
   /** Whether a key aims at this view: at body, where a key lands with the pane clicked rather than a card focused, or anywhere inside this view's own leaf. A view in no leaf counts its own scroller. */
   private isOwnKeyTarget(target: EventTarget | null): boolean {
@@ -1313,20 +1712,18 @@ export abstract class CardViewShared extends BasesView {
     return scope.contains(target as Node | null);
   }
 
-  /** Stamp the scroll sources isEdgeJump reads. Called once from each view constructor, right after containerEl is assigned. */
+  /** Stamp the scroll sources isEdgeJump reads. Called once, first, from each view's onload(). */
   protected registerScrollSourceWatch(): void {
     // The scroller moves with the view into a popout, so these need no reattach, unlike the key watch
-    for (const type of [
-      'wheel',
-      'touchstart',
-      'touchmove',
-      'pointerdown',
-    ] as const) {
+    for (const type of USER_SCROLL_INPUT_EVENTS) {
       this.registerDomEvent(this.scrollEl, type, this.onScrollInput, {
         capture: true,
         passive: true,
       });
     }
+    this.registerDomEvent(this.scrollEl, 'wheel', this.onGlideWheel, {
+      passive: true,
+    });
     // Closes a key scroll the moment its animation lands, so the corrections it holds off resume at once
     this.registerDomEvent(
       this.scrollEl,
@@ -1337,25 +1734,32 @@ export abstract class CardViewShared extends BasesView {
       { passive: true }
     );
     this.attachScrollKeyWatch();
-    this.register(() =>
-      this.scrollKeyDoc?.removeEventListener('keydown', this.onScrollKey, {
-        capture: true,
-      })
-    );
+    this.register(() => this.detachScrollKeyWatch());
   }
 
   /** Move the key watch to the container's current document. */
   private attachScrollKeyWatch(): void {
-    this.scrollKeyDoc?.removeEventListener('keydown', this.onScrollKey, {
-      capture: true,
-    });
-    // The document rather than scrollEl: with the pane clicked rather than a card focused, the key targets body. Capture: card handlers preventDefault the keys they consume, and an edge key reaching a card still counts.
+    this.detachScrollKeyWatch();
+    // The document rather than scrollEl: with the pane clicked rather than a card focused, the key targets body
     const doc = this.containerEl.ownerDocument;
     doc.addEventListener('keydown', this.onScrollKey, {
       capture: true,
       passive: true,
     });
+    doc.addEventListener('keydown', this.onUnconsumedScrollKey, {
+      passive: true,
+    });
     this.scrollKeyDoc = doc;
+  }
+
+  private detachScrollKeyWatch(): void {
+    this.scrollKeyDoc?.removeEventListener('keydown', this.onScrollKey, {
+      capture: true,
+    });
+    this.scrollKeyDoc?.removeEventListener(
+      'keydown',
+      this.onUnconsumedScrollKey
+    );
   }
 
   /** The edge an edge jump landed on, while the pane stays there. */
@@ -1394,7 +1798,7 @@ export abstract class CardViewShared extends BasesView {
       : null;
   }
 
-  /** Whether a key's smooth scroll may still be animating this pane: a key stamped since the pane's last scrollend, less than KEY_SCROLL_MAX_MS ago. A scrollTop write cancels a running smooth scroll (measured: a smooth scroll from 6000 to 1000 stopped at 6003 after one +5 write), so both views' compensating writes wait it out. */
+  /** Whether a key's smooth scroll may still be animating this pane: a key or a reveal's smooth scroll stamped since the pane's last scrollend, less than KEY_SCROLL_MAX_MS ago. A scrollTop write cancels a running smooth scroll (measured: a smooth scroll from 6000 to 1000 stopped at 6003 after one +5 write), so both views' compensating writes wait it out. */
   protected isKeyScrollRunning(): boolean {
     return (
       this.keyScrollAt > this.scrollEndAt &&
@@ -1425,7 +1829,7 @@ export abstract class CardViewShared extends BasesView {
    * Kill a mobile momentum scroll so the settle pass has nothing to pin against.
    *
    * The failure: measured on iPhone, a scrollTop write during momentum is overridden by the deceleration the next frame, while two frames of overflow: hidden end it and keep the offset.
-   * Android is unverified; the fuse covers a fling that survives.
+   * Android too: measured on a Pixel (Obsidian 1.15.1), a Tab mid-fling ended the glide on the spot, where the same fling alone ran on for another 2,700px. The fuse covers a fling that survives a resize.
    */
   private killMomentum(): void {
     if (!Platform.isMobile || this.momentumKillRestore) return;
@@ -1442,7 +1846,7 @@ export abstract class CardViewShared extends BasesView {
     win.requestAnimationFrame(() => win.requestAnimationFrame(restore));
   }
 
-  /** The card a view's own column-change restore keeps in place: the settle pass's anchor while one is held, else the visibly focused card. The old mid-scroll live-read fallback is gone — a motion burst now holds an anchor for that case, so every other caller (Masonry's own initial-render and expand-group sources included) is back to its pre-mid-scroll behavior of preserving position rather than reading live. */
+  /** The card a view's own column-change restore keeps in place: the settle pass's anchor while one is held, else the visibly focused card. No mid-scroll live-read fallback: a motion burst holds an anchor for that case, so every other caller (Masonry's own initial-render and expand-group sources included) preserves position rather than reading live. */
   protected resizeRestoreAnchorPath(): string | null {
     return this.settleAnchorPath ?? this.visiblyFocusedCardPath();
   }
@@ -1750,14 +2154,17 @@ export abstract class CardViewShared extends BasesView {
     this.totalEntries = this.countShownEntries();
   }
 
-  /** Entries in the current result outside collapsed groups — the count a window covers when it shows every card. */
-  protected countShownEntries(): number {
+  /** Entries in the current result outside collapsed groups — the count a window covers when it shows every card. With `beforeCollapseKey`, only the groups ahead of that one count: the flat index of its first card. Counted from the data, not the mounted cards, which virtual scroll leaves partial. */
+  protected countShownEntries(beforeCollapseKey?: string): number {
     if (!this.data) return 0;
     const isGrouped = hasGroupBy(this.config);
     let total = 0;
     for (const group of this.data.groupedData) {
-      const gk = group.hasKey() ? serializeGroupKey(group.key) : undefined;
-      if (!isGrouped || !this.collapsedGroups.has(this.getCollapseKey(gk))) {
+      const collapseKey = this.getCollapseKey(
+        group.hasKey() ? serializeGroupKey(group.key) : undefined
+      );
+      if (collapseKey === beforeCollapseKey) break;
+      if (!isGrouped || !this.collapsedGroups.has(collapseKey)) {
         total += group.entries.length;
       }
     }
@@ -1767,7 +2174,7 @@ export abstract class CardViewShared extends BasesView {
   /** Flip one group's collapsed state, sync the heading, and persist. Returns
    *  the state before the flip, which the caller branches on to expand or
    *  destroy the group's cards. */
-  protected applyGroupCollapseToggle(
+  private applyGroupCollapseToggle(
     collapseKey: string,
     headerEl: HTMLElement
   ): boolean {
@@ -1785,10 +2192,180 @@ export abstract class CardViewShared extends BasesView {
     return wasCollapsed;
   }
 
+  /** Fold or unfold one group from its heading. While the view is idle the change is drawn on that group alone, with no full render; while a full render is pending, or a batch or an expand is loading, the toggle flips the state and its heading and queues the update that draws it. */
+  protected toggleGroupCollapse(
+    collapseKey: string,
+    headerEl: HTMLElement
+  ): void {
+    const wasCollapsed = this.applyGroupCollapseToggle(collapseKey, headerEl);
+
+    // A full render pending, a batch or an expand loading holds a window a surgical draw would break, so the toggle only flips the state and queues the update: after a pending render's tail has claimed the live set the replay is a skip, and after a render that threw (its catch invalidated the hash) or a load that settled under the old set it is the full render that draws the fold
+    if (
+      this.renderState.fullRenderPending ||
+      this.isBatchLoading() ||
+      this.isExpandLoading()
+    ) {
+      this.pendingDataUpdate = true;
+      return;
+    }
+
+    const groupEl =
+      headerEl
+        .closest('.dynamic-views-group-section')
+        ?.querySelector<HTMLElement>('.dynamic-views-group') ?? null;
+    if (wasCollapsed) {
+      // Expanding: surgically populate only this group (avoids full re-render flash)
+      if (groupEl && this.data) {
+        void this.expandGroup(collapseKey, groupEl).catch((e) =>
+          console.error('Dynamic Views: group expand failed', e)
+        );
+      }
+      return;
+    }
+    // Collapsing: destroy the cards, then scroll the heading to the pane top, all synchronous so no paint lands between emptying the group and adjusting scroll. Empty first so the measurement reads the final layout.
+    if (groupEl) {
+      releaseDiscardedCardImages(groupEl);
+      groupEl.empty();
+      this.evictGroupItems(getGroupKeyDataset(groupEl));
+      // Neither view's evict path reaches the check, and a collapse can leave every remaining entry drawn
+      this.showEndIndicatorIfComplete(this.virtualItems.length);
+      // The fold is drawn, and every structure a full render would rebuild was rebuilt, so the next note edit can stay on the in-place path. Without a group element nothing was emptied, so the fold is left to the next full render.
+      this.claimDrawnFoldSet(collapseKey, true);
+    }
+    const headerTop = headerEl.getBoundingClientRect().top;
+    const scrollTop = this.scrollEl.getBoundingClientRect().top;
+    // Only scroll when the heading has been scrolled past — collapsing a group from below its heading would otherwise leave the pane mid-nowhere
+    if (headerTop < scrollTop) {
+      this.scrollEl.scrollTop += headerTop - scrollTop;
+    }
+    // Trigger scroll check — collapsing reduces height, may need to load more
+    this.scrollEl.dispatchEvent(new Event('scroll'));
+  }
+
+  /** Draw an unfolded group's cards with no full render, then claim the unfold. Below a group the render budget cut short it draws nothing: it claims the unfold and recounts the total, leaving the cards to appendBatch. Returns without drawing or claiming, leaving the fold set mismatched so the next update takes the full render, when the group already holds drawn items, left the result or has no entries, or when its content load ends after a new render started or replaced `groupEl`, after the group was folded again, or after a toggle during the load queued an update. Only one expand loads at a time; its end replays a queued update, or else runs the fill check it held back. */
+  protected async expandGroup(
+    collapseKey: string,
+    groupEl: HTMLElement
+  ): Promise<void> {
+    if (!this.data) return;
+    // A full render that threw twice after a fold was flipped during its load leaves the heading over the old cards with nothing queued: drawing would add every card a second time
+    if (this.virtualItemsByGroup.get(getGroupKeyDataset(groupEl))?.length) {
+      return;
+    }
+    const currentVersion = this.renderState.version;
+
+    const group = this.data.groupedData.find(
+      (g) =>
+        this.getCollapseKey(
+          g.hasKey() ? serializeGroupKey(g.key) : undefined
+        ) === collapseKey
+    );
+    if (!group) return;
+
+    // The settings the last update already resolved for this config, so the expanded group's cards match the ones on screen — read afresh only after a view switch left none
+    const settings = this.staleConfigFallback() ?? this.readCurrentSettings();
+    const sortMethod = getSortMethod(this.config);
+
+    // processGroups for shuffle-stable ordering
+    const entries =
+      processGroups([group], this.sortState.isShuffled, this.sortState.order)[0]
+        ?.entries ?? [];
+    if (entries.length === 0) return;
+
+    this.expandLoading = collapseKey;
+    try {
+      // Load content (cache-hit no-op for already-loaded entries)
+      await loadContentForEntries(
+        entries,
+        settings,
+        this.app,
+        this.contentCache.textPreviews,
+        this.contentCache.images,
+        getOwnerWindow(this.containerEl).devicePixelRatio
+      );
+
+      // Bail when the load outlived the window it would draw into: an update past the guards moved the version (its full render draws the group, or has replaced groupEl), fold-all folded the group, or a toggle during the load queued the update whose full render draws this group too
+      if (
+        this.renderState.version !== currentVersion ||
+        !groupEl.isConnected ||
+        this.collapsedGroups.has(collapseKey) ||
+        this.pendingDataUpdate
+      ) {
+        return;
+      }
+
+      // Every unfolded entry above the group, in display order; with no batch or other expand loading, more than are drawn means a group above is cut short by the render budget. Drawing now would break the flat prefix appendBatch maps its window onto, so the group is left to appendBatch, which reaches it in order into the container its folded section drew
+      const startIndex = this.countShownEntries(collapseKey);
+      if (startIndex > this.virtualItems.length) {
+        this.recalculateTotalEntries();
+        this.claimDrawnFoldSet(collapseKey, false);
+        return;
+      }
+      const cards = transformBasesEntries(
+        this.app,
+        entries,
+        createCardDataContext(settings, sortMethod, this.config.getOrder()),
+        this.contentCache.textPreviews,
+        this.contentCache.images
+      );
+      this.drawExpandedGroup(groupEl, {
+        groupKey: getGroupKeyDataset(groupEl),
+        settings,
+        entries,
+        cards,
+        startIndex,
+      });
+
+      // The group is drawn and every structure a full render would rebuild was rebuilt, so the next note edit can stay on the in-place path
+      this.claimDrawnFoldSet(collapseKey, false);
+    } finally {
+      if (this.expandLoading === collapseKey) {
+        this.expandLoading = null;
+        // The fill check this load held back. A replay ends in its own, and one here would start a batch against cards drawn under the old fold set before the replay runs
+        const replayed = this.consumePendingDataUpdate();
+        if (!replayed) this.requestFillCheck();
+      }
+    }
+  }
+
+  /** Release the items of the group a collapse just emptied, filed under `groupKey`, and rebuild every list, index, count and offset that held them, as a full render would leave them. The emptied container keeps its place in groupContainers, as a folded group's does after a full render: appendBatch reads it as the group's section. */
+  protected abstract evictGroupItems(groupKey: string | undefined): void;
+
+  /** Draw an unfolded group's cards into `groupEl`, its empty container, and fold them into the view's items, indices, counts and layout, as a full render would leave them. */
+  protected abstract drawExpandedGroup(
+    groupEl: HTMLElement,
+    expansion: GroupExpansion
+  ): void;
+
+  /** Give a folded group a batch append walks past its section, as the full render's tail draws one — its heading, folded, over an empty card container of `containerClass` — unless it has one on the page already. The tail stops at the first unfolded group past its budget, and a batch draws a section only for a group with cards in its window, which a folded group never has, so a folded group further down is headed here or nowhere. Callers pass a group only once the window has drawn every unfolded entry above it, so the section lands in display order. */
+  protected ensureFoldedGroupSection(
+    parentEl: HTMLElement,
+    group: { hasKey(): boolean; key?: unknown },
+    groupKey: string | undefined,
+    containerClass: string
+  ): void {
+    if (this.groupContainers.get(groupKey)?.isConnected) return;
+    const sectionEl = parentEl.createDiv('dynamic-views-group-section');
+    const collapseKey = this.getCollapseKey(groupKey);
+    const headerEl = renderGroupHeader(
+      sectionEl,
+      group,
+      this.config,
+      this.app,
+      true,
+      () => {
+        if (headerEl) this.toggleGroupCollapse(collapseKey, headerEl);
+      }
+    );
+    const groupEl = sectionEl.createDiv(containerClass);
+    setGroupKeyDataset(groupEl, groupKey);
+    this.groupContainers.set(groupKey, groupEl);
+  }
+
   /**
    * Load collapsed groups from the per-device store on the first render, and again whenever the view name changes.
    *
-   * In between, the in-memory Set is authoritative (toggleGroupCollapse persists changes). Reloading on every onDataUpdated is unsafe: an update can arrive with stale persistence or a wrong-file lookup — the removed observer's did — wiping the in-memory state.
+   * In between, the in-memory Set is authoritative (toggleGroupCollapse persists changes). Reloading on every onDataUpdated is unsafe: an update can arrive with stale persistence or a wrong-file lookup, wiping the in-memory state.
    *
    * Switching between two views of one base reuses this instance and swaps config, so without the name check the second view renders the first's folds and the next toggle persists them under the second's key.
    *
@@ -1826,7 +2403,7 @@ export abstract class CardViewShared extends BasesView {
       this.collapsedGroups.add(this.getCollapseKey(groupKey));
     }
     this.persistGroupFolds();
-    // A group expand still loading has already reopened its heading, but records its unfold as drawn only once it finishes — and bails without recording once this update bumps the version. When every group was folded before it, fold-all restores the exact set last drawn, so the fold set check alone lets the update return early and the heading stays open over an empty group. Unfold-all cannot land there: an expand only starts from a set holding its own group, never the empty set unfold-all produces.
+    // A heading flipped ahead of its cards — by an expand still loading, which bails on finding its group folded again, or by a toggle queued behind a batch or a pending render — can leave the live set equal to the one last drawn, so the fold set check alone would return early and leave that heading over the wrong cards
     this.invalidateRender();
     this.onDataUpdated();
   }
@@ -1835,6 +2412,8 @@ export abstract class CardViewShared extends BasesView {
   public unfoldAllGroups(): void {
     this.collapsedGroups.clear();
     this.persistGroupFolds();
+    // As in foldAllGroups: a fold queued behind a batch has folded its heading over cards still drawn, and with nothing folded the live set can equal the one last drawn
+    this.invalidateRender();
     this.onDataUpdated();
   }
 
@@ -1938,9 +2517,9 @@ export abstract class CardViewShared extends BasesView {
     recordConfigEmbedded(this.config, this.isEmbedded);
   }
 
-  /** Lazy-init full screen controller. Called from constructor and retried
+  /** Lazy-init full screen controller. Called from onload() and retried
    *  from onDataUpdated() — on Android, .mobile-navbar may not exist yet at
-   *  construction time (FUSE filesystem delays DOM assembly). */
+   *  load time (FUSE filesystem delays DOM assembly). */
   protected initFullScreen(): void {
     // Native full screen follows the note's own scroll, and a controller on an embed hid the bars from the embed's scroll alone.
     if (this.isEmbedded) return;
@@ -2021,9 +2600,9 @@ export abstract class CardViewShared extends BasesView {
   }
 
   /**
-   * The setup and workspace listeners both views run identically, in this order, from the same point of each constructor: after the card renderer exists, before keyboard navigation is set up.
+   * The setup and workspace listeners both views run identically, in this order, from the same point of each view's onload(), never its constructor (see the onload() comment): after the scroll source watch, before keyboard navigation is set up.
    *
-   * Called once per view: a workspace event is document-independent, so a popout move must not re-register one.
+   * Called once per view, as a view loads only once: a workspace event is document-independent, so a popout move must not re-register one.
    */
   protected registerSharedListeners(pluginSettings: PluginSettings): void {
     // Setup swipe prevention on mobile if enabled
@@ -2035,6 +2614,9 @@ export abstract class CardViewShared extends BasesView {
     // Theme and font changes move text metrics without resizing a card
     this.bindFontChangeRemeasure();
     this.bindDeletedPathTracking();
+    this.bindEmbedChromeMeasure();
+    // One capturing scroll listener for every property row of the view, so a card mount wires none. On the container, which moves with the view into a popout, so a document change needs no reattach.
+    this.register(watchPropertyScrollGradients(this.containerEl));
 
     // Detect popout move: rebind observers to the new document
     this.registerEvent(
@@ -2053,17 +2635,36 @@ export abstract class CardViewShared extends BasesView {
     this.bindSettingsTemplateListener();
   }
 
-  /** Subscribe the cached card metrics and the poster re-clip to Obsidian-level CSS changes — fonts, themes and snippets. Registered by registerSharedListeners(). */
+  /** Measure the embed chrome the drag-drop overlay is offset by (measureEmbedChrome) as a drag enters the view. Embeds only: the overlay's offset rule and the wrapper measured against exist only there. Registered by registerSharedListeners(). */
+  protected bindEmbedChromeMeasure(): void {
+    if (!this.isEmbedded) return;
+    // Capture, so this runs before the bubbling dragenter listener Obsidian's drag manager registers on the same element, which adds the drop class (Obsidian 1.15.1): read before that write, the rects never force the restyle and relayout the class sets off. Every dragenter re-measures, crossings between cards included, which keeps no per-drag state; the write is skipped when unchanged. The scroller moves with the view into a popout, so this needs no reattach.
+    this.registerDomEvent(
+      this.scrollEl,
+      'dragenter',
+      () => measureEmbedChrome(this.scrollEl),
+      { capture: true }
+    );
+  }
+
+  /** Subscribe the cached card metrics, the card relayout and the poster re-clip to Obsidian-level CSS changes — fonts, themes and snippets. Registered by registerSharedListeners(). */
   protected bindFontChangeRemeasure(): void {
-    // Unfiltered on purpose: a slider or text-input drag in another plugin's settings still arrives debounced (~250ms), so poster views re-clip at most that often during one — and a theme font change now re-clips too, which filtering by source used to swallow.
+    // Unfiltered on purpose: a slider or text-input drag in another plugin's settings still arrives debounced (~250ms), so poster views re-clip at most that often during one — and a theme font change re-clips too, which filtering by source would swallow.
     this.registerEvent(
       this.app.workspace.on('css-change', () => {
         // Card padding changes only through a snippet or theme, and no render follows to re-read the padding content-hidden cards are sized by. A detached view is skipped: its cards compute no padding, and the NaN read would size every card it hides next; the render that reattaches it resets the cache anyway.
-        if (this.containerEl?.isConnected) this.invalidateCardMetrics();
+        if (this.containerEl?.isConnected) {
+          this.invalidateCardMetrics();
+          // After the metrics, so a card the relayout's scroll sync content-hides is sized by the new padding
+          this.relayoutAfterCssChange();
+        }
         this.reclipPostersForTextMetrics();
       })
     );
   }
+
+  /** Re-lay out cards a CSS change resized, which no render follows. A no-op where the browser lays the cards out itself (Grid's CSS grid); Masonry positions every card by hand. Called only while the container is connected. */
+  protected relayoutAfterCssChange(): void {}
 
   /** Record every file the vault deletes that this view last rendered, so a render can tell a delete from a search or filter change. On desktop the card menu's Delete is Obsidian's own file-menu item, which the plugin cannot tag the way it tags the keyboard delete. Registered by registerSharedListeners(). */
   protected bindDeletedPathTracking(): void {
@@ -2113,7 +2714,7 @@ export abstract class CardViewShared extends BasesView {
         // Every changed key is render-inert — the swipe and full-screen sync
         // above already applied them, and nothing else needs redoing.
         if (allChangesRenderInert(changedKeys)) return;
-        // No hash can move, so onDataUpdated() would only reach the hidden bail, whose replay forces a full rebuild at the reveal, and a hidden pane measures nothing: the reveal runs the re-measure and the underfill check instead (flushRevealCssChanges)
+        // No hash can move, so onDataUpdated() would only reach the hidden bail, whose replay at the reveal runs a whole update pass for nothing, and a hidden pane measures nothing: the reveal runs the re-measure and the underfill check instead (flushRevealCssChanges)
         if (
           allChangesCssOnlyOrRenderInert(changedKeys) &&
           this.isPaneHidden()
@@ -2122,7 +2723,7 @@ export abstract class CardViewShared extends BasesView {
           for (const key of changedKeys) this.pendingRevealCssChanges.add(key);
           return;
         }
-        // Cached previews carry formatted timestamps and the omit rule, and a rendered display key moves renderHash alone — never a settings hash, whose change beyond the property list is what otherwise drops them
+        // Cached previews carry formatted timestamps, the omit rule and the List separator a list property was joined with, and a rendered display key moves renderHash alone — never a settings hash, whose change beyond the property list is what otherwise drops them
         if (anyChangeIsRenderedDisplay(changedKeys)) {
           this.contentCache.textPreviews = new WeakMap();
         }
@@ -2140,7 +2741,7 @@ export abstract class CardViewShared extends BasesView {
   /**
    * Run the passes CSS-only plugin setting changes left to the reveal of a hidden pane — the ones bindPluginSettingsListener runs for a shown pane, in its order. Returns whether any change was waiting, so the view's reveal branch follows with the underfill check the change's no-op pass would have run.
    *
-   * Called only where no full render replays at the reveal: a replay re-measures every card itself.
+   * Called only where no forced full render replays at the reveal: that render re-measures every card itself.
    */
   protected flushRevealCssChanges(): boolean {
     const changedKeys = this.pendingRevealCssChanges;
@@ -2191,7 +2792,8 @@ export abstract class CardViewShared extends BasesView {
     // settings write, but a @font-face file loads after it, and the reflow that
     // follows changes text metrics without changing card dimensions — so no card
     // observer fires and the clip stays computed against the fallback face.
-    void this.containerEl?.ownerDocument.fonts?.ready.then(() => {
+    // `ready` is undefined on a closed popout's document (odkb/electron-popout-quirks.md).
+    void this.containerEl?.ownerDocument.fonts?.ready?.then(() => {
       this.runPosterReclipPass();
     });
   }
@@ -2206,7 +2808,7 @@ export abstract class CardViewShared extends BasesView {
     this.runPosterReclipPass();
   }
 
-  /** Size a content-hidden card to keep its layout height: contain-intrinsic-height sizes the content box, so the card's own vertical padding comes off. The one writer of that height, for the hidden-zone pass and a CSS padding change alike. */
+  /** Size a content-hidden card to keep its layout height: contain-intrinsic-height sizes the content box, so the card's own vertical padding comes off. The one writer of that height, for the hidden-zone pass, a CSS padding change and a Masonry relayout alike. */
   protected writeHiddenCardHeight(
     el: HTMLElement,
     layoutHeight: number,
@@ -2224,6 +2826,52 @@ export abstract class CardViewShared extends BasesView {
       if (!item.el?.classList.contains(CONTENT_HIDDEN_CLASS)) continue;
       this.writeHiddenCardHeight(item.el, item.height, verticalPadding);
     }
+  }
+
+  /** Lift content-hidden off `el`: the class and the height writeHiddenCardHeight gave it, which never part. A card about to unmount or be measured needs this half alone; one staying on screen goes through unhideCard. */
+  protected clearContentHidden(el: HTMLElement): void {
+    el.classList.remove(CONTENT_HIDDEN_CLASS);
+    el.style.removeProperty('contain-intrinsic-height');
+  }
+
+  /** Show `el` and queue in `revealed` every pass that skipped it while content-hidden, for catchUpResponsiveClasses and catchUpRevealedPasses to redo. Both views' scroll syncs run this for each card they reveal, on every scroll frame, so it reads no layout: each record is a set lookup. */
+  protected unhideCard(el: HTMLElement, revealed: RevealCatchUp): void {
+    this.clearContentHidden(el);
+    // Gradient passes that ran while the card was hidden skipped its rows
+    if (hasStaleScrollGradients(el)) revealed.gradients.push(el);
+    // The card size observer could not decide its classes while it was hidden (a thumbnail it never read), and a reveal need not resize it for that observer to deliver again
+    if (hasStaleResponsiveClasses(el)) revealed.responsive.push(el);
+    // A poster clip that ran while the card was hidden skipped it, and a reveal need not resize it for the card size observer to clip it
+    if (hasStalePosterClip(el)) revealed.posterClips.push(el);
+    // A text preview clamp that ran while the card was hidden skipped its paragraphs, and a reveal runs no clamp of its own
+    if (hasStaleTextPreviewClamp(el)) revealed.clamps.push(el);
+  }
+
+  /** The first catch-up after unhideCard: re-sync the recorded cards' responsive classes, adding each card whose classes changed to the gradient catch-up, since a compact toggle stacks or unstacks its pairs and so changes their field widths. */
+  protected catchUpResponsiveClasses(
+    revealed: RevealCatchUp,
+    compactBreakpoint: number
+  ): void {
+    if (revealed.responsive.length === 0) return;
+    for (const el of syncResponsiveClasses(
+      revealed.responsive,
+      compactBreakpoint
+    )) {
+      if (!revealed.gradients.includes(el)) revealed.gradients.push(el);
+    }
+  }
+
+  /** The last catch-ups after unhideCard, in this order: the text preview clamp, then the row fades, then the poster clip, only on cards still clippable, since the view may have left static mode while they were hidden. The clamp goes first, as remeasureTextMetrics orders it: it rewrites a poster's paragraph budget, which the clip reads. */
+  protected catchUpRevealedPasses(revealed: RevealCatchUp): void {
+    if (revealed.clamps.length > 0) {
+      initializeTextPreviewClampForCards(revealed.clamps);
+    }
+    if (revealed.gradients.length > 0) {
+      initializeScrollGradientsForCards(revealed.gradients);
+    }
+    if (revealed.posterClips.length === 0) return;
+    const clippable = revealed.posterClips.filter(isClippablePosterCard);
+    if (clippable.length > 0) clipPosterStaticOverflowBatch(clippable);
   }
 
   /** One clip pass over the container's poster cards. */
@@ -2264,7 +2912,7 @@ export abstract class CardViewShared extends BasesView {
   /**
    * Replay a skipped hidden render once the pane first has a size, for a view with no container observer yet.
    *
-   * The container observer is what normally replays pendingHiddenRender, but the full render that the hidden bail skipped is what creates it — so a view whose FIRST update landed hidden, like a base inside a collapsed callout, had nothing reading the flag and stayed blank after the reveal.
+   * The container observer is what normally replays pendingHiddenRender, but the full render that the hidden bail skipped is what creates it — so a view whose FIRST update lands hidden, like a base inside a collapsed callout, has nothing else reading the flag and would stay blank after the reveal.
    */
   protected armHiddenRenderReveal(replay: () => void): void {
     if (this.hiddenRenderRevealObserver) return;
@@ -2287,23 +2935,33 @@ export abstract class CardViewShared extends BasesView {
     this.hiddenRenderRevealObserver = null;
   }
 
-  /** Replay a render skipped while the pane was hidden. The throttle stamp and render hash are both cleared, or the replay would be rejected as a duplicate of the update that bailed. Any re-measure a CSS-only change left to the reveal goes too: the full render re-measures every card. */
-  protected replayHiddenRender(): void {
+  /**
+   * Replay a render skipped while the pane was hidden. The throttle stamp is cleared, or the replay would be rejected as a duplicate of the update that bailed.
+   *
+   * Forced to a full render only when the pane shows no laid-out cards to keep: none yet, as when the first update landed hidden, or a width other than the one they were laid out at (`keepsLayout` false). Otherwise processDataUpdate() chooses the path itself, so an update that changed nothing while the pane was hidden — a duplicate notify, a `.base` save for another view, a template save — returns at the reveal without rebuilding every card. A forced full render re-measures every card, so it drops the CSS-only re-measures left to the reveal; the other path runs them first. Each view's caller flushes the property images that settled while hidden.
+   */
+  protected replayHiddenRender(keepsLayout: boolean): void {
     this.pendingHiddenRender = false;
-    this.pendingRevealCssChanges = null;
     this.lastDataUpdateTime.value = 0;
-    this.invalidateRender();
+    if (keepsLayout && this.virtualItems.length > 0) {
+      this.flushRevealCssChanges();
+    } else {
+      this.pendingRevealCssChanges = null;
+      this.invalidateRender();
+    }
     this.onDataUpdated();
   }
 
-  /** Replay a data update that waited — on a batch holding isLoading, which calls this when it settles or bails, or on a pending full render, which calls it once it has drawn or stopped. */
-  protected consumePendingDataUpdate(): void {
+  /** Replay an update that waited — on a batch holding isLoading or a surgical expand's load, which call this when they settle or bail, or on a pending full render, which calls it once it has drawn or stopped. Returns whether it replayed: the replay runs a microtask late and ends in its own fill check, so a caller skips any fill check of its own in this task, which would start a batch against cards drawn under the old fold set or result. */
+  protected consumePendingDataUpdate(): boolean {
     if (this.pendingDataUpdate) {
       this.pendingDataUpdate = false;
       // Reset the throttle so the replay is not rejected as a duplicate
       this.lastDataUpdateTime.value = 0;
       this.onDataUpdated();
+      return true;
     }
+    return false;
   }
 
   /** Handle view moving to a different document (popout window) */
@@ -2379,6 +3037,20 @@ export abstract class CardViewShared extends BasesView {
     return this.containerEl.style.getPropertyValue(TEXT_PREVIEW_LINES_VAR);
   }
 
+  /** The CSS fast path both views' onDataUpdated() run: apply the CSS-only settings at once, bypassing the render throttle, then run the follow-up pass a changed write needs, since no render follows a CSS-only change to run it. */
+  protected applyCssFastPath(): void {
+    const textPreviewLinesBefore = this.readTextPreviewLines();
+    applyCssOnlySettings(
+      this.config,
+      this.containerEl,
+      this.readSettingsTemplate()
+    );
+    // Re-measure per-paragraph clamps after a CSS-only line count change (previews split into paragraphs only) — the one write on this fast path they read, so any other update skips the walk over every text preview.
+    if (this.readTextPreviewLines() !== textPreviewLinesBefore) {
+      initializeTextPreviewClamp(this.containerEl);
+    }
+  }
+
   /**
    * Settings a genuinely new view renders with before its config carries them, or undefined for an existing view — whose choices are already in its config and must not be overridden by the template.
    *
@@ -2429,25 +3101,6 @@ export abstract class CardViewShared extends BasesView {
     // spelling of the same property compare unequal as raw strings, so
     // de-duplicating before normalization let both survive and print twice.
     claimTextRoles(settings);
-    // Timestamps matched to the sort order reach the title and subtitle here, not at the many
-    // getSortMethod call sites in each view: this is the single place either
-    // view builds a ResolvedSettings, so everything downstream — card data,
-    // title resolution, the rendered-elsewhere exclusion set — reads a value
-    // that is already effective, and the swapped row matches the exclusion
-    // instead of duplicating the title. After normalizeSettingsPropertyNames,
-    // never before: the name-form comparison must run on the normalised value.
-    // Resolved as a PAIR: substituting either alone can land it on the property
-    // the other already holds, printing one date twice. Role de-duplication does
-    // not catch that — it runs before the swap, not after it.
-    const sortMethod = getSortMethod(this.config);
-    const swapped = smartTimestampForTitlePair(
-      settings.titleProperty,
-      settings.subtitleProperty,
-      sortMethod,
-      settings
-    );
-    settings.titleProperty = swapped.titleProperty;
-    settings.subtitleProperty = swapped.subtitleProperty;
     return settings;
   }
 

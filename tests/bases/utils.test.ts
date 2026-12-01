@@ -6,6 +6,7 @@ import {
   serializeGroupKey,
   getSortMethod,
   setupBasesSwipePrevention,
+  sidebarSwipeGuardApplies,
   setupIndicatorRestoreTriggers,
   getTopmostVisibleGroupIndex,
   scrollToGroupIndex,
@@ -15,6 +16,7 @@ import {
   claimIndicator,
   restoreActiveIndicator,
 } from '../../src/core/multi-image/icon';
+import { SCROLL_THROTTLE_MS } from '../../src/core/constants';
 import { resolveCardTitle } from '../../src/core/data-transform';
 import { getBasesPropertyValue } from '../../src/core/property-extraction';
 import { loadTextPreviewsForEntries } from '../../src/core/content-loader';
@@ -34,7 +36,11 @@ vi.mock('../../src/core/content-loader', () => ({
   loadTextPreviewsForEntries: vi.fn(),
   loadImagesForEntries: vi.fn(),
 }));
-vi.mock('../../src/core/render-utils', () => ({
+vi.mock('../../src/core/render-utils', async (importOriginal) => ({
+  // Real: the text preview's list join reads it, and a stub would decide the separator the suites assert
+  resolveListSeparator: (
+    await importOriginal<typeof import('../../src/core/render-utils')>()
+  ).resolveListSeparator,
   extractTimestamp: vi.fn(() => null),
   formatTimestamp: vi.fn((ts: number) => `formatted-${ts}`),
   isTimestampProperty: vi.fn(() => false),
@@ -573,6 +579,34 @@ describe('loadContentForEntries — property lists', () => {
     ).toEqual(['note.blurb', 'note.summary']);
     expect(lastTextPreviewEntries()[0].textPreviewData).toBe('Second wins');
   });
+
+  // The List separator property rows print, so a list reads the same in the text preview as in a row
+  it.each([
+    { listSeparator: ' · ', expected: 'First · Second' },
+    { listSeparator: '', expected: 'First Second' },
+  ])(
+    'joins a list text preview with the List separator ($listSeparator)',
+    async ({ listSeparator, expected }) => {
+      vi.mocked(getBasesPropertyValue).mockReset();
+      vi.mocked(getBasesPropertyValue).mockReturnValue({
+        data: ['First', 'Second'],
+      });
+
+      await loadContentForEntries(
+        [makeLoaderEntry()],
+        makeLoaderSettings({
+          textPreviewProperty: 'note.summary',
+          listSeparator,
+        }),
+        makeLoaderApp('note.md'),
+        new WeakMap(),
+        new WeakMap(),
+        1
+      );
+
+      expect(lastTextPreviewEntries()[0].textPreviewData).toBe(expected);
+    }
+  );
 });
 
 // The title feeds only the loader's first-line comparison, so it is resolved only for a note the loader will read under ifMatchesTitle
@@ -677,16 +711,97 @@ describe('setupIndicatorRestoreTriggers', () => {
     restoreActiveIndicator();
   });
 
-  /** A view container with its triggers set up, a tap target inside it, and an indicator a swipe has hidden. */
+  /** A view's scroll element and container with its triggers set up, a tap target inside it, and an indicator a swipe has hidden on one of its cards. */
   const setUp = () => {
-    const containerEl = document.createElement('div');
+    const scrollEl = document.createElement('div');
+    const containerEl = scrollEl.createDiv('dynamic-views');
     const tapTarget = containerEl.createDiv('card-content');
-    const indicator = document.createElement('div');
+    const indicator = containerEl.createDiv('thumbnail-indicator');
     indicator.classList.add('dynamic-views-icon-hidden');
     claimIndicator(indicator);
-    setupIndicatorRestoreTriggers(containerEl, new App(), vi.fn(), vi.fn());
-    return { tapTarget, indicator };
+    const cleanups: Array<() => void> = [];
+    setupIndicatorRestoreTriggers(
+      containerEl,
+      scrollEl,
+      new App(),
+      vi.fn(),
+      (cleanup) => cleanups.push(cleanup)
+    );
+    return { scrollEl, tapTarget, indicator, cleanups };
   };
+
+  const isHidden = (el: HTMLElement): boolean =>
+    el.classList.contains('dynamic-views-icon-hidden');
+
+  it('restores a swipe-hidden indicator on the next scroll of the view', () => {
+    vi.useFakeTimers();
+    try {
+      const { scrollEl, indicator } = setUp();
+      // Past the throttle window, which starts unset
+      vi.advanceTimersByTime(SCROLL_THROTTLE_MS + 1);
+
+      scrollEl.dispatchEvent(new Event('scroll'));
+
+      expect(isHidden(indicator)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('throttles the scroll restore', () => {
+    vi.useFakeTimers();
+    try {
+      const { scrollEl } = setUp();
+      vi.advanceTimersByTime(SCROLL_THROTTLE_MS + 1);
+      scrollEl.dispatchEvent(new Event('scroll'));
+
+      // A swipe inside the throttle window keeps its icon hidden through the next scroll tick
+      const next = scrollEl.createDiv('thumbnail-indicator');
+      next.classList.add('dynamic-views-icon-hidden');
+      claimIndicator(next);
+      scrollEl.dispatchEvent(new Event('scroll'));
+      expect(isHidden(next)).toBe(true);
+
+      vi.advanceTimersByTime(SCROLL_THROTTLE_MS + 1);
+      scrollEl.dispatchEvent(new Event('scroll'));
+      expect(isHidden(next)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Another open view's swipe keeps its icon hidden while this view scrolls
+  it('leaves an indicator another view hid alone on scroll', () => {
+    vi.useFakeTimers();
+    try {
+      const { scrollEl } = setUp();
+      const elsewhere = document.createElement('div');
+      elsewhere.classList.add('dynamic-views-icon-hidden');
+      claimIndicator(elsewhere);
+      vi.advanceTimersByTime(SCROLL_THROTTLE_MS + 1);
+
+      scrollEl.dispatchEvent(new Event('scroll'));
+
+      expect(isHidden(elsewhere)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('removes the scroll listener with the view', () => {
+    vi.useFakeTimers();
+    try {
+      const { scrollEl, indicator, cleanups } = setUp();
+      cleanups.forEach((cleanup) => cleanup());
+      vi.advanceTimersByTime(SCROLL_THROTTLE_MS + 1);
+
+      scrollEl.dispatchEvent(new Event('scroll'));
+
+      expect(isHidden(indicator)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('restores a swipe-hidden indicator on a tap elsewhere when the body carries is-mobile', () => {
     document.body.classList.add('is-mobile');
@@ -708,5 +823,47 @@ describe('setupIndicatorRestoreTriggers', () => {
     expect(indicator.classList.contains('dynamic-views-icon-hidden')).toBe(
       false
     );
+  });
+});
+
+describe('sidebarSwipeGuardApplies', () => {
+  it('has nothing to guard when long properties are truncated and image navigation is off', () => {
+    expect(
+      sidebarSwipeGuardApplies({
+        truncateLongProperties: true,
+        disableImageNavigation: true,
+      })
+    ).toBe(false);
+  });
+
+  it('guards while either still lets a card move sideways', () => {
+    expect(
+      sidebarSwipeGuardApplies({
+        truncateLongProperties: false,
+        disableImageNavigation: true,
+      })
+    ).toBe(true);
+    expect(
+      sidebarSwipeGuardApplies({
+        truncateLongProperties: true,
+        disableImageNavigation: false,
+      })
+    ).toBe(true);
+  });
+
+  it('leaves sidebar swipes alone on mobile when there is nothing to guard', () => {
+    const el = document.createElement('div');
+    setupBasesSwipePrevention(
+      el,
+      { isMobile: true } as unknown as Parameters<
+        typeof setupBasesSwipePrevention
+      >[1],
+      {
+        disableSidebarSwipe: true,
+        truncateLongProperties: true,
+        disableImageNavigation: true,
+      } as unknown as Parameters<typeof setupBasesSwipePrevention>[2]
+    );
+    expect(el.dataset.ignoreSwipe).toBeUndefined();
   });
 });

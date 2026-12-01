@@ -1,14 +1,13 @@
 /**
  * Writes DisplaySettings onto the page as the body classes the consuming SCSS
- * reads — the job a third-party settings plugin used to do, now sourced from
- * the plugin's own typed settings. The output is for the stylesheet: JS reads
- * the typed settings directly, with one exception — the property gradient pass
+ * reads. The output is for the stylesheet: JS reads the typed settings
+ * directly, with one exception — the property gradient pass
  * (`initializeGradientFields`) reads the Truncate long properties class off the
  * document it measures, since it has no settings in reach and what it measures
  * is the layout that class produces.
  *
  * DisplaySettings keys with no entry in DISPLAY_STYLE_OUTPUTS are read by JS
- * alone: nothing on the page ever consumed a class or variable for them.
+ * alone: nothing on the page consumes a class or variable for them.
  */
 
 import type { DisplaySettings } from '../types';

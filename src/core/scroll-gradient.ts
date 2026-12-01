@@ -147,11 +147,11 @@ export function updateScrollGradient(element: HTMLElement): void {
   let content = contentCache.get(element);
 
   if (!wrapper) {
-    wrapper = element.querySelector<HTMLElement>('.property-content-wrapper');
+    wrapper = element.querySelector<HTMLElement>('.property-value-wrapper');
     if (wrapper) wrapperCache.set(element, wrapper);
   }
   if (!content) {
-    content = element.querySelector<HTMLElement>('.property-content');
+    content = element.querySelector<HTMLElement>('.property-value');
     if (content) contentCache.set(element, content);
   }
 
@@ -210,63 +210,53 @@ export function setupElementScrollGradient(
 }
 
 /**
- * Creates a throttled update function for an element.
- * No caching - each call creates fresh closure to avoid stale function references.
- * Modern JS engines handle 1400+ closures efficiently.
+ * Keeps every property row's scroll gradient in step with the user's horizontal scrolling, for all the cards `viewContainer` holds, through one capturing `scroll` listener on the container.
+ *
+ * `scroll` does not bubble, but its capture phase passes every ancestor, so one listener sees each row's wrapper scroll. A card therefore wires nothing at mount, where a per-row listener would cost a query per row and a listener with its closures on every mount, scroll-time mounts included, and most would never fire (with Truncate long properties on a row's wrapper is not a scroll container, and a checkbox's never is).
+ *
+ * The rows scrolled since the last frame update together in the next one, each at most once, through `updateScrollGradient`, which writes the gradient class only. The frame comes from the container's current window, which follows the view into a popout.
+ *
+ * @returns Removes the listener and cancels a pending frame; the view runs it at unload.
  */
-function createThrottledUpdate(
-  element: HTMLElement,
-  updateGradientFn: (element: HTMLElement) => void
+export function watchPropertyScrollGradients(
+  viewContainer: HTMLElement
 ): () => void {
-  return throttleRAF(() => updateGradientFn(element), element);
-}
+  const scrolledFields = new Set<HTMLElement>();
+  // The window is kept beside the id, since frame ids are per window
+  let frame: { win: Window; id: number } | null = null;
 
-/**
- * Sets up scroll listeners for all property fields in a container.
- * Does NOT apply initial gradients - call initializeScrollGradients after render.
- *
- * @param container - The container element with property fields
- * @param updateGradientFn - Function to call for gradient updates (bound to view instance)
- * @param signal - Optional AbortSignal for listener cleanup
- */
-export function setupScrollGradients(
-  container: HTMLElement,
-  updateGradientFn: (element: HTMLElement) => void,
-  signal?: AbortSignal
-): void {
-  // Find all property containers (both paired and unpaired)
-  const scrollables = container.querySelectorAll('.property');
+  const flush = (): void => {
+    frame = null;
+    for (const field of scrolledFields) updateScrollGradient(field);
+    scrolledFields.clear();
+  };
 
-  scrollables.forEach((el) => {
-    const element = el as HTMLElement;
+  const onScroll = (event: Event): void => {
+    // A class test rather than instanceof, which is false for a popout's elements
+    const target = event.target as Element | null;
+    if (!target?.classList?.contains('property-value-wrapper')) return;
+    const field = target.closest<HTMLElement>('.property');
+    if (!field) return;
+    scrolledFields.add(field);
+    const win = getOwnerWindow(viewContainer);
+    if (frame?.win === win) return;
+    // A frame pending in the window the view just left may never run there
+    if (frame) frame.win.cancelAnimationFrame(frame.id);
+    frame = { win, id: win.requestAnimationFrame(flush) };
+  };
 
-    // Get cached wrapper or query and cache (only cache successful finds)
-    let wrapper = wrapperCache.get(element);
-    if (!wrapper) {
-      wrapper = element.querySelector<HTMLElement>('.property-content-wrapper');
-      if (wrapper) wrapperCache.set(element, wrapper);
-    }
-
-    if (!wrapper) return;
-
-    // Create throttled update (fresh closure each call to avoid stale refs)
-    const throttledUpdate = createThrottledUpdate(element, updateGradientFn);
-
-    // Attach scroll listener to wrapper for user scroll interaction
-    wrapper.addEventListener('scroll', throttledUpdate, { signal });
+  viewContainer.addEventListener('scroll', onScroll, {
+    capture: true,
+    passive: true,
   });
+  return () => {
+    viewContainer.removeEventListener('scroll', onScroll, { capture: true });
+    if (frame) frame.win.cancelAnimationFrame(frame.id);
+    frame = null;
+    scrolledFields.clear();
+  };
 }
 
-/**
- * Batch-initialize scroll gradients for all property fields in a container.
- * Uses read-then-write pattern to avoid layout thrashing:
- * - Phase 1: Read all dimensions (forces ONE layout recalc)
- * - Phase 2: Apply all classes (no layout reads)
- *
- * Call this AFTER all cards are rendered to apply initial gradients efficiently.
- *
- * @param container - The container element with property fields
- */
 /**
  * Core gradient initialization for a set of property fields.
  * Uses read-then-write pattern to avoid layout thrashing.
@@ -288,11 +278,11 @@ function initializeGradientFields(fields: Iterable<HTMLElement>): void {
     let content = contentCache.get(field);
 
     if (!wrapper) {
-      wrapper = field.querySelector<HTMLElement>('.property-content-wrapper');
+      wrapper = field.querySelector<HTMLElement>('.property-value-wrapper');
       if (wrapper) wrapperCache.set(field, wrapper);
     }
     if (!content) {
-      content = field.querySelector<HTMLElement>('.property-content');
+      content = field.querySelector<HTMLElement>('.property-value');
       if (content) contentCache.set(field, content);
     }
 
@@ -326,6 +316,16 @@ function initializeGradientFields(fields: Iterable<HTMLElement>): void {
   }
 }
 
+/**
+ * Batch-initialize scroll gradients for all property fields in a container.
+ * Uses read-then-write pattern to avoid layout thrashing:
+ * - Phase 1: Read all dimensions (forces ONE layout recalc)
+ * - Phase 2: Apply all classes (no layout reads)
+ *
+ * Call this AFTER all cards are rendered to apply initial gradients efficiently.
+ *
+ * @param container - The container element with property fields
+ */
 export function initializeScrollGradients(container: HTMLElement): void {
   const allFields = container.querySelectorAll<HTMLElement>('.property');
 

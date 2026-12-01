@@ -45,7 +45,7 @@ declare module 'obsidian' {
     };
     /** Open file with system default app (undocumented API) */
     openWithDefaultApp(path: string): void;
-    /** Point every `img`, `audio`, `video` and `source` src under `el` that names a vault file at that file's resource path, resolved from `sourcePath`, and a desktop `file:///` src at the app's resource prefix (undocumented API, app.js 1.15.1). What `HTMLValue.renderTo` (class `jg`) calls with `''` after appending `sanitizeHTMLToDom(data)`. */
+    /** Point every `img`, `audio`, `video` and `source` src under `el` that names a vault file at that file's resource path, resolved from `sourcePath`, and a desktop `file:///` src at the app's resource prefix (undocumented API, Obsidian 1.15.1). `HTMLValue.renderTo` calls it with `''` on the HTML it renders. */
     fixFileLinks(el: HTMLElement, sourcePath: string): void;
     /** Access installed plugins by ID (undocumented API) */
     plugins: {
@@ -121,6 +121,8 @@ declare module 'obsidian' {
     controller?: QueryController;
   }
   interface Vault {
+    /** Reads an app setting from the vault's config, such as `focusNewTab` ("Always focus new tabs"). Undocumented — verified in 1.15.1. */
+    getConfig(key: string): unknown;
     /** Fires with the changed key after an app setting is written, such as `accentColor`. Undocumented — emitted by `Vault.setConfig`. */
     on(
       name: 'config-changed',
@@ -190,7 +192,7 @@ declare module 'obsidian' {
     view?: BasesView | null;
   }
   interface Scope {
-    /** The dispatch `Keymap.onKeyEvent` calls on the top scope, walking `parent` when nothing matches (undocumented API). Returns whatever the matched listener returned: `false` or `undefined` from the hotkey catch-all, anything at all from a third-party listener. */
+    /** The dispatch a key event reaches on the top scope, walking `parent` when nothing matches (undocumented API). Returns whatever the matched listener returned: `false` or `undefined` from the hotkey catch-all, anything at all from a third-party listener. */
     handleKey(evt: KeyboardEvent, ctx: KeymapContext): unknown;
   }
 }

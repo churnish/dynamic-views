@@ -1,15 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { App, TFile } from 'obsidian';
 import { forgetNoteRead, readNote } from '../../src/utils/note-read';
-
-function deferred(): {
-  promise: Promise<string>;
-  resolve: (v: string) => void;
-} {
-  let resolve!: (v: string) => void;
-  const promise = new Promise<string>((r) => (resolve = r));
-  return { promise, resolve };
-}
+import { deferred } from '../helpers/async';
 
 function appReading(reads: Array<{ promise: Promise<string> }>): {
   app: App;
@@ -24,7 +16,7 @@ const file = (path: string) => ({ path }) as TFile;
 
 describe('readNote', () => {
   it('joins a read of the same note in flight', async () => {
-    const first = deferred();
+    const first = deferred<string>();
     const { app, cachedRead } = appReading([first]);
     const note = file('a.md');
     const a = readNote(app, note);
@@ -36,8 +28,8 @@ describe('readNote', () => {
   });
 
   it('reads afresh once the earlier read settled', async () => {
-    const first = deferred();
-    const second = deferred();
+    const first = deferred<string>();
+    const second = deferred<string>();
     const { app, cachedRead } = appReading([first, second]);
     const note = file('b.md');
     first.resolve('old');
@@ -49,15 +41,18 @@ describe('readNote', () => {
   });
 
   it('reads each note on its own', () => {
-    const { app, cachedRead } = appReading([deferred(), deferred()]);
+    const { app, cachedRead } = appReading([
+      deferred<string>(),
+      deferred<string>(),
+    ]);
     void readNote(app, file('c.md'));
     void readNote(app, file('d.md'));
     expect(cachedRead).toHaveBeenCalledTimes(2);
   });
 
   it('starts a new read after the note was forgotten, and the older read leaves the newer one joinable', async () => {
-    const before = deferred();
-    const after = deferred();
+    const before = deferred<string>();
+    const after = deferred<string>();
     const { app, cachedRead } = appReading([before, after]);
     const note = file('e.md');
     const stale = readNote(app, note);

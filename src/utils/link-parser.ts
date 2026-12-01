@@ -36,6 +36,14 @@ export function isDangerousUrl(url: string): boolean {
   return DANGEROUS_SCHEME.test(stripped.slice(start));
 }
 
+/** The optional title closing a Markdown link or image destination: `[x](url "title")`, `'title'` or `(title)`. */
+export const MARKDOWN_LINK_TITLE_REGEX = /\s+(?:"[^"]*"|'[^']*'|\([^)]*\))\s*$/;
+
+/** The bare-group destination without its optional title. A bare destination cannot hold an unencoded space, so whatever follows one is the title; `<url> "title"` lands in the bare group too, as the angle group requires `>)`. The angle group's content never comes here, since it may hold spaces. */
+function stripLinkTitle(destination: string): string {
+  return destination.trim().replace(MARKDOWN_LINK_TITLE_REGEX, '');
+}
+
 /**
  * Decode URL-encoded path and remove angle brackets if present
  */
@@ -64,8 +72,8 @@ export type TextSegment =
  * Returns [cleanUrl, trailingPunctuation]
  */
 function stripTrailingPunctuation(url: string): [string, string] {
-  // Common sentence-ending punctuation that's unlikely to be part of URL
-  const match = url.match(/^(.+?)([.,;:!?]+)$/);
+  // Sentence-ending punctuation, closing quotes and a closing brace, unlikely to end a URL: `href='https://obsidian.md'` must not link to `https://obsidian.md'`. The match already stops before `)`, `]` and `>`.
+  const match = url.match(/^(.+?)([.,;:!?'"’”»›}]+)$/);
   if (match) {
     return [match[1], match[2]];
   }
@@ -133,7 +141,7 @@ export function findLinksInText(text: string): TextSegment[] {
     ) {
       // Group 5-7: Embedded Markdown ![caption](<path>) or ![caption](path)
       const caption = match[5] || '';
-      const path = normalizePath(match[6] || match[7]);
+      const path = normalizePath(match[6] || stripLinkTitle(match[7]));
       const external = hasUriScheme(path);
       parsed = {
         type: external ? 'external' : 'internal',
@@ -145,7 +153,7 @@ export function findLinksInText(text: string): TextSegment[] {
     } else if (match[8] !== undefined) {
       // Group 8-10: Markdown link [caption](<path>) or [caption](path)
       const caption = match[8];
-      const path = normalizePath(match[9] || match[10]);
+      const path = normalizePath(match[9] || stripLinkTitle(match[10]));
       const external = hasUriScheme(path);
       parsed = {
         type: external ? 'external' : 'internal',
@@ -184,8 +192,8 @@ export function findLinksInText(text: string): TextSegment[] {
       }
     }
 
-    // A dangerous link renders as its literal text: an anchor carrying the URL would run it on activation. Embeds stay — an <img> never executes its src.
-    if (parsed && !parsed.isEmbed && isDangerousUrl(parsed.url)) {
+    // A dangerous link renders as its literal text: an anchor carrying the URL would run it on activation. Embeds are screened too, since an external one renders as that same anchor.
+    if (parsed && isDangerousUrl(parsed.url)) {
       parsed = null;
     }
 

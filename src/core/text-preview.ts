@@ -281,9 +281,9 @@ function isFenceCloser(
  * Handles both inline (~~~hi~~~) and multi-line code blocks
  *
  * A single forward pass over the split lines, rather than a repeated
- * whole-string match-and-slice per fence: the previous approach re-scanned the
- * entire remaining text from index 0 after removing each block, compiling a
- * fresh closer regex and reallocating the string every time.
+ * whole-string match-and-slice per fence, which re-scans the entire remaining
+ * text from index 0 after removing each block, compiling a fresh closer regex
+ * and reallocating the string every time.
  */
 function removeCodeBlocks(text: string): string {
   const lines = text.split('\n');
@@ -336,7 +336,7 @@ const MAX_TEXT_PREVIEW_LENGTH = 1000;
  * headroom for a note whose lead-in is not prose.
  *
  * Accepted limitation: a note whose first 20KB is entirely images, tables, or
- * code now previews as empty, where before the cap it reached the prose below.
+ * code previews as empty rather than reaching the prose below.
  */
 const MAX_TEXT_PREVIEW_CONTENT_SIZE = 20_000;
 

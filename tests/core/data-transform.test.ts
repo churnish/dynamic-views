@@ -1,11 +1,11 @@
 import { vi } from 'vitest';
 import {
-  smartTimestampForTitlePair,
   basesEntryToCardData,
   createCardDataContext,
   transformBasesEntries,
   resolveBasesProperty,
   applySmartTimestamp,
+  titleSplitRow,
 } from '../../src/core/data-transform';
 
 import {
@@ -26,7 +26,7 @@ import {
 } from '../../src/core/property-extraction';
 import { toDisplayName } from '../../src/core/property-display';
 
-// The shared mock has no getLinkpath; this is Obsidian's own (app.js 1.14.2), which both the backlink index and getBacklinksForFile resolve links through
+// The shared mock has no getLinkpath; this one drops the subpath from the first `#` on, as Obsidian's does (Obsidian 1.14.2), and both the backlink index and getBacklinksForFile resolve links through it
 vi.mock('obsidian', async (importOriginal) => ({
   ...(await importOriginal<typeof import('obsidian')>()),
   getLinkpath: (linktext: string) => {
@@ -56,7 +56,11 @@ vi.mock('../../src/core/property-extraction', async () => {
     getAllPropertyValues: vi.fn(() => []),
   };
 });
-vi.mock('../../src/core/render-utils', () => ({
+vi.mock('../../src/core/render-utils', async (importOriginal) => ({
+  // Real: the title's list join reads it, and a stub would decide the separator the suites assert
+  resolveListSeparator: (
+    await importOriginal<typeof import('../../src/core/render-utils')>()
+  ).resolveListSeparator,
   formatTimestamp: vi.fn((ts: number) =>
     ts != null ? `formatted-${ts}` : null
   ),
@@ -66,8 +70,7 @@ vi.mock('../../src/core/render-utils', () => ({
 }));
 
 // Real implementations for the pure property-display helpers smart-timestamp
-// matching relies on — shared by every smart timestamp suite, which each ran an
-// identical copy of this setup before it was hoisted here.
+// matching relies on — shared by every smart timestamp suite.
 beforeEach(async () => {
   const { stripNotePrefix, toDisplayName, toSyntaxName } =
     (await import('../../src/core/property-display')) as any;
@@ -278,32 +281,39 @@ describe('data-transform', () => {
       expect(result.title).toBe('formatted-5000');
     });
 
-    it('should join an array-valued title with commas', async () => {
-      const { getBasesPropertyValue } =
-        (await import('../../src/core/property-extraction')) as any;
-      getBasesPropertyValue.mockReturnValueOnce({
-        data: ['Alpha', 'Beta', 'Gamma'],
-      });
+    // The List separator property rows print, so a list reads the same in the title as in a row
+    it.each([
+      { listSeparator: ' · ', expected: 'Alpha · Beta · Gamma' },
+      { listSeparator: '', expected: 'Alpha Beta Gamma' },
+    ])(
+      'should join an array-valued title with the List separator ($listSeparator)',
+      async ({ listSeparator, expected }) => {
+        const { getBasesPropertyValue } =
+          (await import('../../src/core/property-extraction')) as any;
+        getBasesPropertyValue.mockReturnValueOnce({
+          data: ['Alpha', 'Beta', 'Gamma'],
+        });
 
-      const mockEntry: any = {
-        file: {
-          path: 'file.md',
-          basename: 'file',
-          stat: { ctime: 0, mtime: 0 },
-        },
-        getValue: vi.fn(),
-      };
+        const mockEntry: any = {
+          file: {
+            path: 'file.md',
+            basename: 'file',
+            stat: { ctime: 0, mtime: 0 },
+          },
+          getValue: vi.fn(),
+        };
 
-      const result = cardDataFor(
-        mockApp,
-        mockEntry,
-        { ...mockSettings, titleProperty: 'authors' },
-        'alphabetical',
-        []
-      );
+        const result = cardDataFor(
+          mockApp,
+          mockEntry,
+          { ...mockSettings, titleProperty: 'authors', listSeparator },
+          'alphabetical',
+          []
+        );
 
-      expect(result.title).toBe('Alpha, Beta, Gamma');
-    });
+        expect(result.title).toBe(expected);
+      }
+    );
   });
 
   describe('URI validation (isValidUri)', () => {
@@ -452,7 +462,7 @@ describe('data-transform', () => {
       getValue: vi.fn(),
     });
 
-    it('splits every list and resolves the swap into the row and subtitle lists', () => {
+    it('splits every list, and leaves the subtitle out of the swap', () => {
       const context = createCardDataContext(
         makeSettings({
           titleProperty: ' note.title , ,file.name',
@@ -465,8 +475,11 @@ describe('data-transform', () => {
 
       expect(context.titleProperties).toEqual(['note.title', 'file.name']);
       expect(context.rowProperties).toEqual(['note.tags', 'note.author']);
-      // The rows name neither timestamp, so the subtitle's created time swaps to the sorted one
-      expect(context.subtitleProperties).toEqual(['file.mtime', 'note.author']);
+      // Only rows switch: the subtitle keeps the timestamp it names
+      expect(context.subtitleProperties).toEqual([
+        'created time',
+        'note.author',
+      ]);
       expect(context.urlProperties).toEqual(['note.url', 'note.link']);
       expect(context.needsTags).toBe(true);
     });
@@ -491,7 +504,7 @@ describe('data-transform', () => {
     });
 
     // Empty fields swap in the file's own property ids, which read the file's timestamps rather than a note property of that name
-    it('prints the file timestamps under a swapped row and subtitle when both fields are empty', () => {
+    it('prints the file timestamp under a swapped row when both fields are empty, and never swaps the subtitle', () => {
       const byModified = basesEntryToCardData(
         mockApp,
         entryFor('a.md'),
@@ -514,7 +527,102 @@ describe('data-transform', () => {
           []
         )
       );
-      expect(byCreated.subtitle).toBe('formatted-1');
+      expect(byCreated.subtitle).toBe('formatted-2');
+    });
+
+    // A switch would print the title's date twice and hide the other one
+    it('holds rows still when the title already names the other timestamp', () => {
+      const context = createCardDataContext(
+        makeSettings({ titleProperty: 'file.ctime', subtitleProperty: '' }),
+        'created time-asc',
+        ['file.mtime']
+      );
+      expect(context.titleProperties).toEqual(['file.ctime']);
+      expect(context.rowProperties).toEqual(['file.mtime']);
+    });
+
+    it('shortens a file timestamp in a property row but not in the subtitle', async () => {
+      const { formatTimestamp } =
+        (await import('../../src/core/render-utils')) as any;
+      formatTimestamp.mockClear();
+      basesEntryToCardData(
+        mockApp,
+        entryFor('a.md'),
+        createCardDataContext(
+          makeSettings({ titleProperty: '', subtitleProperty: 'file.ctime' }),
+          '',
+          ['file.mtime']
+        )
+      );
+      // formatTimestamp(timestamp, format, isDateOnly, styled): styled is what applies the shortening settings
+      const styledByTimestamp = new Map(
+        formatTimestamp.mock.calls.map((call: unknown[]) => [call[0], call[3]])
+      );
+      expect(styledByTimestamp.get(2)).toBe(true);
+      expect(styledByTimestamp.get(1)).toBe(false);
+    });
+
+    it('carries the title cut to every card', () => {
+      const context = createCardDataContext(
+        makeSettings({ titleProperty: 'note.title', subtitleProperty: '' }),
+        '',
+        ['note.a', 'note.title', 'note.b']
+      );
+      expect(context.titleRow).toBe(1);
+      expect(
+        basesEntryToCardData(mockApp, entryFor('a.md'), context).titleRow
+      ).toBe(1);
+    });
+  });
+
+  describe('titleSplitRow', () => {
+    const split = (
+      titleProperty: string,
+      visibleProperties: string[],
+      sortMethod = ''
+    ) =>
+      titleSplitRow(
+        makeSettings({ titleProperty, subtitleProperty: '' }),
+        sortMethod,
+        visibleProperties
+      );
+
+    it('counts the rows above a title mid-order', () => {
+      expect(split('note.title', ['note.a', 'note.title', 'note.b'])).toEqual({
+        rows: ['note.a', 'note.title', 'note.b'],
+        titleRow: 1,
+      });
+    });
+
+    it('cuts at 0 when the title is first', () => {
+      expect(split('note.title', ['note.title', 'note.a']).titleRow).toBe(0);
+    });
+
+    it('cuts nowhere when the Title property is not in the order, or unset', () => {
+      expect(split('note.title', ['note.a', 'note.b']).titleRow).toBe(-1);
+      expect(split('', ['note.a', 'note.b']).titleRow).toBe(-1);
+    });
+
+    // Match timestamp to sort order switches rows only, so the cut can land on a plain row
+    it("cuts at the title's place when the smart timestamp swaps its row", () => {
+      expect(
+        split(
+          'file.ctime',
+          ['note.a', 'file.ctime', 'note.b'],
+          'file.mtime-desc'
+        )
+      ).toEqual({ rows: ['note.a', 'file.mtime', 'note.b'], titleRow: 1 });
+    });
+
+    it('counts a duplicate above the title once', () => {
+      const result = split('note.title', [
+        'note.a',
+        'note.a',
+        'note.title',
+        'note.b',
+      ]);
+      expect(result.rows).toEqual(['note.a', 'note.title', 'note.b']);
+      expect(result.titleRow).toBe(1);
     });
   });
 
@@ -551,10 +659,11 @@ describe('data-transform', () => {
           mockEntries[0].file,
           {
             images: 'img1.png',
+            reserveImages: null,
             hasImage: true,
             color: null,
             icon: null,
-            emoji: null,
+            text: null,
             html: null,
           },
         ],
@@ -562,10 +671,11 @@ describe('data-transform', () => {
           mockEntries[1].file,
           {
             images: 'img2.png',
+            reserveImages: null,
             hasImage: false,
             color: null,
             icon: null,
-            emoji: null,
+            text: null,
             html: null,
           },
         ],
@@ -613,10 +723,11 @@ describe('data-transform', () => {
           entry.file,
           {
             images: null,
+            reserveImages: null,
             hasImage: false,
             color: null,
             icon: null,
-            emoji: null,
+            text: null,
             html: '<b>Dune</b>',
           },
         ],
@@ -631,11 +742,113 @@ describe('data-transform', () => {
       );
 
       expect(card.imageHtml).toBe('<b>Dune</b>');
-      expect(card.imageEmoji).toBeUndefined();
+      expect(card.imageText).toBeUndefined();
+    });
+
+    // Positional too, so a dropped argument would leave a failed slot nothing to refill from
+    it('carries the reserve to the card', () => {
+      const entry: any = {
+        file: {
+          path: 'file1.md',
+          basename: 'file1',
+          stat: { ctime: 1, mtime: 2 },
+        },
+        getValue: vi.fn(),
+      };
+      const images = new WeakMap<TFile, ImageOutcome>([
+        [
+          entry.file,
+          {
+            images: ['a.png', 'b.png'],
+            reserveImages: ['c.png'],
+            hasImage: true,
+            color: null,
+            icon: null,
+            text: null,
+            html: null,
+          },
+        ],
+      ]);
+
+      const [card] = transformBasesEntries(
+        mockApp,
+        [entry],
+        createCardDataContext(mockSettings, 'alphabetical', []),
+        new WeakMap(),
+        images
+      );
+
+      expect(card.reserveImageUrls).toEqual(['c.png']);
     });
   });
 
   describe('resolveBasesProperty', () => {
+    // A formula such as [image(favicon), published] puts a date in a list: its item has no .data, and must still print
+    it('keeps a date item in a list value, formatted like a date row', async () => {
+      const { getBasesPropertyValue } =
+        (await import('../../src/core/property-extraction')) as any;
+      const { extractTimestamp } =
+        (await import('../../src/core/render-utils')) as any;
+      const dateItem = {
+        icon: 'lucide-calendar',
+        date: new Date(7000),
+        time: true,
+      };
+      getBasesPropertyValue.mockReturnValueOnce({ data: ['Alpha', dateItem] });
+      extractTimestamp.mockImplementation((value: unknown) =>
+        value === dateItem ? { timestamp: 7000, isDateOnly: false } : null
+      );
+
+      const mockCardData: any = {
+        path: 'file.md',
+        folderPath: '',
+        tags: [],
+        yamlTags: [],
+        ctime: 0,
+        mtime: 0,
+      };
+      const result = resolveBasesProperty(
+        mockApp,
+        'formula.site_logo',
+        { file: { path: 'file.md' } } as any,
+        mockCardData,
+        mockSettings
+      );
+      extractTimestamp.mockImplementation(() => null);
+
+      expect(result).toContain('"items":["Alpha","formatted-7000"]');
+    });
+
+    // A formula such as [image(favicon), duration], where duration is a list property, nests a list in the list
+    it('adds a nested list value’s items to the outer list', async () => {
+      const { getBasesPropertyValue } =
+        (await import('../../src/core/property-extraction')) as any;
+      const nestedList = {
+        icon: 'lucide-list',
+        data: [{ data: '03:05' }, { data: '04:10' }],
+      };
+      getBasesPropertyValue.mockReturnValueOnce({
+        data: ['Alpha', nestedList, ['Beta']],
+      });
+
+      const result = resolveBasesProperty(
+        mockApp,
+        'formula.site_logo',
+        { file: { path: 'file.md' } } as any,
+        {
+          path: 'file.md',
+          folderPath: '',
+          tags: [],
+          yamlTags: [],
+          ctime: 0,
+          mtime: 0,
+        } as any,
+        mockSettings
+      );
+
+      expect(result).toContain('"items":["Alpha","03:05","04:10","Beta"]');
+    });
+
     it('should resolve file.path property', () => {
       const mockEntry: any = {
         file: { path: 'test/folder/file.md' },
@@ -1238,7 +1451,7 @@ describe('data-transform', () => {
     });
 
     describe('date-typed values (Bases)', () => {
-      it('should use styled formatting for a property isTimestampProperty recognises', async () => {
+      it('should use styled formatting for a property isTimestampProperty recognizes', async () => {
         const { getBasesPropertyValue } =
           (await import('../../src/core/property-extraction')) as any;
         const { extractTimestamp, isTimestampProperty } =
@@ -1524,7 +1737,7 @@ describe('basesEntryToCardData — color overrides', () => {
     vi.clearAllMocks();
     vi.mocked(getAllPropertyValues).mockReturnValue([]);
     // The default stub in tests/setup.ts rejects everything. Values are unique
-    // per test because isCssColor memoises its verdict per string.
+    // per test because isCssColor memoizes its verdict per string.
     (globalThis as any).CSS = {
       supports: (_prop: string, value: string) => value.startsWith('#'),
     };
@@ -2003,112 +2216,8 @@ describe('basesEntryToCardData — icon property', () => {
   });
 });
 
-describe('smartTimestampForTitlePair', () => {
-  const settings = {
-    matchTimestampToSortOrder: true,
-    createdTimeProperty: '',
-    modifiedTimeProperty: '',
-  } as never;
-
-  it('substitutes the title when only one timestamp is named', () => {
-    const r = smartTimestampForTitlePair(
-      'created time',
-      'note.author',
-      'modified time-desc',
-      settings
-    );
-    expect(r.titleProperty).toBe('file.mtime');
-    expect(r.subtitleProperty).toBe('note.author');
-  });
-
-  it('substitutes a file.mtime title with file.ctime when both fields are empty', () => {
-    const r = smartTimestampForTitlePair(
-      'file.mtime',
-      'note.author',
-      'created time-asc',
-      settings
-    );
-    expect(r.titleProperty).toBe('file.ctime');
-    expect(r.subtitleProperty).toBe('note.author');
-  });
-
-  it('substitutes onto the custom properties when both fields name them', () => {
-    const r = smartTimestampForTitlePair(
-      'note.made',
-      'file.name',
-      'touched-desc',
-      {
-        matchTimestampToSortOrder: true,
-        createdTimeProperty: 'made',
-        modifiedTimeProperty: 'touched',
-      } as never
-    );
-    expect(r.titleProperty).toBe('touched');
-    expect(r.subtitleProperty).toBe('file.name');
-  });
-
-  it('leaves BOTH alone when the pair already names both timestamps', () => {
-    const r = smartTimestampForTitlePair(
-      'created time',
-      'modified time',
-      'modified time-desc',
-      settings
-    );
-    expect(r.titleProperty).toBe('created time');
-    expect(r.subtitleProperty).toBe('modified time');
-  });
-
-  it('leaves both alone in the mirrored pairing too', () => {
-    const r = smartTimestampForTitlePair(
-      'modified time',
-      'created time',
-      'created time-asc',
-      settings
-    );
-    expect(r.titleProperty).toBe('modified time');
-    expect(r.subtitleProperty).toBe('created time');
-  });
-
-  it('substitutes the subtitle when the title is not a timestamp', () => {
-    const r = smartTimestampForTitlePair(
-      'file.name',
-      'created time',
-      'modified time-desc',
-      settings
-    );
-    expect(r.titleProperty).toBe('file.name');
-    expect(r.subtitleProperty).toBe('file.mtime');
-  });
-
-  it('never returns the same property for both', () => {
-    for (const [t, sub, sort] of [
-      ['created time', 'modified time', 'modified time-desc'],
-      ['modified time', 'created time', 'created time-desc'],
-      ['created time', 'modified time', 'created time-asc'],
-    ] as const) {
-      const r = smartTimestampForTitlePair(t, sub, sort, settings);
-      expect(r.titleProperty).not.toBe(r.subtitleProperty);
-    }
-  });
-
-  it('resolves the swap once for the pair', () => {
-    const callsBefore = vi.mocked(toDisplayName).mock.calls.length;
-
-    smartTimestampForTitlePair(
-      'created time',
-      'note.author',
-      'modified time-desc',
-      settings
-    );
-
-    // One resolution reads each timestamp's display form once
-    expect(vi.mocked(toDisplayName).mock.calls.length - callsBefore).toBe(2);
-  });
-});
-
-// getBacklinksForFile walks every reference in the vault on each call, so reading it per card cost one whole-vault walk per card
 describe('file.backlinks', () => {
-  /** A vault's references in the order MetadataCache.iterateAllRefs walks them (app.js 1.14.2): each Markdown file's frontmatter links, links and embeds, then every canvas's references. */
+  /** A vault's references in the order MetadataCache.iterateAllRefs visits them (Obsidian 1.14.2): each Markdown file's frontmatter links, links and embeds, then every canvas's references. */
   const REFS: Array<[sourcePath: string, link: string]> = [
     ['A.md', 'B'],
     ['A.md', 'B#Heading'],
@@ -2180,7 +2289,7 @@ describe('file.backlinks', () => {
 
   /** What the per-card getBacklinksForFile call gave a card: its sources' basenames in the order Obsidian reports them. */
   const perCardBacklinks = (app: App, file: TFile): string | null => {
-    // Through the fake rather than the augment, which production code no longer reads
+    // Through the fake rather than the augment, which production code does not read
     const { data } = (app.metadataCache as any).getBacklinksForFile(file) as {
       data: Map<string, unknown[]>;
     };
@@ -2397,6 +2506,7 @@ describe('resolveBasesProperty — image and icon values', () => {
         makeSettings(),
         undefined,
         undefined,
+        false,
         true
       );
     };

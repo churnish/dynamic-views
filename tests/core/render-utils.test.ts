@@ -4,6 +4,7 @@ import {
   isTimestampProperty,
   isBasesDateValue,
   extractTimestamp,
+  resolveListSeparator,
   type TimestampFormatSettings,
 } from '../../src/core/render-utils';
 import type { ResolvedSettings } from '../../src/types';
@@ -181,6 +182,16 @@ describe('render-utils', () => {
         );
       }
     );
+  });
+
+  describe('resolveListSeparator', () => {
+    it('returns the setting as written, its spaces kept', () => {
+      expect(resolveListSeparator({ listSeparator: ' · ' })).toBe(' · ');
+    });
+
+    it('reads an empty setting as a single space', () => {
+      expect(resolveListSeparator({ listSeparator: '' })).toBe(' ');
+    });
   });
 
   describe('getTimestampIcon', () => {

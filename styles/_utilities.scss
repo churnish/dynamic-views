@@ -79,7 +79,7 @@ body.dynamic-views-dragging .tooltip {
   overflow: hidden;
 }
 
-/* Theme glyph-replacement defence.
+/* Theme glyph-replacement defense.
 
    Several themes swap Lucide's icon set for their own across the whole app by
    painting an svg's box with `background-color: currentColor` and then masking
@@ -102,7 +102,7 @@ body.dynamic-views-dragging .tooltip {
    more class. */
 .dynamic-views
   :is(
-    .card-title-url-icon,
+    .card-url-button,
     .multi-image-icon,
     .thumbnail-indicator,
     .slide-nav-left,

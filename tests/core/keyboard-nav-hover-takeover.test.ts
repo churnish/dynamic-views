@@ -154,7 +154,7 @@ describe('hovered card takes an arrow press from a ring off the pane', () => {
     const { focused, hovered, onNavigationStart, handle } = setup(400);
     cleanup = handle.cleanup;
     // The previous press's reveal, still waiting out its two frames
-    revealIfClipped(focused);
+    revealIfClipped(focused, null);
     const e = pressArrowDown();
     expect(document.activeElement).toBe(focused);
     expect(onNavigationStart).not.toHaveBeenCalled();
@@ -169,7 +169,7 @@ describe('hovered card takes an arrow press from a ring off the pane', () => {
     raf = installFakeRaf();
     const { focused, hovered, handle } = setup(400);
     cleanup = handle.cleanup;
-    revealIfClipped(focused);
+    revealIfClipped(focused, null);
     raf.flush();
     raf.flush();
     pressArrowDown();

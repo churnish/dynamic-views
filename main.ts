@@ -13,6 +13,7 @@ import { PersistenceManager } from './src/persistence';
 import {
   VALID_IMAGE_EXTENSIONS,
   CARD_VIEWS,
+  HELP_URL,
   PLUGIN_SETTINGS_CHANGE,
 } from './src/constants';
 import type { ViewKind } from './src/types';
@@ -32,8 +33,8 @@ import { DynamicViewsMasonryView } from './src/bases/masonry-view';
 import { rebuildStaleCardViews } from './src/bases/stale-views';
 import { DynamicViewsSettingTab } from './src/plugin-settings';
 import {
-  initImageCaches,
-  cleanupImageCaches,
+  initStatusProbe,
+  cleanupStatusProbe,
 } from './src/core/multi-image/preload';
 import {
   publishColorScales,
@@ -44,7 +45,7 @@ import {
   toggleShuffleActiveView,
   getActiveBasesView,
 } from './src/core/randomize';
-import { getPaneType } from './src/core/pane-target';
+import { getPaneType, openUrlInPane } from './src/core/pane-target';
 import {
   clearContentCaches,
   invalidateContentCacheForFile,
@@ -56,9 +57,11 @@ import {
   invalidateCacheForFile,
   initAspectRatioPersistence,
   flushAspectRatioPersistence,
+  resetBrokenImageUrls,
 } from './src/core/image-loader';
 import { getNotebookNavigatorAPI } from './src/core/notebook-navigator';
 import { closeAllViewers } from './src/core/image-viewer';
+import { removePendingHolders } from './src/core/pending-picture';
 import { pruneGroupFolds } from './src/core/group-fold-store';
 
 /** The class behind each card view, keyed like CARD_VIEWS — kept here because src/constants.ts sits below the views that import it. */
@@ -101,7 +104,8 @@ export default class DynamicViews extends Plugin {
   private nnMenuDispose: (() => void) | null = null;
 
   async onload() {
-    initImageCaches();
+    initStatusProbe();
+    resetBrokenImageUrls();
     // Two closure stores, no I/O — the store hydrates lazily on first read
     initAspectRatioPersistence({
       // loadLocalStorage is typed `any` — narrow at the boundary, the store validates the shape itself
@@ -114,19 +118,12 @@ export default class DynamicViews extends Plugin {
     this.persistenceManager = new PersistenceManager(this);
     await this.persistenceManager.load();
 
-    // Targets every open document, not just the main window: Obsidian mirrors
-    // main-body classes and inline styles into popouts only at the next
-    // microtask (measured), so a main-only write would leave an already-open
-    // popout view measuring stale styles in the same task. The mirror is what
-    // styles a popout opened later.
+    // Targets every open document, not just the main window: Obsidian mirrors main-body classes and inline styles into popouts only at the next microtask (measured), so a main-only write would leave an already-open popout view measuring stale styles in the same task. The mirror is what styles a popout opened later.
     applyDisplayStyles(
       this.getAllDocuments(),
       this.persistenceManager.getPluginSettings()
     );
-    // Registered before any view exists (before registerBasesView below), so
-    // Events.trigger's registration-order dispatch (1.14.2 app.js) calls this
-    // listener before every view's own — a view's synchronous re-clip would
-    // otherwise measure the previous styles.
+    // Registered before any view exists (before registerBasesView below), so Events.trigger, which calls listeners in registration order (Obsidian 1.14.2), calls this listener before every view's own — a view's synchronous re-clip would otherwise measure the previous styles.
     this.registerEvent(
       this.app.workspace.on(PLUGIN_SETTINGS_CHANGE, (changedKeys) =>
         applyDisplayStyles(
@@ -137,18 +134,18 @@ export default class DynamicViews extends Plugin {
       )
     );
 
-    // Rungs of both --color-base-* scales, for the over-image text colors and the dark-veil title icon's Muted and Faint, and the dark theme's hue colors and accent, for the dark-veil preset palette. A dark veil wants light ink and dark-theme presets whichever mode the app is in, so what it reads belongs to whichever theme is not currently live.
-    publishColorScales(this.getAllDocuments());
-    // Fires after the new stylesheet is applied, so the re-read sees the incoming theme's values — measured across a real theme switch. It also fires twice per switch, which is why this stays a fifteen-property write and nothing more.
+    // The other theme's color values the over-image cards read (see color-scale-probe.ts). The main document only: Obsidian's body mirror carries them into every popout.
+    publishColorScales(document);
+    // Fires after the new stylesheet is applied, so the re-read sees the incoming theme's values — measured across a real theme switch. It also fires twice per switch, which is why this stays a small fixed write (see publishColorScales) and nothing more.
     this.registerEvent(
       this.app.workspace.on('css-change', () => {
-        publishColorScales(this.getAllDocuments());
+        publishColorScales(document);
       })
     );
-    // An accent change fires no css-change, so without this Accent text on a dark-veil card keeps the old accent. config-changed fires with accentColor after Obsidian wrote the new --accent-h/s/l, so a dark probe read here returns the new value (measured); popout bodies are then overwritten by Obsidian's body-style mirror.
+    // An accent change fires no css-change, so without this Accent text on a veil card in the other theme (a dark veil in light mode, a light veil in dark mode) keeps the old accent. config-changed fires with accentColor after Obsidian wrote the new --accent-h/s/l, so a dark probe read here returns the new value (measured); the light probe's --color-accent resolves from the same --accent-h/s/l.
     this.registerEvent(
       this.app.vault.on('config-changed', (key) => {
-        if (key === 'accentColor') publishColorScales(this.getAllDocuments());
+        if (key === 'accentColor') publishColorScales(document);
       })
     );
 
@@ -256,6 +253,14 @@ export default class DynamicViews extends Plugin {
         if (!checking) view.unfoldAllGroups();
         return true;
       },
+    });
+
+    this.addCommand({
+      id: 'open-help',
+      name: 'Open help',
+      icon: 'lucide-circle-help',
+      // Web viewer when it takes external links, like a card's URL button
+      callback: () => openUrlInPane(this.app, HELP_URL, 'tab', window),
     });
 
     for (const view of Object.values(CARD_VIEWS)) {
@@ -430,7 +435,7 @@ export default class DynamicViews extends Plugin {
       // Planned over the view's data alone: type and name are Bases' own properties, never part of the record repairConfig() repairs
       // Starts as { newView: true } rather than {} so the stamp keeps its slot right after `name` in the written YAML — the repair only reassigns an existing key, where an added one is appended last
       const data: Record<string, unknown> = { newView: true };
-      // minimumColumns is deliberately left for the gap-fill below to decide: a later layout switch now carries over the value the view was showing (CardViewShared.repairConfig), so there is nothing to pin at creation — a template naming it still governs it, the repair converting minimumColumns 1|2 to one|two.
+      // minimumColumns is deliberately left for the gap-fill below to decide: a later layout switch carries over the value the view was showing (CardViewShared.repairConfig), so there is nothing to pin at creation — a template naming it still governs it, the repair converting minimumColumns 1|2 to one|two.
       applyViewConfigPatch(
         data,
         planViewConfigRepair(
@@ -549,11 +554,14 @@ export default class DynamicViews extends Plugin {
   onunload() {
     delete this.app.__slowMount;
 
-    clearColorScales(this.getAllDocuments());
+    clearColorScales(document);
     clearDisplayStyles(this.getAllDocuments());
+    // Open views outlive onunload (stale-views.ts), so this also stops them parking again
+    removePendingHolders(this.getAllDocuments());
 
     clearContentCaches();
-    cleanupImageCaches();
+    cleanupStatusProbe();
+    resetBrokenImageUrls();
     flushAspectRatioPersistence();
   }
 }

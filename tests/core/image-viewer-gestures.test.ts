@@ -1,5 +1,5 @@
 /**
- * Tests for the merged gesture backend against jsdom's three gaps: no Web Animations API at all, no `Touch`/`TouchEvent` constructor, and a `PointerEvent` polyfill (tests/setup.ts) that never sets `isPrimary` — the WebIDL default is `false`, and the local class simply never reads it. The shared helpers stand in for the first, since every swipe commit runs its exit animation through `Element.animate`, and for the frames the backend's own tween schedules; every helper below papers over one of the other two.
+ * Tests for the single gesture backend against jsdom's three gaps: no Web Animations API at all, no `Touch`/`TouchEvent` constructor, and a `PointerEvent` polyfill (tests/setup.ts) that never sets `isPrimary` — the WebIDL default is `false`, and the local class simply never reads it. The shared helpers stand in for the first, since every swipe commit runs its exit animation through `Element.animate`, and for the frames the backend's own tween schedules; every helper below papers over one of the other two.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -131,7 +131,7 @@ function createGestures(
     viewer.imgEl,
     viewer.container,
     viewer.mediaEl,
-    { backdropEl: viewer.backdropEl, closeButtonEl: viewer.closeEl },
+    { backdropEl: viewer.backdropEl, closeEl: viewer.closeEl },
     onDismiss,
     onSwipeNavigate
   );
@@ -336,7 +336,7 @@ describe('swipe navigation', () => {
   });
 
   it('releases slideHoldsPannable on a spring-back, so is-pannable matches the scale again', () => {
-    // A 200x200 image in a 400x400 box cannot pan at 2x — maxPanX is 0, so both horizontal edges are satisfied at panX=0 and the swipe below can arm with no drag-to-edge step first.
+    // A 200x200 image in a 400x400 box cannot pan at 2x — panLimitX is 0, so both horizontal edges are satisfied at panX=0 and the swipe below can arm with no drag-to-edge step first.
     const viewer = buildViewer(
       { width: 200, height: 200 },
       { width: 400, height: 400 }
@@ -396,7 +396,7 @@ describe('swipe navigation', () => {
     const second = animateCalls.at(-1)!;
     expect(second).not.toBe(first);
 
-    // A stale finish from the first slide, already cancelled by the second commit
+    // A stale finish from the first slide, already canceled by the second commit
     first.animation.onfinish?.();
 
     controls.resetZoom();
@@ -895,7 +895,7 @@ describe('pinch-to-close', () => {
     expect(onDismiss).not.toHaveBeenCalled();
   });
 
-  // The regression: the pinch spring-back replaced the dismiss spring-back mid-flight, which froze the dismiss offset and left the image resting low at 1x for good
+  // A pinch spring-back that replaced a running dismiss spring-back mid-flight would freeze the dismiss offset and leave the image resting low at 1x for good
   it('a pinch spring-back landing on a running dismiss spring-back still brings the image home', () => {
     const viewer = buildViewer();
     const controls = setupGestures(viewer);

@@ -65,7 +65,7 @@ describe('hasExpectedValueType — per-store exemptions', () => {
 });
 
 // Each store's whole minimumColumns rule runs once, before the type, clamp and
-// enum checks, none of which carry a minimumColumns exemption any more.
+// enum checks, none of which carry a minimumColumns exemption.
 describe('repairViewSettingsRecord — minimumColumns per store', () => {
   /** A view's config record after repair — no retired keys, so only the rule under test can act. */
   const repairedConfig = (value: unknown): Record<string, unknown> => {

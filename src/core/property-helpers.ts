@@ -112,6 +112,14 @@ export function isFormulaProperty(propertyName: string | undefined): boolean {
 }
 
 /**
+ * Whether a property is one of the note's own properties, the only kind a card may write back — formulas and file properties are computed by Bases, and the note's properties hold no key for them
+ */
+export function isNoteProperty(propertyName: string | undefined): boolean {
+  if (!propertyName) return false;
+  return !isFormulaProperty(propertyName) && !isFileProperty(propertyName);
+}
+
+/**
  * Determine if a property field should be collapsed (hidden from layout).
  * Unified logic for property field collapse.
  *
@@ -151,32 +159,35 @@ export function shouldCollapseField(
 }
 
 /**
- * When showPropertiesSideBySide is OFF, compute which property indices should pair.
+ * When showPropertiesSideBySide is OFF, compute which rows should pair.
  * Single inverted props can trigger pairing (default: pair up).
- * `boundaryIndex` is the text preview property's index, or -1: it pairs with nothing and splits the list into two runs, each paired as if it were the whole list, so no pair straddles it and the first property after it pairs down, never up into it.
+ * `names` are the rows actually drawn, in order, and every index in and out is a position in it: a row that is not drawn (the title, the subtitle, the text preview, a collapsed row) would otherwise take an inverted row's partner and leave both unpaired.
+ * A cut at `c` forbids any pair `(i, j)` with `i < c <= j`, so the rows between two cuts pair as if they were the whole list, and the first row after a cut pairs down, never up across it. The renderer cuts at the text preview property and at the title.
  */
 export function computeInvertPairs(
-  props: Array<{ name: string }>,
+  names: readonly string[],
   invertPairingSet: Set<string>,
-  boundaryIndex = -1
+  cuts: readonly number[] = []
 ): Map<number, number> {
   const pairs = new Map<number, number>();
   const claimed = new Set<number>();
-  const hasBoundary = boundaryIndex >= 0 && boundaryIndex < props.length;
 
-  for (let i = 0; i < props.length; i++) {
-    if (hasBoundary && i === boundaryIndex) continue;
+  for (let i = 0; i < names.length; i++) {
     if (claimed.has(i)) continue;
-    if (!invertPairingSet.has(props[i].name)) continue;
+    if (!invertPairingSet.has(names[i])) continue;
 
-    const runStart = hasBoundary && i > boundaryIndex ? boundaryIndex + 1 : 0;
-    const runEnd =
-      hasBoundary && i < boundaryIndex ? boundaryIndex - 1 : props.length - 1;
+    // The run holding i: from the last cut at or before it to the row before the first cut after it
+    let runStart = 0;
+    let runEnd = names.length - 1;
+    for (const cut of cuts) {
+      if (cut <= i) runStart = Math.max(runStart, cut);
+      else runEnd = Math.min(runEnd, cut - 1);
+    }
 
     let partnerIdx: number;
     if (i === runStart) {
       partnerIdx = i + 1;
-    } else if (i + 1 <= runEnd && invertPairingSet.has(props[i + 1].name)) {
+    } else if (i + 1 <= runEnd && invertPairingSet.has(names[i + 1])) {
       partnerIdx = i + 1;
     } else {
       partnerIdx = i - 1;

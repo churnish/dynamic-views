@@ -112,6 +112,13 @@ export function formatTimestamp(
   return formatWithMoment(timestamp, dateTimeFormat);
 }
 
+/** The List separator a render prints between list items — in property rows and the subtitle, and in the title and text preview, which join a list into one line of text. An empty field separates items with a single space, so list items never run together. */
+export function resolveListSeparator(
+  settings: Pick<PluginSettings, 'listSeparator'>
+): string {
+  return settings.listSeparator || ' ';
+}
+
 /**
  * Get timestamp icon name based on property being displayed
  */

@@ -13,8 +13,8 @@ vi.mock('obsidian', async (importOriginal) => ({
 }));
 
 import {
-  cleanupImageCaches,
-  initImageCaches,
+  cleanupStatusProbe,
+  initStatusProbe,
   probeExternalImageStatus,
 } from '../../../src/core/multi-image/preload';
 import {
@@ -195,8 +195,8 @@ describe('probeExternalImageStatus', () => {
     mockStatus(requestUrl, 404, 200, 200, 404);
     await probeExternalImageStatus('https://host/revived.jpg');
     await probeExternalImageStatus('https://host/answered.jpg');
-    cleanupImageCaches();
-    initImageCaches();
+    cleanupStatusProbe();
+    initStatusProbe();
 
     expect(await probeExternalImageStatus('https://host/revived.jpg')).toEqual({
       kind: 'transient',
@@ -208,12 +208,12 @@ describe('probeExternalImageStatus', () => {
   });
 
   // Unload lands while the request is out: the answer arrives for a module nothing reads any more
-  it('records nothing for a probe that cleanupImageCaches lands in the middle of', async () => {
+  it('records nothing for a probe that cleanupStatusProbe lands in the middle of', async () => {
     const response = deferred<StatusResponse>();
     requestUrl.mockReturnValueOnce(response.promise);
 
     const pending = probeExternalImageStatus('https://host/unload.jpg');
-    cleanupImageCaches();
+    cleanupStatusProbe();
     response.resolve({ status: 404 });
 
     expect(await pending).toEqual({ kind: 'transient' });

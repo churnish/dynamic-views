@@ -2,7 +2,14 @@ import {
   updateTextPreviewDOM,
   setTextPreviewContent,
   applyPerParagraphClamp,
+  initializeTextPreviewClamp,
+  initializeTextPreviewClampForCards,
 } from '../../src/core/text-preview-dom';
+import {
+  CONTENT_HIDDEN_CLASS,
+  hasStaleTextPreviewClamp,
+  markStaleTextPreviewClamp,
+} from '../../src/core/content-visibility';
 
 // ---------------------------------------------------------------------------
 // Helpers — build minimal card DOM fixtures
@@ -168,6 +175,20 @@ describe('updateTextPreviewDOM', () => {
     expect(card.querySelector('.card-thumbnail')).not.toBeNull();
   });
 
+  it('keeps a thumbnail placeholder when the text goes (text → empty)', () => {
+    const card = makeCardWithText('some text');
+    const previewsEl = card.querySelector('.card-previews')!;
+    const placeholder = document.createElement('div');
+    placeholder.className = 'card-thumbnail-placeholder';
+    previewsEl.appendChild(placeholder);
+
+    updateTextPreviewDOM(card, '');
+
+    expect(card.querySelector('.card-text-preview-wrapper')).toBeNull();
+    expect(card.querySelector('.card-previews')).toBe(previewsEl);
+    expect(previewsEl.contains(placeholder)).toBe(true);
+  });
+
   // Case 5 ----------------------------------------------------------------
   it('removes entire previews wrapper when no thumbnail is present (text → empty)', () => {
     const card = makeCardWithText('going away');
@@ -177,6 +198,75 @@ describe('updateTextPreviewDOM', () => {
     expect(card.querySelector('.card-previews')).toBeNull();
     expect(card.querySelector('.card-text-preview-wrapper')).toBeNull();
     expect(card.querySelector('.card-text-preview')).toBeNull();
+  });
+
+  // The previews' host when the text preview property sits above the title
+  it('builds a new box into the lead host, before its own bottom rows', () => {
+    const card = makeEmptyCard();
+    const lead = document.createElement('div');
+    lead.className = 'card-lead';
+    const leadTop = document.createElement('div');
+    leadTop.className = 'card-properties-top';
+    const leadBottom = document.createElement('div');
+    leadBottom.className = 'card-properties-bottom';
+    lead.append(leadTop, leadBottom);
+    card.prepend(lead);
+
+    updateTextPreviewDOM(card, 'above the title', lead);
+
+    const previewsEl = card.querySelector('.card-previews');
+    expect(previewsEl?.parentElement).toBe(lead);
+    expect(Array.from(lead.children)).toEqual([
+      leadTop,
+      previewsEl,
+      leadBottom,
+    ]);
+    expect(card.querySelector('.card-body .card-previews')).toBeNull();
+  });
+
+  // Box classes are derived from what the box holds after every case
+  it('takes a placeholder-only box out of hiding when text arrives', () => {
+    const card = makeEmptyCard();
+    const body = card.querySelector('.card-body') as HTMLElement;
+    const previewsEl = document.createElement('div');
+    previewsEl.className = 'card-previews thumbnail-placeholder-only';
+    const placeholder = document.createElement('div');
+    placeholder.className = 'card-thumbnail-placeholder';
+    previewsEl.appendChild(placeholder);
+    body.prepend(previewsEl);
+
+    updateTextPreviewDOM(card, 'now with text');
+
+    expect(previewsEl.classList.contains('thumbnail-placeholder-only')).toBe(
+      false
+    );
+    expect(previewsEl.classList.contains('has-text-preview')).toBe(true);
+    expect(previewsEl.classList.contains('text-only')).toBe(false);
+  });
+
+  it('drops has-text-preview when the text leaves a thumbnail box', () => {
+    const card = makeCardWithText('some text', /* withThumbnail */ true);
+    const previewsEl = card.querySelector('.card-previews') as HTMLElement;
+    previewsEl.classList.add('has-text-preview');
+
+    updateTextPreviewDOM(card, '');
+
+    expect(previewsEl.classList.contains('has-text-preview')).toBe(false);
+  });
+
+  // The card size observer moves a stacked thumbnail back into this same box when it unstacks
+  it('keeps the box, emptied, when the thumbnail is stacked beside it', () => {
+    const card = makeCardWithText('some text');
+    const previewsEl = card.querySelector('.card-previews') as HTMLElement;
+    const thumb = document.createElement('div');
+    thumb.className = 'card-thumbnail';
+    previewsEl.before(thumb);
+
+    updateTextPreviewDOM(card, '');
+
+    expect(previewsEl.parentElement).toBe(card.querySelector('.card-body'));
+    expect(previewsEl.children.length).toBe(0);
+    expect(thumb.parentElement).toBe(previewsEl.parentElement);
   });
 
   // Case 6 ----------------------------------------------------------------
@@ -593,5 +683,69 @@ describe('setTextPreviewContent', () => {
     setTextPreviewContent(el, 'plain text');
     expect(el.classList.contains('has-paragraphs')).toBe(false);
     expect(el.textContent).toBe('plain text');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Clamp record for content-hidden cards
+// ---------------------------------------------------------------------------
+
+// A hidden card has no layout to measure, and its reveal runs no clamp of its own, so a pass that skips its paragraphs records it for the reveal
+describe('batched clamp on content-hidden cards', () => {
+  /** A connected card holding `text` as its text preview. */
+  function mountCard(text: string, hidden: boolean): HTMLElement {
+    const card = document.body.createDiv('card');
+    if (hidden) card.classList.add(CONTENT_HIDDEN_CLASS);
+    const previewEl = card
+      .createDiv('card-body')
+      .createDiv('card-previews')
+      .createDiv('card-text-preview-wrapper')
+      .createDiv('card-text-preview');
+    setTextPreviewContent(previewEl, text);
+    return card;
+  }
+
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it('records a skipped hidden card whose preview has paragraphs', () => {
+    const card = mountCard('First\n\nSecond', true);
+
+    initializeTextPreviewClampForCards([card]);
+
+    expect(hasStaleTextPreviewClamp(card)).toBe(true);
+  });
+
+  // A single-span preview clamps through CSS alone, so it has nothing for the reveal to redo
+  it('records no hidden card whose preview is a single span', () => {
+    const card = mountCard('Only line', true);
+
+    initializeTextPreviewClampForCards([card]);
+
+    expect(hasStaleTextPreviewClamp(card)).toBe(false);
+  });
+
+  it('clears the record when a pass visits the card visible, paragraphs or not', () => {
+    const withParagraphs = mountCard('First\n\nSecond', false);
+    const singleSpan = mountCard('Only line', false);
+    markStaleTextPreviewClamp(withParagraphs);
+    markStaleTextPreviewClamp(singleSpan);
+
+    initializeTextPreviewClampForCards([withParagraphs, singleSpan]);
+
+    expect(hasStaleTextPreviewClamp(withParagraphs)).toBe(false);
+    expect(hasStaleTextPreviewClamp(singleSpan)).toBe(false);
+  });
+
+  // The CSS-only line count change clamps the whole container, which skips hidden cards too
+  it('records a skipped hidden card through the container pass as well', () => {
+    const container = document.body.createDiv('dynamic-views');
+    const card = mountCard('First\n\nSecond', true);
+    container.appendChild(card);
+
+    initializeTextPreviewClamp(container);
+
+    expect(hasStaleTextPreviewClamp(card)).toBe(true);
   });
 });

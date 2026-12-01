@@ -5,9 +5,9 @@ import { vi, describe, it, expect, beforeEach } from 'vitest';
  * That makes the accept/reject cases assertions about delegation — the engine
  * decides, `isCssColor` only decides what reaches it. The CSS-wide keywords and
  * the length cap are in the list deliberately: they must be rejected before the
- * engine is consulted, and a list that recognised them proves it.
+ * engine is consulted, and a list that recognized them proves it.
  */
-const RECOGNISED = new Set([
+const RECOGNIZED = new Set([
   'red',
   'rebeccapurple',
   'transparent',
@@ -42,7 +42,7 @@ beforeEach(async () => {
   vi.resetModules();
   supports = vi.fn(
     (property: string, value: string) =>
-      property === 'color' && RECOGNISED.has(value)
+      property === 'color' && RECOGNIZED.has(value)
   );
   (globalThis as any).CSS = { supports };
   ({ isCssColor, MAX_COLOR_MEMO_ENTRIES } =
@@ -135,7 +135,7 @@ describe('isCssColor', () => {
     );
   });
 
-  describe('memoisation', () => {
+  describe('memoization', () => {
     it('asks the engine once per distinct value', () => {
       expect(isCssColor('red')).toBe(true);
       expect(isCssColor('red')).toBe(true);
@@ -143,7 +143,7 @@ describe('isCssColor', () => {
       expect(supports).toHaveBeenCalledTimes(1);
     });
 
-    it('memoises rejections too', () => {
+    it('memoizes rejections too', () => {
       expect(isCssColor('not-a-color')).toBe(false);
       expect(isCssColor('not-a-color')).toBe(false);
       expect(supports).toHaveBeenCalledTimes(1);
@@ -162,7 +162,7 @@ describe('isCssColor', () => {
         isCssColor(`cover-${i}.png`);
       expect(supports).toHaveBeenCalledTimes(MAX_COLOR_MEMO_ENTRIES);
 
-      // Still memoised at the cap
+      // Still memoized at the cap
       isCssColor('red');
       expect(supports).toHaveBeenCalledTimes(MAX_COLOR_MEMO_ENTRIES);
 

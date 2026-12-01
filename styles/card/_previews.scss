@@ -134,7 +134,7 @@
     display: none;
   }
 
-  /* The glyph, its theme colors and the hidden state after a swipe are shared with the cover icon in card/_multi-image.scss. The inset stays local: this sits inside the thumbnail, not against the card edge. */
+  /* The glyph, its theme colors, its hide during a hover scrub and the hidden state after a swipe are shared with the cover icon in card/_multi-image.scss. The inset stays local: this sits inside the thumbnail, not against the card edge. */
   .card-thumbnail.multi-image .thumbnail-indicator {
     position: absolute;
     /* Bottom-left. The glyph's ink is inset 0.393px inside its box on every
@@ -148,18 +148,6 @@
     z-index: 3; /* Above .multi-image-frame-current (z-index 2) */
     opacity: 1;
     transition: opacity var(--dynamic-views-anim-duration-fast) ease;
-  }
-}
-
-/* Hide during hover scrub. Gated on hover intent as well as scrub-hover: pointerenter
-   fires when a card scrolls under a stationary cursor, but scrubbing needs a pointermove
-   that never comes, so without .interact the indicator would vanish for nothing. */
-@media (any-hover: hover) {
-  .dynamic-views
-    .card.interact
-    .card-thumbnail.scrub-hover
-    .thumbnail-indicator {
-    opacity: 0;
   }
 }
 
@@ -195,8 +183,8 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
-    /* Snippet hook for where the image sits in its box, replacing the removed Crop alignment setting */
-    object-position: var(--dynamic-views-thumbnail-object-position, center);
+    /* Snippet hook for which part of a cropped image stays in view */
+    object-position: var(--dynamic-views-thumbnail-crop-position, center);
     pointer-events: auto;
     border-radius: 0; /* Override theme styles; container handles border-radius */
     opacity: 0;
@@ -212,19 +200,30 @@
 
   &.image-fit-contain .card .card-thumbnail img {
     object-fit: contain;
+    /* Snippet hook for where a contained image sits in its box; separate from the crop hook so one snippet can set both fits */
+    object-position: var(--dynamic-views-thumbnail-contain-position, center);
   }
 }
 
 /* Collapse card-previews when it only has a hidden thumbnail placeholder
    (see also: card-body collapse below; gap declared in card/_core.scss) */
-/* .card .card-body is for specificity: (0,5,0) beats Masonry's display: flex on .card .card-previews in _masonry-view.scss at (0,4,0), which loads later. */
-.dynamic-views .card .card-body .card-previews.thumbnail-placeholder-only {
+/* The :is() host is for specificity: (0,5,0) beats Masonry's display: flex on .card .card-previews in _masonry-view.scss at (0,4,0), which loads later. The :is() sits in an ancestor compound, so Blink still buckets the rule by its rightmost class. */
+.dynamic-views
+  .card
+  :is(.card-body, .card-lead)
+  .card-previews.thumbnail-placeholder-only {
   display: none;
 }
 
-/* Collapse card-body when its only content is a hidden card-previews
+/* An emptied box kept beside a stacked thumbnail (updateTextPreviewDOM in text-preview-dom.ts): shown, it adds a gap of its own (measured 6px). (0,5,0) like the rule above, for the same Masonry rule. */
+.dynamic-views .card :is(.card-body, .card-lead) .card-previews:empty {
+  display: none;
+}
+
+/* Collapse card-body, or the lead above the title, when its only content is a hidden card-previews
    (prevents gap on title-only cards — sibling of rule above; gap declared in card/_core.scss) */
-/* .card is for specificity: (0,4,0) beats display: flex on .dynamic-views .card .card-body in _grid-masonry-shared.scss at (0,3,0) outright, not by source order. */
-.dynamic-views .card .card-body:not(.has-body-content) {
+/* .card is for specificity: (0,4,0) beats display: flex on .dynamic-views .card .card-body and .card-lead in _grid-masonry-shared.scss at (0,3,0) outright, not by source order. Two selectors rather than a trailing :is(), which Blink files in its universal bucket (see _compact.scss). */
+.dynamic-views .card .card-body:not(.has-body-content),
+.dynamic-views .card .card-lead:not(.has-body-content) {
   display: none;
 }

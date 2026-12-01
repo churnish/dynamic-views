@@ -2,10 +2,7 @@
    class: the regime is per view — a view with no title property renders no title
    link and takes the open-on-card side however the plugin setting is set — so
    two views in one window can be on opposite sides of it. Every rule below
-   therefore reads `.dynamic-views.dynamic-views-open-on-title` where it used to
-   read `body.dynamic-views-open-on-title .dynamic-views`. That drops one type
-   selector and nothing else, so each rule keeps its class-count margin over
-   whatever it outranked before. */
+   therefore reads `.dynamic-views.dynamic-views-open-on-title`. */
 /* Text preview: user-select on inner span only so empty space in the
    -webkit-box div stays non-selectable. cursor: auto shows I-beam over
    text nodes; empty space inherits pointer from card. */
@@ -63,7 +60,7 @@
 
 /* Property names: selectable when title acts as link */
 /* Mirror in _hover-and-touch.scss: add this element to the `.card:not(.interact)` cursor gate there too — see the text preview rule at the top of this file. */
-.dynamic-views.dynamic-views-open-on-title .property-name,
+.dynamic-views.dynamic-views-open-on-title .property-name-above,
 .dynamic-views.dynamic-views-open-on-title .property-name-inline {
   -webkit-user-select: text;
   user-select: text;
@@ -73,7 +70,7 @@
 /* Shrink text wrappers to content width so empty space inherits card's
    pointer cursor. */
 .dynamic-views.dynamic-views-open-on-title .card-subtitle,
-.dynamic-views.dynamic-views-open-on-title .property-name,
+.dynamic-views.dynamic-views-open-on-title .property-name-above,
 .dynamic-views.dynamic-views-open-on-title .property-name-inline {
   width: fit-content;
   max-width: 100%;
@@ -90,7 +87,7 @@ body:not(.is-mobile) .dynamic-views.dynamic-views-open-on-title .card-title {
 /* Property values: selectable when title acts as link.
    Already flex children — don't span full width, no fit-content needed. */
 /* Mirror in _hover-and-touch.scss: add this element to the `.card:not(.interact)` cursor gate there too — see the text preview rule at the top of this file. */
-.dynamic-views.dynamic-views-open-on-title .property-content {
+.dynamic-views.dynamic-views-open-on-title .property-value {
   -webkit-user-select: text;
   user-select: text;
   cursor: auto;
@@ -121,9 +118,9 @@ body:not(.is-mobile) .dynamic-views.dynamic-views-open-on-title .card-title {
   .card:not(.is-selection-origin) {
   &,
   .card-subtitle,
-  .property-name,
+  .property-name-above,
   .property-name-inline,
-  .property-content,
+  .property-value,
   .card-text-preview,
   .card-text-preview-text,
   .card-text-preview p {

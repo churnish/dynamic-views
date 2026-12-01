@@ -29,8 +29,14 @@ import {
   scheduleLateConfigRechecks,
   cancelLateConfigRechecks,
   applyCustomClasses,
+  sameFoldSet,
 } from './change-detection';
-import { CardViewShared, findGroupFirstIndex } from './card-view-shared';
+import {
+  CardViewShared,
+  createRevealCatchUp,
+  findGroupFirstIndex,
+  type GroupExpansion,
+} from './card-view-shared';
 import {
   captureScrollPin,
   scrollerAnchors,
@@ -38,13 +44,11 @@ import {
   type ScrollPin,
 } from './scroll-pin';
 import {
-  hasStaleScrollGradients,
   initializeScrollGradients,
   initializeScrollGradientsForCards,
 } from '../core/scroll-gradient';
 import {
   clipPosterStaticOverflowBatch,
-  hasStalePosterClip,
   isClippablePosterCard,
 } from '../core/poster';
 import {
@@ -52,8 +56,7 @@ import {
   syncResponsiveClasses,
   applyViewContainerStyles,
   clearViewContainerStyles,
-  applyCssOnlySettings,
-  readPairedPropertyPosition,
+  resyncCardStructure,
   IMAGE_ASPECT_RATIO_VAR,
   type CardHandle,
 } from './shared-renderer';
@@ -82,7 +85,6 @@ import {
   hasGroupBy,
   serializeGroupKey,
   setGroupKeyDataset,
-  UNDEFINED_GROUP_KEY_SENTINEL,
   shouldProcessDataUpdate,
   scrollToGroupIndex,
 } from './utils';
@@ -114,10 +116,7 @@ import {
   initializeTextPreviewClamp,
   initializeTextPreviewClampForCards,
 } from '../core/text-preview-dom';
-import {
-  CONTENT_HIDDEN_CLASS,
-  hasStaleResponsiveClasses,
-} from '../core/content-visibility';
+import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
 import {
   COVER_ROW_EQUALIZE,
   POSTER_ROW_EQUALIZE,
@@ -130,6 +129,7 @@ import {
   type RowMemberRatioSource,
 } from './grid-equalize';
 import { getCachedAspectRatio } from '../core/image-loader';
+import { dropParkedPicture } from '../core/pending-picture';
 
 function setHoverScaleForCards(cards: HTMLElement[]): void {
   // Every card in a batch shares one view, so the first answers for all; skipping also skips the layout reads below.
@@ -152,7 +152,6 @@ export class DynamicViewsGridView extends CardViewShared {
     return getOwnerWindow(this.containerEl).devicePixelRatio;
   }
   private scrollPreservation: ScrollPreservation | null = null;
-  private cardRenderer: SharedCardRenderer;
 
   // Consolidated state objects (shared patterns with masonry-view)
   private lastGroup: LastGroupState = { key: undefined, container: null };
@@ -170,11 +169,6 @@ export class DynamicViewsGridView extends CardViewShared {
   private get win(): OwnerWindow {
     return this.observerWindow ?? window;
   }
-  private feedContainerRef: { current: HTMLElement | null } = { current: null };
-  /** The keyboard navigation hooks every card shares, built once per view rather than once per card per mount — renderCard adds only the two indices. Declared after the ref it captures, which is never reassigned. */
-  private readonly keyboardNavHooks = this.createKeyboardNavHooks(
-    this.feedContainerRef
-  );
   private previousVirtualItemCount: number = 0;
   private isUpdatingColumns: boolean = false;
   private lastColumnCount: number = 0;
@@ -192,9 +186,7 @@ export class DynamicViewsGridView extends CardViewShared {
   };
 
   // Virtual scroll state
-  private groupContainers = new Map<string | undefined, HTMLElement>();
   private placeholderEls = new Map<VirtualItem, HTMLElement>();
-  private groupOffsetsDirty = true;
   private hasUserScrolled = false;
   /** How many withScrollPin passes are running — a pass nested in another neither captures nor corrects, since the outer pin measures the whole of it. */
   private scrollPinDepth = 0;
@@ -239,153 +231,44 @@ export class DynamicViewsGridView extends CardViewShared {
 
   // #endregion State & field declarations
   // #region Group collapse/expand
-  /** Toggle collapse state for a group and persist */
-  private toggleGroupCollapse(
-    collapseKey: string,
-    headerEl: HTMLElement
-  ): void {
-    const wasCollapsed = this.applyGroupCollapseToggle(collapseKey, headerEl);
-
-    const groupEl =
-      headerEl
-        .closest('.dynamic-views-group-section')
-        ?.querySelector<HTMLElement>('.dynamic-views-group') ?? null;
-    if (wasCollapsed) {
-      // Expanding: surgically populate only this group (avoids full re-render flash)
-      if (groupEl && this.data) {
-        void this.expandGroup(collapseKey, groupEl).catch((e) =>
-          console.error('Dynamic Views: group expand failed', e)
-        );
-      }
-    } else {
-      // Collapsing: destroy cards, then scroll header to pane top — all
-      // synchronous so no paint occurs between emptying the group and adjusting
-      // scroll (prevents flicker). Empty first so the measurement reflects
-      // the final layout (group content removed).
-      if (groupEl) {
-        releaseDiscardedCardImages(groupEl);
-        groupEl.empty();
-      }
-
-      // Find matching groupKey for VirtualItem cleanup
-      let matchingGroupKey: string | undefined;
-      let foundGroup = false;
-      for (const k of this.groupContainers.keys()) {
-        if (this.getCollapseKey(k) === collapseKey) {
-          matchingGroupKey = k;
-          foundGroup = true;
-          break;
-        }
-      }
-      if (foundGroup) {
-        // Cleanup VirtualItems for collapsed group. Read the per-group index
-        // rather than scanning every item — it holds exactly this group's set.
-        for (const item of this.virtualItemsByGroup.get(matchingGroupKey) ??
-          []) {
-          if (item.el) {
-            item.handle?.cleanup();
-            this.cardResizeObserver?.unobserve(item.el);
-            this.forgetHovered(item.el);
-          }
-          const placeholder = this.placeholderEls.get(item);
-          if (placeholder) {
-            placeholder.remove();
-            this.placeholderEls.delete(item);
-          }
-        }
-
-        // Remove from virtualItemsByGroup and rebuild order
-        this.virtualItemsByGroup.delete(matchingGroupKey);
-        this.rebuildVirtualItemsOrder();
-        this.groupContainers.delete(matchingGroupKey);
-        this.rebuildGroupIndex();
-        this.recalculateTotalEntries();
-        this.virtualItemCount = this.virtualItems.length;
-        this.previousVirtualItemCount = this.virtualItemCount;
-
-        // Refresh offsets — later groups moved up
-        this.refreshGroupOffsets();
-      }
-
-      // The fold is drawn, and every structure a full render would rebuild was rebuilt above, so the next note edit can stay on the in-place path. Without a group element nothing was emptied, so the fold is left to the next full render.
-      if (groupEl) this.claimDrawnFoldSet(collapseKey, true);
-      const headerTop = headerEl.getBoundingClientRect().top;
-      const scrollTop = this.scrollEl.getBoundingClientRect().top;
-      // Only scroll when the heading has been scrolled past — collapsing a group
-      // from below its heading would otherwise leave the pane mid-nowhere.
-      if (headerTop < scrollTop) {
-        this.scrollEl.scrollTop += headerTop - scrollTop;
-      }
-      // Trigger scroll check — collapsing reduces height, may need to load more
-      this.scrollEl.dispatchEvent(new Event('scroll'));
-    }
+  protected isBatchLoading(): boolean {
+    return this.isLoading;
   }
 
-  /** Populate a single group's cards without re-rendering the entire view */
-  private async expandGroup(
-    collapseKey: string,
-    groupEl: HTMLElement
-  ): Promise<void> {
-    if (!this.data) return;
-    const currentVersion = this.renderState.version;
+  protected requestFillCheck(): void {
+    this.checkAndLoadMore();
+  }
 
-    // Find the matching group in data
-    const group = this.data.groupedData.find((g) => {
-      const gk = g.hasKey() ? serializeGroupKey(g.key) : undefined;
-      return this.getCollapseKey(gk) === collapseKey;
-    });
-    if (!group) return;
-
-    // The settings the last update already resolved for this config, so the expanded group's cards match the ones on screen — read afresh only after a view switch left none
-    const settings = this.staleConfigFallback() ?? this.readCurrentSettings();
-
-    const sortMethod = getSortMethod(this.config);
-
-    // processGroups for shuffle-stable ordering
-    const processed = processGroups(
-      [group],
-      this.sortState.isShuffled,
-      this.sortState.order
-    );
-    const entries = processed[0]?.entries ?? [];
-    if (entries.length === 0) return;
-
-    // Load content (cache-hit no-op for already-loaded entries)
-    await loadContentForEntries(
-      entries,
-      settings,
-      this.app,
-      this.contentCache.textPreviews,
-      this.contentCache.images,
-      this.devicePixelRatio
-    );
-
-    // Bail if a new render started during content loading. A full render already in flight when the heading was clicked bumps no version, but replaces groupEl once it draws: drawing into the detached element would splice its cards into that render's items.
-    if (this.renderState.version !== currentVersion || !groupEl.isConnected)
-      return;
-
-    const cards = transformBasesEntries(
-      this.app,
-      entries,
-      createCardDataContext(settings, sortMethod, this.config.getOrder()),
-      this.contentCache.textPreviews,
-      this.contentCache.images
-    );
-
-    // Data-derived start index: sum entry counts of preceding non-collapsed
-    // groups. A DOM walk counts only MOUNTED cards, so virtual scroll made the
-    // index drift; the data count is stable regardless of what is mounted.
-    let precedingEntries = 0;
-    for (const g of this.data.groupedData) {
-      const gk = g.hasKey() ? serializeGroupKey(g.key) : undefined;
-      if (this.getCollapseKey(gk) === collapseKey) break;
-      if (!this.collapsedGroups.has(this.getCollapseKey(gk))) {
-        precedingEntries += g.entries.length;
+  protected evictGroupItems(groupKey: string | undefined): void {
+    // Read the per-group index rather than scanning every item — it holds exactly this group's set
+    for (const item of this.virtualItemsByGroup.get(groupKey) ?? []) {
+      if (item.el) {
+        item.handle?.cleanup();
+        this.cardResizeObserver?.unobserve(item.el);
+        this.forgetHovered(item.el);
+      }
+      const placeholder = this.placeholderEls.get(item);
+      if (placeholder) {
+        placeholder.remove();
+        this.placeholderEls.delete(item);
       }
     }
-    // Clamp: a budget-truncated preceding group renders fewer cards than its data count
-    const startIndex = Math.min(precedingEntries, this.virtualItems.length);
 
+    this.virtualItemsByGroup.delete(groupKey);
+    this.rebuildVirtualItemsOrder();
+    this.rebuildGroupIndex();
+    this.recalculateTotalEntries();
+    this.virtualItemCount = this.virtualItems.length;
+    this.previousVirtualItemCount = this.virtualItemCount;
+
+    // Refresh offsets — later groups moved up
+    this.refreshGroupOffsets();
+  }
+
+  protected drawExpandedGroup(
+    groupEl: HTMLElement,
+    { groupKey, settings, entries, cards, startIndex }: GroupExpansion
+  ): void {
     // A large group mounts only the window around the pane, as a large full render does
     const windowedExpand = entries.length > DEFERRED_MOUNT_THRESHOLD;
     const placeholderHeight = windowedExpand
@@ -395,8 +278,6 @@ export class DynamicViewsGridView extends CardViewShared {
     this.isLayoutBusy = true;
 
     try {
-      const groupKey =
-        collapseKey === UNDEFINED_GROUP_KEY_SENTINEL ? undefined : collapseKey;
       const newItems: VirtualItem[] = [];
 
       for (let i = 0; i < cards.length; i++) {
@@ -489,9 +370,8 @@ export class DynamicViewsGridView extends CardViewShared {
     }
     // Immediate cull: expanding a large group can dump many cards into DOM
     if (this.hasUserScrolled) this.syncVirtualScroll();
-
-    // The group is drawn and every structure a full render would rebuild was rebuilt above, so the next note edit can stay on the in-place path. The bails above claim nothing, leaving the fold set mismatched so the next update takes the full render.
-    this.claimDrawnFoldSet(collapseKey, false);
+    // An expand can complete the view, and no batch follows to show the line
+    this.showEndIndicatorIfComplete(this.virtualItems.length);
   }
 
   // #endregion Group collapse/expand
@@ -562,38 +442,40 @@ export class DynamicViewsGridView extends CardViewShared {
     this.containerEl = scrollEl.createDiv({
       cls: 'dynamic-views dynamic-views-bases-container',
     });
-    this.registerScrollSourceWatch();
-
-    const plugin = this.requirePlugin();
 
     // Initialize shared card renderer
     this.cardRenderer = new SharedCardRenderer(
       this.app,
-      plugin,
+      this.requirePlugin(),
       this.updateLayoutRef
     );
-    // The renderer calls this on every cover, poster and backdrop load and on the all-failed path: a taller image landing in an already-equalized row resizes no card, so the card observer alone would never re-equalize it
+    // The renderer calls this on every cover, poster and backdrop load, on the all-failed path and after a parked picture returns to its card ('picture-unpark'): a taller image landing in an already-equalized row resizes no card, so the card observer alone would never re-equalize it
     this.updateLayoutRef.current = () => this.scheduleRowEqualize();
-
-    // Get plugin settings for feature flags
-    const pluginSettings = plugin.persistenceManager.getPluginSettings();
 
     // Placeholder - calculated dynamically on first render
     this.virtualItemCount = 0;
+  }
 
-    this.registerSharedListeners(pluginSettings);
+  onload(): void {
+    super.onload();
+    // Every subscription here, none in the constructor: Bases can construct a view and drop it unloaded (a popout closed while its base opened), and Component.unload() runs registered cleanups only for a loaded component, so a constructor subscription outlived the view — measured, each later css-change reached such a view and threw on its closed popout's fonts.ready
+    this.registerScrollSourceWatch();
 
-    this.registerKeyboardNavigation((e, cardEl) =>
-      this.cardRenderer.handleNavigationStart(e, cardEl)
-    );
+    // A view the plugin's disable caught between construction and load is replaced by the re-enable rebuild (stale-views.ts)
+    const plugin = this.plugin;
+    if (!plugin) return;
+    this.registerSharedListeners(plugin.persistenceManager.getPluginSettings());
+
+    this.registerKeyboardNavigation();
 
     // Confine drag text selection to the card it started in
     this.selectionScoping = setupSelectionScoping(() => this.containerEl);
     this.register(this.selectionScoping.cleanup);
 
-    // Restore a swipe-hidden multi-image indicator on tap-elsewhere / focus loss
+    // Restore a swipe-hidden multi-image indicator on scroll / tap-elsewhere / focus loss
     setupIndicatorRestoreTriggers(
       this.containerEl,
+      this.scrollEl,
       this.app,
       (e) => this.registerEvent(e),
       (c) => this.register(c)
@@ -668,13 +550,7 @@ export class DynamicViewsGridView extends CardViewShared {
     const aspectRatioBefore = this.containerEl.style.getPropertyValue(
       IMAGE_ASPECT_RATIO_VAR
     );
-    const textPreviewLinesBefore = this.readTextPreviewLines();
-    const pairPositionBefore = readPairedPropertyPosition(this.containerEl);
-    applyCssOnlySettings(
-      this.config,
-      this.containerEl,
-      this.readSettingsTemplate()
-    );
+    this.applyCssFastPath();
     // A RAISED image ratio changes no layout by itself, so nothing would schedule
     // the equalize pass that the new ratio needs. equalizeRowHeights writes
     // --row-cover-aspect-ratio / --row-poster-aspect-ratio as literals, and the
@@ -691,14 +567,6 @@ export class DynamicViewsGridView extends CardViewShared {
       aspectRatioBefore
     ) {
       this.scheduleMountRemeasure();
-    }
-    // Re-measure per-paragraph clamps after a CSS-only line count change (previews split into paragraphs only) — the one write on this fast path they read, so any other update skips the walk over every text preview.
-    if (this.readTextPreviewLines() !== textPreviewLinesBefore) {
-      initializeTextPreviewClamp(this.containerEl);
-    }
-    // A position change re-sizes every pair field and no render follows to re-read which rows overflow. Run in this task, beside the swap: the pass's layout read already sees the new widths, and it records the content-hidden cards it skips for the reveal.
-    if (readPairedPropertyPosition(this.containerEl) !== pairPositionBefore) {
-      initializeScrollGradients(this.containerEl);
     }
 
     // Delay reading config - Obsidian may fire onDataUpdated before updating config.getOrder()
@@ -827,7 +695,7 @@ export class DynamicViewsGridView extends CardViewShared {
         this.pendingHiddenRender = true;
         // The container observer that replays the flag is created by the very render being skipped, so a view whose first update lands hidden needs a watch of its own.
         if (!this.resizeObserver) {
-          this.armHiddenRenderReveal(() => this.replayHiddenRender());
+          this.armHiddenRenderReveal(() => this.replayHiddenRender(false));
         }
         return;
       }
@@ -876,7 +744,6 @@ export class DynamicViewsGridView extends CardViewShared {
         sortMethod,
         groupByProperty,
         groupedData,
-        collapsedGroups: this.collapsedGroups,
         isShuffled: this.sortState.isShuffled,
         shuffleGeneration: this.shuffleGeneration,
         orderingKey,
@@ -892,9 +759,11 @@ export class DynamicViewsGridView extends CardViewShared {
         settingsHashExcludingOrder,
         renderHash,
         renderHashExcludingOrder,
-        collapsedHash,
       } = renderHashes;
-      const foldSetDrawn = collapsedHash === this.renderState.lastCollapsedHash;
+      const foldSetDrawn = sameFoldSet(
+        this.collapsedGroups,
+        this.renderState.lastDrawnFolds
+      );
 
       const { changedPaths, movedMtimes, pathsUnchanged, orderUnchanged } =
         detectEntryChanges(allEntries, this.renderState.lastMtimes);
@@ -924,14 +793,13 @@ export class DynamicViewsGridView extends CardViewShared {
       const queryScopeChanged = this.consumeQueryScopeChange();
       const userChangedQuery = searchChanged || queryScopeChanged;
 
-      // Whether THIS render is the one a delete is waiting for, resolved here from the full result
-      const pending = this.pendingDeleteFocus;
-      const deleteRenderPending = this.isDeleteRender(allEntries);
+      // The delete record THIS render consumes, if it is the render that delete is waiting for, resolved here from the full result
+      const deleteRender = this.deleteRenderFor(allEntries);
       // A delete made anywhere else — the card menu, the file explorer, sync — must not move the pane either. Read before commitMtimes, which forgets the previous path set.
       const deletionOnly = this.takeDeletionOnlyChange(allEntries);
       // A change the notes alone made — a note created, deleted or edited into or out of the filters, or edited so the sort moves it — anchors too, on the topmost card the change left in place (not one whose content changed: a `this` formula changes every card), so the cards on screen stay put even when a note lands above them or leaves for the front. Native views keep only the pixel position, and a full render rebuilds the rows above at new heights, so the pixel position alone can land rows away. A keyboard delete keeps its own successor-focus restore.
       const cardSetChangedByNotes =
-        !orderUnchanged && !userChangedQuery && !deleteRenderPending;
+        !orderUnchanged && !userChangedQuery && !deleteRender;
       // The cards this update moved or removed, which the scroll anchor must skip — computed only when an anchor will read it. Read before commitMtimes, which forgets the previous order.
       const anchorExcludedPaths =
         cardSetChangedByNotes &&
@@ -962,7 +830,7 @@ export class DynamicViewsGridView extends CardViewShared {
         foldSetDrawn,
         hasChangedPaths: changedPaths.size > 0,
         orderUnchanged,
-        containerHasChildren: !!this.feedContainerRef.current?.children.length,
+        containerHasChildren: !!this.cardContainerRef.current?.children.length,
         settingsChanged,
         propertySetUnchanged,
         invertPairingForProperty: !!settings.invertPairingForProperty,
@@ -1000,11 +868,7 @@ export class DynamicViewsGridView extends CardViewShared {
           if (!this.restoreEphemeralScroll()) {
             this.scrollPreservation?.restoreAfterRender();
           }
-          // This restore is complete too — see the clear at the end of a full render
-          this.deferredMountState = null;
-
-          // Viewport may be underfilled after a CSS-only setting change
-          this.checkAndLoadMore();
+          this.endSkipPath(() => this.checkAndLoadMore());
           return;
         }
         case 'in-place':
@@ -1019,12 +883,16 @@ export class DynamicViewsGridView extends CardViewShared {
             visibleProperties
           );
           // No hash to claim: the gate required it unchanged, and writing it back would undo an invalidation made during the await
+          // Every path ends in a fill check: a batch or an expand that replays this update skips its own, which would have started against the cards drawn before it
+          this.checkAndLoadMore();
           return;
         case 'reorder':
           // Drop the shuffle target — no full render here to consume it.
           this.pendingShuffleScroll = null;
           this.updatePropertyOrder(visibleProperties, settings, sortMethod);
           this.claimRenderHashes(renderHashes);
+          // As the in-place path above: the fill check a replaying settle skipped
+          this.checkAndLoadMore();
           return;
         case 'full':
           break;
@@ -1033,7 +901,7 @@ export class DynamicViewsGridView extends CardViewShared {
       // Calculate initial count for comparison and first render. Here, not ahead of the path choice: it reads layout, which no other path needs
       const initialCount = this.calculateInitialCount(settings);
 
-      // Taken before the load, as pending and deleteRenderPending are: this render's tail and anchor read only the local, so a shuffle made while it loads leaves its target on the field for the replay
+      // Taken before the load, as deleteRender is: this render's tail and anchor read only the local, so a shuffle made while it loads leaves its target on the field for the replay
       const shuffleScroll = this.pendingShuffleScroll;
       this.pendingShuffleScroll = null;
 
@@ -1071,7 +939,7 @@ export class DynamicViewsGridView extends CardViewShared {
       // exactly what the successor focus exists to avoid.
       if (
         (orderingChanged || (!pathsUnchanged && userChangedQuery)) &&
-        !deleteRenderPending &&
+        !deleteRender &&
         !deletionOnly
       ) {
         this.scrollEl.scrollTop = 0;
@@ -1080,7 +948,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
       // Reset to initial batch if settings changed AND infinite scroll has appended batches
       // (avoids lag with many cards; skips scroll-to-top when only initial batch shown)
-      // Settings beyond the property list only: neither cache depends on which properties are shown or in what order, so a reorder or a show/hide that reaches the full render keeps both, and the scroll. The image or text preview property leaving the order still lands here, since readBasesSettings blanks it and so moves the settings JSON.
+      // Settings beyond the property list only: neither cache depends on which properties are shown or in what order, so a reorder or a show/hide that reaches the full render keeps both, and the scroll. The text preview property leaving the order still lands here, since readBasesSettings blanks it and so moves the settings JSON.
       if (settingsBeyondOrderChanged) {
         this.contentCache.textPreviews = new WeakMap();
         this.contentCache.images = new WeakMap();
@@ -1092,7 +960,7 @@ export class DynamicViewsGridView extends CardViewShared {
         // clear above buys nothing.
         if (
           this.virtualItemCount > initialCount &&
-          !deleteRenderPending &&
+          !deleteRender &&
           !deletionOnly
         ) {
           this.virtualItemCount = 0;
@@ -1269,57 +1137,67 @@ export class DynamicViewsGridView extends CardViewShared {
         );
         // imageRatio is written by applyViewContainerStyles() earlier in this pass
 
-        // Collect visible entries across all groups (up to virtualItemCount), skipping collapsed
-        const visibleEntries: BasesEntry[] = [];
-        let remainingCount = this.virtualItemCount;
+        // Load until every entry the tail will draw is loaded. A heading toggled during the load only flips the fold state (see toggleGroupCollapse), so the next pass picks up a group it unfolded; loadContentForEntries skips cached entries, so a pass reads only the new ones. The first pass always awaits and the last ends on its collection, so no toggle can land between the last collection and the tail.
+        const loadedEntries = new Set<BasesEntry>();
+        for (let pass = 0; ; pass++) {
+          // Visible entries across all groups (up to virtualItemCount), skipping collapsed — both read live
+          const visibleEntries: BasesEntry[] = [];
+          let remainingCount = this.virtualItemCount;
 
-        for (const processedGroup of processedGroups) {
-          if (remainingCount <= 0) break;
-          const groupKey = processedGroup.group.hasKey()
-            ? serializeGroupKey(processedGroup.group.key)
-            : undefined;
-          if (
-            isGrouped &&
-            this.collapsedGroups.has(this.getCollapseKey(groupKey))
-          )
-            continue;
-          const entriesToTake = Math.min(
-            processedGroup.entries.length,
-            remainingCount
-          );
-          visibleEntries.push(
-            ...processedGroup.entries.slice(0, entriesToTake)
-          );
-          remainingCount -= entriesToTake;
-        }
-
-        // Load text previews and images for all displayed entries.
-        // Instance cache makes back-nav loads near-instant (all cache hits).
-        await loadContentForEntries(
-          visibleEntries,
-          settings,
-          this.app,
-          this.contentCache.textPreviews,
-          this.contentCache.images,
-          this.devicePixelRatio
-        );
-
-        // Bail if stopped while loading. With updates waiting and batches gated, only unload aborts a pending full render
-        if (
-          this.renderState.version !== currentVersion ||
-          this.renderState.abortController?.signal.aborted
-        ) {
-          // Un-claims only its own hash, as a throw does below, so nothing can match the claims over cards this render never drew
-          if (this.renderState.lastRenderHash === renderHash) {
-            this.invalidateRender();
+          for (const processedGroup of processedGroups) {
+            if (remainingCount <= 0) break;
+            const groupKey = processedGroup.group.hasKey()
+              ? serializeGroupKey(processedGroup.group.key)
+              : undefined;
+            if (
+              isGrouped &&
+              this.collapsedGroups.has(this.getCollapseKey(groupKey))
+            )
+              continue;
+            const entriesToTake = Math.min(
+              processedGroup.entries.length,
+              remainingCount
+            );
+            visibleEntries.push(
+              ...processedGroup.entries.slice(0, entriesToTake)
+            );
+            remainingCount -= entriesToTake;
           }
-          return;
+          const freshEntries = visibleEntries.filter(
+            (entry) => !loadedEntries.has(entry)
+          );
+          if (pass > 0 && freshEntries.length === 0) break;
+
+          // Instance cache makes back-nav loads near-instant (all cache hits).
+          await loadContentForEntries(
+            freshEntries,
+            settings,
+            this.app,
+            this.contentCache.textPreviews,
+            this.contentCache.images,
+            this.devicePixelRatio
+          );
+
+          // Bail if stopped while loading. With updates waiting and batches gated, only unload aborts a pending full render
+          if (
+            this.renderState.version !== currentVersion ||
+            this.renderState.abortController?.signal.aborted
+          ) {
+            // Un-claims only its own hash, as a throw does below, so nothing can match the claims over cards this render never drew
+            if (this.renderState.lastRenderHash === renderHash) {
+              this.invalidateRender();
+            }
+            return;
+          }
+          for (const entry of freshEntries) loadedEntries.add(entry);
         }
         // First in the tail: it runs synchronously to the end of this arm, so no update can land before the cards are drawn, and the fill check at its end needs the flag down
         this.renderState.fullRenderPending = false;
+        // The tail draws the live fold set, which toggles during the load may have moved since the hash claim
+        this.renderState.lastDrawnFolds = new Set(this.collapsedGroups);
         // Read before the rebuild drops focus to body. A delete render keeps its own successor restore, and a render with no anchor (an ordering change, a query the user changed, a shuffle) moves the pane itself, so a restored ring could land off screen
         const focusBeforeRedraw =
-          deleteRenderPending || !redrawAnchor ? null : this.captureCardFocus();
+          deleteRender || !redrawAnchor ? null : this.captureCardFocus();
 
         // Preserve height during clear to prevent parent scroll reset
         const currentHeight = this.containerEl.scrollHeight;
@@ -1333,11 +1211,6 @@ export class DynamicViewsGridView extends CardViewShared {
         const savedEstimatedHeight = this.ephemeralEstimatedHeight;
         this.resetVirtualState();
         this.ephemeralEstimatedHeight = savedEstimatedHeight;
-
-        // Reset focusable card index only when a rebuild is certain — resetting
-        // before the early returns above would desync the roving tabindex on
-        // skipped renders (prevents out-of-bounds when card count changes)
-        this.focusState.cardIndex = 0;
 
         // Clear and re-render
         // Before empty(): it reads the cards about to be removed
@@ -1379,7 +1252,7 @@ export class DynamicViewsGridView extends CardViewShared {
         const feedEl = this.containerEl.createDiv(
           `dynamic-views-grid${isGrouped ? ' bases-cards-container' : ''}`
         );
-        this.bindKeyboardNavContainer(this.feedContainerRef, feedEl);
+        this.bindKeyboardNavContainer(feedEl);
 
         // Set min-height to match saved scroll height so scrollTop isn't clamped.
         // Grid has no explicit container height (unlike Masonry's --masonry-height).
@@ -1631,12 +1504,7 @@ export class DynamicViewsGridView extends CardViewShared {
                       // The guard spared it. It must not reach the Phase 2 measurement below while
                       // its contents are still skipped, or it records the new width against its
                       // pre-resize height.
-                      if (item.el) {
-                        item.el.classList.remove(CONTENT_HIDDEN_CLASS);
-                        item.el.style.removeProperty(
-                          'contain-intrinsic-height'
-                        );
-                      }
+                      if (item.el) this.clearContentHidden(item.el);
                     }
 
                     const rvScrollTop = this.scrollEl.scrollTop;
@@ -1739,7 +1607,7 @@ export class DynamicViewsGridView extends CardViewShared {
                       mountedCards,
                       rvSettings.compactBreakpoint
                     );
-                    initializeScrollGradients(this.feedContainerRef.current!);
+                    initializeScrollGradients(this.cardContainerRef.current!);
                   } finally {
                     this.isLayoutBusy = false;
                   }
@@ -1753,7 +1621,7 @@ export class DynamicViewsGridView extends CardViewShared {
                   this.syncVirtualScroll();
                 } else {
                   // Card width may change within same column count — re-sync
-                  const feed = this.feedContainerRef.current;
+                  const feed = this.cardContainerRef.current;
                   if (feed?.isConnected) {
                     this.win.requestAnimationFrame(() => {
                       if (!feed.isConnected) return;
@@ -1783,9 +1651,10 @@ export class DynamicViewsGridView extends CardViewShared {
                 this.win.cancelAnimationFrame(this.resizeRafId);
               this.resizeRafId = null;
               if (this.pendingHiddenRender) {
-                // A render was skipped while collapsed — replay it in full rather
-                // than repairing columns against geometry that was never seeded.
-                this.replayHiddenRender();
+                // A render was skipped while collapsed — replay it rather than repairing columns, in full when the cards were laid out at another width
+                this.replayHiddenRender(
+                  width === this.lastNonZeroObservedWidth
+                );
               } else {
                 if (width !== this.lastNonZeroObservedWidth) updateColumns();
                 // CSS-only plugin setting changes made while hidden re-measure here, after any column repair, followed by the underfill check their no-op pass would have run
@@ -1875,7 +1744,7 @@ export class DynamicViewsGridView extends CardViewShared {
           this.refreshGroupOffsets();
           this.mountDeferredCards();
           // Remove scaffolding min-height — real rows now drive container height
-          this.feedContainerRef.current?.style.removeProperty('min-height');
+          this.cardContainerRef.current?.style.removeProperty('min-height');
         }
         // Every completed full render retires the restore copy: a restore that stayed at or under DEFERRED_MOUNT_THRESHOLD left it set, and a later render above the threshold would size its placeholders and feed min-height from the stale count and height
         this.deferredMountState = null;
@@ -1885,12 +1754,8 @@ export class DynamicViewsGridView extends CardViewShared {
         // Refreshed here too, not only at scroll-idle — a render can land the pane somewhere the user never scrolled to.
         this.recordIdleTopLeft();
 
-        // Both values are the gate's, never re-read here: an unconditional clear
-        // would discard a record whose own render has not happened yet, and running
-        // this without deleteRenderPending would move focus and pin the scroll on a
-        // render that removed nothing. Ahead of checkAndLoadMore, which can start a
-        // batch append and renumber the group index this reads.
-        if (deleteRenderPending && pending) this.consumeDeleteRender(pending);
+        // The gate's record, never re-read here: by now the field can hold a later delete's record, whose own render has not happened yet, and consuming it would move focus and pin the scroll on a render that removed nothing. Ahead of checkAndLoadMore, which can start a batch append and renumber the group index this reads.
+        if (deleteRender) this.consumeDeleteRender(deleteRender);
         // After the scroll restore and the deferred mount, so the note's new card is in place, and ahead of checkAndLoadMore, whose batch append renumbers the items
         this.restoreCardFocus(focusBeforeRedraw);
         // The last scroll step: the saved position is updated only a frame after a scroll event, so an update replayed in this task would otherwise restore the position from before this render
@@ -1935,7 +1800,6 @@ export class DynamicViewsGridView extends CardViewShared {
       {
         ...this.keyboardNavHooks,
         index,
-        focusableCardIndex: this.focusState.cardIndex,
       },
       renderOptions
     );
@@ -1959,27 +1823,29 @@ export class DynamicViewsGridView extends CardViewShared {
     );
 
     for (const item of this.virtualItems) {
-      // Read straight off the item, as masonry does. The path-keyed side map
-      // this used to consult was populated by the render and append paths but
-      // not by expandGroup, so every card in an expanded group was skipped and
-      // kept its rows in the old order.
+      // Read straight off the item, as masonry does, not from a path-keyed side map: one filled by the render and append paths but not by expandGroup skipped every card in an expanded group, which kept its rows in the old order.
       item.cardData = basesEntryToCardData(
         this.app,
         item.entry,
         cardDataContext,
         item.cardData.textPreview,
         item.cardData.imageUrl,
-        // Dropping the color, the icon or the emoji would make the next
+        // Dropping the color, the icon, the text or the html would make the next
         // in-place update see a changed image and replace the whole card
         // instead of patching it
         item.cardData.imageColor,
         item.cardData.imageIcon,
-        item.cardData.imageEmoji
+        item.cardData.imageText,
+        item.cardData.imageHtml,
+        // A failed slot's refill, which the next draw of the card reads
+        item.cardData.reserveImageUrls
       );
 
       // Only update DOM for mounted cards. Title and subtitle are left alone: the caller takes this path only while the order-excluding render hash, which carries titleProperty and subtitleProperty, is unchanged, and neither resolves from the order.
       if (item.el) {
         this.cardRenderer.rerenderProperties(item.el, item.cardData, settings);
+        // Load-bearing: the rebuild destroys the row carrying the URL clearance mark, and leaves has-properties-bottom as the old rows set it
+        resyncCardStructure(item.el);
         rebuiltPropertyCardEls.push(item.el);
       }
     }
@@ -1989,7 +1855,7 @@ export class DynamicViewsGridView extends CardViewShared {
     if (clippableCards.length > 0)
       clipPosterStaticOverflowBatch(clippableCards);
 
-    const feedEl = this.feedContainerRef.current;
+    const feedEl = this.cardContainerRef.current;
     if (feedEl) initializeScrollGradients(feedEl);
     if (!this.restoreEphemeralScroll()) {
       this.scrollPreservation?.restoreAfterRender();
@@ -2023,8 +1889,7 @@ export class DynamicViewsGridView extends CardViewShared {
     const windowedEntries = changedEntries.filter((e) =>
       itemsByPath.has(e.file.path)
     );
-    // Index by path once — the lookup below was a full changedEntries scan, so
-    // the work was O(changedPaths x changedEntries)
+    // Index by path once — a full changedEntries scan per lookup below would make the work O(changedPaths x changedEntries)
     const entriesByPath = new Map(windowedEntries.map((e) => [e.file.path, e]));
     await loadContentForEntries(
       windowedEntries,
@@ -2059,7 +1924,9 @@ export class DynamicViewsGridView extends CardViewShared {
         outcome?.images ?? undefined,
         outcome?.color ?? undefined,
         outcome?.icon ?? undefined,
-        outcome?.emoji ?? undefined
+        outcome?.text ?? undefined,
+        outcome?.html ?? undefined,
+        outcome?.reserveImages ?? undefined
       );
 
       for (const vItem of itemsByPath.get(path) ?? []) {
@@ -2082,6 +1949,7 @@ export class DynamicViewsGridView extends CardViewShared {
           if (!slot) continue;
 
           // Cleanup old card
+          this.forgetHovered(vItem.el);
           vItem.handle?.cleanup();
           this.cardRenderer.abortCardRerenderControllers(vItem.el);
           this.cardResizeObserver?.unobserve(vItem.el);
@@ -2089,7 +1957,7 @@ export class DynamicViewsGridView extends CardViewShared {
           releaseDiscardedCardImages(vItem.el);
           vItem.el.remove();
 
-          // Render straight back into the card's slot, connected, so the offsetWidth reads after it still see the grid cell. Uses cached index instead of hardcoded 0.
+          // Render straight back into the card's slot, connected, so the offsetWidth reads after it still see the grid cell.
           const handle = this.renderCard(
             slot,
             newCard,
@@ -2140,7 +2008,13 @@ export class DynamicViewsGridView extends CardViewShared {
   private checkAndLoadMore(): void {
     const settings = this.lastRenderedSettings;
     if (!settings) return;
-    if (this.isLoading || this.virtualItemCount >= this.totalEntries) return;
+    // An expand loading draws into the window a batch would move; its end runs this check
+    if (
+      this.isLoading ||
+      this.isExpandLoading() ||
+      this.virtualItemCount >= this.totalEntries
+    )
+      return;
     // A batch would bump the version a pending full render checks after its load, so that render would never draw. It runs this check itself once it draws.
     if (this.renderState.fullRenderPending) return;
 
@@ -2170,7 +2044,7 @@ export class DynamicViewsGridView extends CardViewShared {
     // Consume (not a bare isLoading clear) so an update that arrived while the flag was up gets replayed.
     if (
       !this.data ||
-      !this.feedContainerRef.current ||
+      !this.cardContainerRef.current ||
       !this.lastRenderedSettings
     ) {
       this.isLoading = false;
@@ -2178,11 +2052,12 @@ export class DynamicViewsGridView extends CardViewShared {
       return;
     }
 
-    // Increment render version, which a surgical expand still loading bails on. It cancels no full render: none can be pending when a batch starts, since checkAndLoadMore starts no batch under one.
+    // Increment render version, which this batch checks after its load. It stops no full render and no expand: checkAndLoadMore starts no batch while either is loading.
     this.renderState.version++;
     const currentVersion = this.renderState.version;
 
     this.isLayoutBusy = true;
+    let replayQueued = false;
 
     try {
       const groupedData = this.data.groupedData;
@@ -2208,16 +2083,24 @@ export class DynamicViewsGridView extends CardViewShared {
       const newEntries: BasesEntry[] = [];
       let currentCount = 0;
       const isGrouped = hasGroupBy(this.config);
+      // One read per batch, as Masonry's batchGroups: a toggle during the load is left to the update it queues (see toggleGroupCollapse), so reading the live set after the load would draw a group whose entries this batch never loaded
+      const foldedAtBatch = new Set<string | undefined>();
+      if (isGrouped) {
+        for (const processedGroup of processedGroups) {
+          const groupKey = processedGroup.group.hasKey()
+            ? serializeGroupKey(processedGroup.group.key)
+            : undefined;
+          if (this.collapsedGroups.has(this.getCollapseKey(groupKey))) {
+            foldedAtBatch.add(groupKey);
+          }
+        }
+      }
 
       for (const processedGroup of processedGroups) {
         const groupKey = processedGroup.group.hasKey()
           ? serializeGroupKey(processedGroup.group.key)
           : undefined;
-        if (
-          isGrouped &&
-          this.collapsedGroups.has(this.getCollapseKey(groupKey))
-        )
-          continue;
+        if (foldedAtBatch.has(groupKey)) continue;
 
         const groupStart = currentCount;
         const groupEnd = currentCount + processedGroup.entries.length;
@@ -2271,19 +2154,29 @@ export class DynamicViewsGridView extends CardViewShared {
         this.config.getOrder()
       );
 
-      for (const processedGroup of processedGroups) {
-        if (displayedSoFar >= currCount) break;
+      // Every entry of the unfolded groups walked so far, a truncated one counted whole, so it is within the window only once every unfolded group walked is fully drawn
+      let unfoldedEntriesAbove = 0;
 
+      for (const processedGroup of processedGroups) {
         const currentGroupKey = processedGroup.group.hasKey()
           ? serializeGroupKey(processedGroup.group.key)
           : undefined;
 
-        // Skip collapsed groups entirely (only when grouped)
-        if (
-          isGrouped &&
-          this.collapsedGroups.has(this.getCollapseKey(currentGroupKey))
-        )
+        // A collapsed group draws no cards (only when grouped), but takes its heading once the window has drawn every group above it. Ahead of the window-end break: a group ending the window exactly leaves no later batch to reach a collapsed group right below it.
+        if (foldedAtBatch.has(currentGroupKey)) {
+          if (unfoldedEntriesAbove <= currCount) {
+            this.ensureFoldedGroupSection(
+              this.cardContainerRef.current,
+              processedGroup.group,
+              currentGroupKey,
+              'dynamic-views-group bases-cards-group'
+            );
+          }
           continue;
+        }
+
+        if (displayedSoFar >= currCount) break;
+        unfoldedEntriesAbove += processedGroup.entries.length;
 
         const groupEntriesToDisplay = Math.min(
           processedGroup.entries.length,
@@ -2305,6 +2198,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
         // Get or create group container
         let groupEl: HTMLElement;
+        const emptyGroupEl = this.groupContainers.get(currentGroupKey);
 
         if (
           currentGroupKey === this.lastGroup.key &&
@@ -2312,9 +2206,17 @@ export class DynamicViewsGridView extends CardViewShared {
         ) {
           // Same group as last - append to existing container
           groupEl = this.lastGroup.container;
+        } else if (
+          emptyGroupEl?.isConnected &&
+          !this.virtualItemsByGroup.get(currentGroupKey)?.length
+        ) {
+          // A group unfolded while a group above was cut short keeps the empty container its folded section drew; the expand left its cards to the batches
+          groupEl = emptyGroupEl;
+          this.lastGroup.key = currentGroupKey;
+          this.lastGroup.container = groupEl;
         } else {
           // Wrap header + group in a section — ungrouped, the section is the cards' offset parent (see measureAllCardPositions)
-          const sectionEl = this.feedContainerRef.current.createDiv(
+          const sectionEl = this.cardContainerRef.current.createDiv(
             'dynamic-views-group-section'
           );
 
@@ -2442,10 +2344,10 @@ export class DynamicViewsGridView extends CardViewShared {
         this.scheduleMountRemeasure();
       }
       // Replay any update that arrived while the flag was up
-      this.consumePendingDataUpdate();
+      replayQueued = this.consumePendingDataUpdate();
     }
-    // Only chain if this batch wasn't aborted by a new render
-    if (this.renderState.version === currentVersion) {
+    // Only chain if this batch wasn't aborted by a new render. A replay ends the chain: it runs a microtask late, so a batch started here would draw against the old fold set or result, and the replayed path resumes the chain with its own fill check.
+    if (this.renderState.version === currentVersion && !replayQueued) {
       this.checkAndLoadMore();
     }
   }
@@ -2680,7 +2582,7 @@ export class DynamicViewsGridView extends CardViewShared {
   /** Rebuild virtualItems array in DOM group order (call after expand/collapse) */
   private rebuildVirtualItemsOrder(): void {
     const containers =
-      this.feedContainerRef.current?.querySelectorAll<HTMLElement>(
+      this.cardContainerRef.current?.querySelectorAll<HTMLElement>(
         ':scope > .dynamic-views-group-section > .dynamic-views-group'
       );
     if (!containers) return;
@@ -2753,22 +2655,6 @@ export class DynamicViewsGridView extends CardViewShared {
     }
   }
 
-  private updateCachedGroupOffsets(force = false): void {
-    if (!force && !this.groupOffsetsDirty) return;
-    this.groupOffsetsDirty = false;
-    const scrollRect = this.scrollEl.getBoundingClientRect();
-    const scrollTop = this.scrollEl.scrollTop;
-    this.cachedGroupOffsets.clear();
-    for (const [groupKey, container] of this.groupContainers) {
-      if (!container.isConnected) continue;
-      const containerRect = container.getBoundingClientRect();
-      this.cachedGroupOffsets.set(
-        groupKey,
-        containerRect.top - scrollRect.top + scrollTop
-      );
-    }
-  }
-
   /** Mark group offsets stale and recompute from DOM. */
   private refreshGroupOffsets(): void {
     this.groupOffsetsDirty = true;
@@ -2789,7 +2675,14 @@ export class DynamicViewsGridView extends CardViewShared {
       item.lastKnownRowRatio = remembered.rowRatio;
     }
 
-    // The item's slot becomes its placeholder again, sized before it regains its box, and then the card (its only child) is removed; the old replaceWith swap was a mid-list removal and insertion.
+    // Ahead of cleanup, whose signal abort would release a parked picture after the discard grace delay: an unmount strips at once, and the abort then finds no record
+    dropParkedPicture(item.el);
+    // Cleaned up while the card still sits in its slot: the tab stop hand-off then reaches the next slot's card directly, where a detached card left it walking every placeholder slot above
+    item.handle?.cleanup();
+    this.cardRenderer.abortCardRerenderControllers(item.el);
+    this.cardResizeObserver?.unobserve(item.el);
+
+    // The item's slot becomes its placeholder again, sized before it regains its box, and then the card (its only child) is removed, rather than swapped out with replaceWith, a mid-list removal and insertion.
     const slot = this.cardSlots.get(item)!;
     slot.style.height = `${item.height}px`;
     slot.style.minHeight = `${item.height}px`;
@@ -2797,9 +2690,6 @@ export class DynamicViewsGridView extends CardViewShared {
     item.el.remove();
     this.placeholderEls.set(item, slot);
 
-    item.handle?.cleanup();
-    this.cardRenderer.abortCardRerenderControllers(item.el);
-    this.cardResizeObserver?.unobserve(item.el);
     this.scrollMountLockedEls.delete(item.el);
     releaseCardImages(item.el);
     item.el = null;
@@ -2901,8 +2791,14 @@ export class DynamicViewsGridView extends CardViewShared {
       if (outcome?.icon && !item.cardData.imageIcon) {
         item.cardData.imageIcon = outcome.icon;
       }
-      if (outcome?.emoji && !item.cardData.imageEmoji) {
-        item.cardData.imageEmoji = outcome.emoji;
+      if (outcome?.text && !item.cardData.imageText) {
+        item.cardData.imageText = outcome.text;
+      }
+      if (outcome?.html && !item.cardData.imageHtml) {
+        item.cardData.imageHtml = outcome.html;
+      }
+      if (outcome?.reserveImages && !item.cardData.reserveImageUrls) {
+        item.cardData.reserveImageUrls = outcome.reserveImages;
       }
     }
 
@@ -3296,9 +3192,7 @@ export class DynamicViewsGridView extends CardViewShared {
     // Phase 2: Content-hidden, unmount, restore, budgetExhausted detection.
     // Order-independent — forward scan.
     let budgetExhausted = false;
-    const revealedStaleGradientEls: HTMLElement[] = [];
-    const revealedStaleResponsiveClassEls: HTMLElement[] = [];
-    const revealedStalePosterClipEls: HTMLElement[] = [];
+    const revealed = createRevealCatchUp();
 
     for (let i = 0; i < len; i++) {
       const item = this.virtualItems[i];
@@ -3314,20 +3208,7 @@ export class DynamicViewsGridView extends CardViewShared {
         if (!item.el) {
           budgetExhausted = true;
         } else if (item.el.classList.contains(CONTENT_HIDDEN_CLASS)) {
-          item.el.classList.remove(CONTENT_HIDDEN_CLASS);
-          item.el.style.removeProperty('contain-intrinsic-height');
-          // Gradient passes that ran while the card was hidden skipped its rows. A set lookup, so a card revealed unchanged reads no layout.
-          if (hasStaleScrollGradients(item.el)) {
-            revealedStaleGradientEls.push(item.el);
-          }
-          // The card size observer could not decide its classes while it was hidden (a thumbnail it never read), and a reveal need not resize it for that observer to deliver again. A set lookup too.
-          if (hasStaleResponsiveClasses(item.el)) {
-            revealedStaleResponsiveClassEls.push(item.el);
-          }
-          // A poster clip that ran while the card was hidden skipped it, and a reveal need not resize it for the card size observer to clip it. A set lookup too.
-          if (hasStalePosterClip(item.el)) {
-            revealedStalePosterClipEls.push(item.el);
-          }
+          this.unhideCard(item.el, revealed);
         }
       } else if (
         useContentHidden &&
@@ -3350,29 +3231,9 @@ export class DynamicViewsGridView extends CardViewShared {
       // Items between mount zone and unmount zone: leave as-is (hysteresis)
     }
 
-    // Ahead of the gradient pass, which every card whose classes change joins: a compact toggle stacks or unstacks its pairs, so its fields change width. No row pass here: a toggle that resizes a row resizes its cards, and the card resize observer re-measures that row as it does any other.
-    if (revealedStaleResponsiveClassEls.length > 0) {
-      for (const el of syncResponsiveClasses(
-        revealedStaleResponsiveClassEls,
-        settings.compactBreakpoint
-      )) {
-        if (!revealedStaleGradientEls.includes(el)) {
-          revealedStaleGradientEls.push(el);
-        }
-      }
-    }
-
-    if (revealedStaleGradientEls.length > 0) {
-      initializeScrollGradientsForCards(revealedStaleGradientEls);
-    }
-
-    // After the gradient catch-up. Only cards still clippable: the view may have left static mode while they were hidden.
-    const staleClipEls = revealedStalePosterClipEls.filter(
-      isClippablePosterCard
-    );
-    if (staleClipEls.length > 0) {
-      clipPosterStaticOverflowBatch(staleClipEls);
-    }
+    // No row pass after the class catch-up: a toggle that resizes a row resizes its cards, and the card resize observer re-measures that row as it does any other.
+    this.catchUpResponsiveClasses(revealed, settings.compactBreakpoint);
+    this.catchUpRevealedPasses(revealed);
 
     // Run deferred passes inline (same RAF) so height changes + scroll
     // compensation happen before browser paints — invisible to the user.
@@ -3631,7 +3492,7 @@ export class DynamicViewsGridView extends CardViewShared {
   }
 
   private remeasureMountedCards(): void {
-    const feedEl = this.feedContainerRef.current;
+    const feedEl = this.cardContainerRef.current;
     if (!feedEl?.isConnected) return;
 
     // A background tab collapses the pane to 0x0, so every card's offsetHeight reads 0. Without this guard the drift check below reads that as real shrinkage, writes height 0 onto every item and flattens the y positions; on return the anchor loop then skips the zero-height first row, anchors to row 2 and compensates the view down by a full row height. Nothing is measurable at zero height, so there is no work to defer either.
@@ -3884,15 +3745,7 @@ export class DynamicViewsGridView extends CardViewShared {
     candidates: readonly VirtualItem[],
     pending: PendingDeleteFocus
   ): number | null {
-    return resolveSuccessorIndex(
-      candidates.map((item) => item.index),
-      pending.index
-    );
-  }
-
-  /** The container `setKeyboardNavActive` and the roving-tabindex system key off. */
-  protected getKeyboardNavContainer(): HTMLElement | null {
-    return this.feedContainerRef.current;
+    return resolveSuccessorIndex(candidates, pending.index);
   }
 
   protected mountVirtualItemByIndex(arrayIndex: number): HTMLElement | null {

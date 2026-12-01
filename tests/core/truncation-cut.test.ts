@@ -54,7 +54,7 @@ describe('readCutLinkKind', () => {
   /** A 100px-wide value at 10px font, so the probe sits at x = 90, spanned by one link of the given classes. */
   function contentWithLinkAtProbe(linkClasses: string): HTMLElement {
     const content = document.createElement('div');
-    content.className = 'property-content';
+    content.className = 'property-value';
     // jsdom inherits no font size from an ancestor, so the value's own computed size must be set on it
     content.style.fontSize = '10px';
     content.getBoundingClientRect = () => new DOMRect(0, 0, 100, 20);
@@ -84,7 +84,7 @@ describe('readCutLinkKind', () => {
 describe('applyCutLinkKind', () => {
   function propertyContent(): HTMLElement {
     const content = document.createElement('div');
-    content.className = 'property-content';
+    content.className = 'property-value';
     return content;
   }
 
@@ -97,7 +97,7 @@ describe('applyCutLinkKind', () => {
     expect(
       CUT_LINK_CLASS_LIST.filter((cls) => content.classList.contains(cls))
     ).toEqual([CUT_LINK_CLASSES.external]);
-    expect(content.classList.contains('property-content')).toBe(true);
+    expect(content.classList.contains('property-value')).toBe(true);
   });
 
   it('clears the cut link class for null', () => {
@@ -106,7 +106,7 @@ describe('applyCutLinkKind', () => {
 
     applyCutLinkKind(content, null);
 
-    expect(content.className).toBe('property-content');
+    expect(content.className).toBe('property-value');
   });
 
   // Runs on every measured field of every gradient pass, nearly always with nothing to clear
@@ -149,7 +149,7 @@ describe('the cut link fill against the stylesheet', () => {
       const view = document.body.createDiv('dynamic-views');
       const content = view
         .createDiv('card-properties')
-        .createDiv('property-content cut-in-internal-link');
+        .createDiv('property-value cut-in-internal-link');
       const wrapper = content.createSpan(wrapperClass);
 
       expect(

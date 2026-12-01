@@ -25,6 +25,7 @@ vi.mock('obsidian', async (importOriginal) => ({
 import { processImagePaths } from '../../../src/core/image';
 import {
   brokenImageUrls,
+  createReserveRefill,
   markImageBroken,
   setupImageLoadHandler,
 } from '../../../src/core/image-loader';
@@ -36,7 +37,11 @@ import {
   createSlideNavigator,
   type SlideNavigatorOptions,
 } from '../../../src/core/multi-image/slide';
-import { stepFromShownFrame } from '../../../src/core/multi-image/steps';
+import {
+  firstUnbrokenIndex,
+  getNextImageIndex,
+  stepFromShownFrame,
+} from '../../../src/core/multi-image/steps';
 import {
   assignFrame,
   awaitingFrame,
@@ -190,6 +195,172 @@ describe('stepFromShownFrame', () => {
       ).toEqual({ shownIndex: null, landingIndex: 1 });
     });
   });
+
+  // A picture from the note's reserve took the slot: landing one past it would skip it until the next lap
+  describe('with the frame on screen replaced in place', () => {
+    const OF_B = { before: 'a.png', after: 'c.png' };
+    const B_REPLACED = ['a.png', 'r.png', 'c.png', 'd.png'];
+
+    it('lands a forward and a backward step on the picture that took its slot', () => {
+      expect(
+        stepFromShownFrame(showing('b.png'), B_REPLACED, 1, 1, OF_B)
+      ).toEqual({ shownIndex: null, landingIndex: 1 });
+      expect(
+        stepFromShownFrame(showing('b.png'), B_REPLACED, 1, -1, OF_B)
+      ).toEqual({ shownIndex: null, landingIndex: 1 });
+    });
+
+    it('finds the slot across the wrap', () => {
+      // a was first, so its neighbors were d before and b after
+      expect(
+        stepFromShownFrame(
+          showing('a.png'),
+          ['r.png', 'b.png', 'c.png', 'd.png'],
+          0,
+          1,
+          { before: 'd.png', after: 'b.png' }
+        )
+      ).toEqual({ shownIndex: null, landingIndex: 0 });
+    });
+
+    it('lands on 0 in a set of one', () => {
+      expect(
+        stepFromShownFrame(showing('a.png'), ['r.png'], 0, -1, {
+          before: 'r.png',
+          after: 'r.png',
+        })
+      ).toEqual({ shownIndex: null, landingIndex: 0 });
+    });
+
+    // Scrub keeps no neighbors: its stored index is the slot itself
+    it('keeps the stored index without neighbors', () => {
+      expect(stepFromShownFrame(showing('b.png'), B_REPLACED, 1, 1)).toEqual({
+        shownIndex: null,
+        landingIndex: 1,
+      });
+    });
+  });
+});
+
+// The skip loop both engines and the image viewer's steps share
+describe('getNextImageIndex', () => {
+  const urls = ['a', 'b', 'c', 'd'];
+  const noneBroken = () => false;
+  const brokenSet = (...broken: string[]) => {
+    const set = new Set(broken);
+    return (url: string) => set.has(url);
+  };
+
+  describe('stepping', () => {
+    it('steps forward', () => {
+      expect(getNextImageIndex(0, 1, urls, noneBroken)).toBe(1);
+    });
+
+    it('steps backward', () => {
+      expect(getNextImageIndex(2, -1, urls, noneBroken)).toBe(1);
+    });
+
+    it('wraps forward past the end', () => {
+      expect(getNextImageIndex(3, 1, urls, noneBroken)).toBe(0);
+    });
+
+    it('wraps back past the start', () => {
+      expect(getNextImageIndex(0, -1, urls, noneBroken)).toBe(3);
+    });
+  });
+
+  describe('broken entries', () => {
+    it('skips a single broken middle entry', () => {
+      expect(getNextImageIndex(0, 1, urls, brokenSet('b'))).toBe(2);
+    });
+
+    it('skips a run of broken entries', () => {
+      expect(getNextImageIndex(0, 1, urls, brokenSet('b', 'c'))).toBe(3);
+    });
+
+    it('skips broken entries backward', () => {
+      expect(getNextImageIndex(3, -1, urls, brokenSet('c', 'b'))).toBe(0);
+    });
+
+    it('wraps past the end while skipping broken entries', () => {
+      expect(getNextImageIndex(1, 1, urls, brokenSet('c', 'd'))).toBe(0);
+    });
+
+    it('returns -1 when every entry is broken', () => {
+      expect(getNextImageIndex(0, 1, urls, brokenSet('a', 'b', 'c', 'd'))).toBe(
+        -1
+      );
+    });
+
+    it('returns -1 when only the current entry is valid', () => {
+      expect(getNextImageIndex(0, 1, urls, brokenSet('b', 'c', 'd'))).toBe(-1);
+    });
+
+    it('steps away from a broken current entry', () => {
+      expect(getNextImageIndex(1, 1, urls, brokenSet('b'))).toBe(2);
+    });
+
+    it('wraps away from a broken current entry at the end', () => {
+      expect(getNextImageIndex(3, 1, urls, brokenSet('d'))).toBe(0);
+    });
+  });
+
+  describe('degenerate input', () => {
+    it('returns -1 for a single-entry array', () => {
+      expect(getNextImageIndex(0, 1, ['a'], noneBroken)).toBe(-1);
+    });
+
+    it('returns -1 for an empty array', () => {
+      expect(getNextImageIndex(0, 1, [], noneBroken)).toBe(-1);
+    });
+  });
+});
+
+// The Slide navigator's skip loop calls this directly, with a stop the stepper never passes: the frame on screen, or null once that frame was spliced out
+describe('firstUnbrokenIndex', () => {
+  const urls = ['a', 'b', 'c', 'd'];
+  const brokenSet = (...broken: string[]) => {
+    const set = new Set(broken);
+    return (url: string) => set.has(url);
+  };
+
+  it('returns the start itself when it is not broken', () => {
+    expect(firstUnbrokenIndex(2, 1, urls, brokenSet())).toBe(2);
+  });
+
+  it('skips broken entries forward from the start', () => {
+    expect(firstUnbrokenIndex(1, 1, urls, brokenSet('b', 'c'))).toBe(3);
+  });
+
+  it('skips broken entries backward, wrapping past the start', () => {
+    expect(firstUnbrokenIndex(1, -1, urls, brokenSet('b', 'a'))).toBe(3);
+  });
+
+  it('wraps past the end going forward', () => {
+    expect(firstUnbrokenIndex(3, 1, urls, brokenSet('d'))).toBe(0);
+  });
+
+  it('returns -1 when every entry is broken', () => {
+    expect(firstUnbrokenIndex(0, 1, urls, brokenSet('a', 'b', 'c', 'd'))).toBe(
+      -1
+    );
+  });
+
+  it('returns -1 when the first unbroken entry is the stop', () => {
+    expect(firstUnbrokenIndex(2, 1, urls, brokenSet('c', 'd'), 0)).toBe(-1);
+  });
+
+  it('returns an entry found before the stop', () => {
+    expect(firstUnbrokenIndex(2, 1, urls, brokenSet('c'), 0)).toBe(3);
+  });
+
+  it('with no stop, returns the only unbroken entry wherever it is', () => {
+    expect(firstUnbrokenIndex(1, 1, urls, brokenSet('b', 'c', 'd'))).toBe(0);
+  });
+
+  it('returns -1 for an empty array', () => {
+    expect(firstUnbrokenIndex(0, 1, [], brokenSet())).toBe(-1);
+  });
 });
 
 describe('createSlideNavigator', () => {
@@ -295,8 +466,9 @@ describe('createSlideNavigator', () => {
   });
 
   // The navigator matches a failed load by comparing img.src with the URL it
-  // set. A raw frontmatter URL with a space never equalled the normalized src,
-  // so the failure went unhandled and the broken frame stayed on screen.
+  // set. A raw frontmatter URL with a space never equals the normalized src,
+  // so a comparison against the raw URL would leave the failure unhandled and
+  // the broken frame on screen.
   describe('frames whose frontmatter URL needed serializing', () => {
     it.each([
       ['a space', 'https://example.com/my photo.png'],
@@ -406,7 +578,7 @@ describe('createSlideNavigator', () => {
       }
     });
 
-    // The element keeps its frame for the whole exit slide, and a failure there used to step on in place from the frame the user had just stepped to
+    // The element keeps its frame for the whole exit slide, and a failure there must not step on in place from the frame the user has just stepped to
     it('keeps the frame a slide brings in on screen when the frame shown in place fails while sliding out', () => {
       vi.useFakeTimers();
       const urls = [
@@ -438,7 +610,7 @@ describe('createSlideNavigator', () => {
     });
   });
 
-  // renderSlideCover wires the card's own load handler to the first frame's element as well, and that handler settling the failure itself took the cover off while the incoming frame still showed
+  // renderSlideCover wires the card's own load handler to the first frame's element as well, and that handler settling the failure itself would take the cover off while the incoming frame still shows
   describe('beside the card load handler', () => {
     it('keeps the cover when the frame shown in place fails while sliding out', () => {
       vi.useFakeTimers();
@@ -492,7 +664,7 @@ describe('createSlideNavigator', () => {
   });
 
   describe('slide change notice', () => {
-    // A recovery step used to arm the incoming element's notice as well as its own, and the stale one fired beside the next slide's
+    // A recovery step that armed the incoming element's notice as well as its own would fire the stale one beside the next slide's
     it('notifies once per frame brought in, after a recovery step', () => {
       vi.useFakeTimers();
       const onSlideChange = vi.fn();
@@ -649,6 +821,87 @@ describe('createSlideNavigator', () => {
       navigate(1);
 
       expect(incomingRaw(embed)).toBe(SET[3]);
+    });
+  });
+
+  // A frame the navigator showed that fails gives its slot to the next picture the note holds, and the step after it lands there
+  describe('a slot refilled from the reserve', () => {
+    const SET = [
+      'https://example.com/refill-a.png',
+      'https://example.com/refill-b.png',
+      'https://example.com/refill-c.png',
+    ];
+    const RESERVE = 'app://local/refill-r.png';
+
+    it('shows the picture that took a failed first frame’s slot in its place', () => {
+      const urls = [...SET];
+      const { currImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+        refill: createReserveRefill([RESERVE]),
+      });
+
+      currImg.dispatchEvent(new Event('error'));
+
+      expect(urls).toEqual([RESERVE, SET[1], SET[2]]);
+      expect(heldFrame(currImg)).toBe(RESERVE);
+      expect(onAllFailed).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['forward', 1],
+      ['backward', -1],
+    ] as const)(
+      'lands a %s step on the picture that took the slot of the frame on screen',
+      (_, direction) => {
+        vi.useFakeTimers();
+        const urls = [...SET];
+        const { navigate, embed } = mountNavigator(urls, {
+          signal: controller.signal,
+          onAllFailed,
+        });
+        navigate(1);
+        vi.advanceTimersByTime(300);
+
+        // The preload broken handler refilled the slot of the frame on screen
+        urls[1] = RESERVE;
+        navigate(direction);
+
+        expect(frameRaw(roleElements(embed)!.nextImg)).toBe(RESERVE);
+      }
+    );
+
+    it('moves on from a frame that failed sliding in onto the picture that took its slot', () => {
+      vi.useFakeTimers();
+      const urls = [...SET];
+      const { navigate, embed } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+        refill: createReserveRefill([RESERVE]),
+      });
+
+      navigate(1);
+      roleElements(embed)!.nextImg.dispatchEvent(new Event('error'));
+      expect(urls).toEqual([SET[0], RESERVE, SET[2]]);
+      // The slide finishes, then the move-on steps
+      vi.advanceTimersByTime(350);
+
+      expect(frameRaw(roleElements(embed)!.nextImg)).toBe(RESERVE);
+    });
+
+    it('keeps a mark a mark when the reserve has nothing left', () => {
+      const urls = [...SET];
+      const { currImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+        refill: createReserveRefill([]),
+      });
+
+      currImg.dispatchEvent(new Event('error'));
+
+      expect(urls).toEqual(SET);
+      expect(brokenImageUrls.has(SET[0])).toBe(true);
+      expect(heldFrame(currImg)).toBe(SET[1]);
     });
   });
 
@@ -1000,6 +1253,42 @@ describe('createSlideNavigator', () => {
 
       const isSliding = (el: HTMLImageElement): boolean =>
         /\bmulti-image-(enter|exit)-/.test(el.className);
+
+      // A step that finishes a running slide empties the outgoing element, its next incoming one, and the error that fires must not use up the listener the incoming frame's own failure needs while it waits on a slot
+      it('still moves on from a frame whose wait outlasted a stray error on its element', async () => {
+        vi.stubGlobal('Image', DeferredImage);
+        const urls = ['a', 'b', 'c', 'd', 'e'].map(
+          (tag) => `https://example.com/stray-${tag}.png`
+        );
+        const state = mainWindowPreloadState(
+          urls,
+          controller.signal,
+          detachedBrokenHandler(urls)
+        );
+        const { navigate, nextImg } = mountNavigator(urls, {
+          signal: controller.signal,
+          onAllFailed,
+          preloadState: state,
+        });
+        // Both slots busy, on frames 1 and 2
+        claimPreload(state);
+        expect(DeferredImage.srcs).toEqual([urls[1], urls[2]]);
+
+        navigate(-1);
+        expect(awaitsFrame(nextImg, urls[4])).toBe(true);
+        nextImg.dispatchEvent(new Event('error'));
+
+        DeferredImage.of(urls[1]).settle(true);
+        await flushMicrotasks();
+        expect(heldFrame(nextImg)).toBe(urls[4]);
+
+        DeferredImage.of(urls[4]).settle(false);
+        nextImg.dispatchEvent(new Event('error'));
+        await flushMicrotasks();
+
+        expect(brokenImageUrls.has(urls[4])).toBe(true);
+        expect(nextImg.classList.contains('dynamic-views-hidden')).toBe(true);
+      });
 
       // A duration other than the default, so the due time is pinned to the one handed in
       it('moves on by itself a slide duration plus 50ms after the failure when no step follows it', async () => {

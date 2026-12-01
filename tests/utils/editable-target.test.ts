@@ -5,7 +5,7 @@ import { isEditableKeyTarget } from '../../src/utils/editable-target';
  * A key typed into an editor belongs to the editor: the key-scroll guard does not stamp it, and the hover handler does not turn it into card navigation.
  */
 describe('isEditableKeyTarget', () => {
-  it.each(['input', 'textarea'])('is true for a %s', (tag) => {
+  it.each(['input', 'textarea', 'select'])('is true for a %s', (tag) => {
     expect(isEditableKeyTarget(document.createElement(tag))).toBe(true);
   });
 
@@ -15,10 +15,34 @@ describe('isEditableKeyTarget', () => {
     expect(isEditableKeyTarget(region.createSpan())).toBe(true);
   });
 
-  it('is true inside a CodeMirror editor', () => {
-    const editor = document.createElement('div');
-    editor.className = 'cm-editor';
-    expect(isEditableKeyTarget(editor.createDiv('cm-line'))).toBe(true);
+  it('is true inside a CodeMirror editor, whose content is contenteditable', () => {
+    const line = document
+      .createElement('div')
+      .createDiv('cm-editor')
+      .createDiv({ cls: 'cm-content', attr: { contenteditable: 'true' } })
+      .createDiv('cm-line');
+    expect(isEditableKeyTarget(line)).toBe(true);
+  });
+
+  it('is false inside a contenteditable="false" island in an editable region', () => {
+    const region = document.createElement('div');
+    region.setAttribute('contenteditable', 'true');
+    const island = region.createDiv({ attr: { contenteditable: 'false' } });
+    expect(isEditableKeyTarget(island.createSpan())).toBe(false);
+  });
+
+  it('is false for a card of a base shown in Live Preview, a widget inside the editor', () => {
+    // The chain measured in Live Preview: card → … → .bases-embed → .cm-embed-block[contenteditable=false] → .cm-content[contenteditable=true] → … → .cm-editor
+    const card = document
+      .createElement('div')
+      .createDiv('cm-editor')
+      .createDiv('cm-scroller')
+      .createDiv({ cls: 'cm-content', attr: { contenteditable: 'true' } })
+      .createDiv({ cls: 'cm-embed-block', attr: { contenteditable: 'false' } })
+      .createDiv('bases-embed')
+      .createDiv('dynamic-views-grid')
+      .createDiv('card');
+    expect(isEditableKeyTarget(card)).toBe(false);
   });
 
   it('is false for a card', () => {

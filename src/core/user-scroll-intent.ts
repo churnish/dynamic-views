@@ -15,6 +15,14 @@ export const SCROLL_KEYS = new Set([
   'ArrowDown',
 ]);
 
+/** Input events only a person produces, the pointer half of what counts as user scroll intent beside SCROLL_KEYS. touchmove catches the drag of a finger already down when a watch starts, which raises no touchstart; pointerdown covers scrollbar drag and middle-click autoscroll, neither of which raises wheel, touchstart or keydown. */
+export const USER_SCROLL_INPUT_EVENTS = [
+  'wheel',
+  'touchstart',
+  'touchmove',
+  'pointerdown',
+] as const;
+
 /** Capture phase, so scrollbar drag, wheel and touch are seen before anything downstream can stop the event, and passive, since none of those listeners calls preventDefault. Not the keydown listener's: it listens in the bubble phase, for the reason its own comment gives. */
 const CAPTURE_PASSIVE: AddEventListenerOptions = {
   capture: true,
@@ -37,12 +45,6 @@ export function watchUserScrollIntent(
   scrollEl: HTMLElement,
   onIntent: () => void
 ): () => void {
-  const onWheel = () => fire();
-  const onTouchStart = () => fire();
-  // A finger already down when the watch starts raises no touchstart, so its drag is caught on the first move instead.
-  const onTouchMove = () => fire();
-  // Covers scrollbar drag and middle-click autoscroll, neither of which raises wheel, touchstart or keydown.
-  const onPointerDown = () => fire();
   const onKeydown = (e: KeyboardEvent) => {
     // Card handlers sit on a descendant and run in the target phase, ahead of
     // this bubble-phase listener, calling preventDefault() on the keys they
@@ -59,17 +61,15 @@ export function watchUserScrollIntent(
   }
 
   function dispose(): void {
-    scrollEl.removeEventListener('wheel', onWheel, CAPTURE);
-    scrollEl.removeEventListener('touchstart', onTouchStart, CAPTURE);
-    scrollEl.removeEventListener('touchmove', onTouchMove, CAPTURE);
-    scrollEl.removeEventListener('pointerdown', onPointerDown, CAPTURE);
+    for (const type of USER_SCROLL_INPUT_EVENTS) {
+      scrollEl.removeEventListener(type, fire, CAPTURE);
+    }
     scrollEl.removeEventListener('keydown', onKeydown);
   }
 
-  scrollEl.addEventListener('wheel', onWheel, CAPTURE_PASSIVE);
-  scrollEl.addEventListener('touchstart', onTouchStart, CAPTURE_PASSIVE);
-  scrollEl.addEventListener('touchmove', onTouchMove, CAPTURE_PASSIVE);
-  scrollEl.addEventListener('pointerdown', onPointerDown, CAPTURE_PASSIVE);
+  for (const type of USER_SCROLL_INPUT_EVENTS) {
+    scrollEl.addEventListener(type, fire, CAPTURE_PASSIVE);
+  }
   scrollEl.addEventListener('keydown', onKeydown);
 
   return dispose;

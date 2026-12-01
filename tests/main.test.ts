@@ -28,7 +28,10 @@ import {
 } from '../src/core/content-loader';
 import { invalidateCacheForFile } from '../src/core/image-loader';
 import { rebuildStaleCardViews } from '../src/bases/stale-views';
-import { publishColorScales } from '../src/core/color-scale-probe';
+import {
+  clearColorScales,
+  publishColorScales,
+} from '../src/core/color-scale-probe';
 import { planViewConfigRepair } from '../src/bases/view-config-repair';
 
 vi.mock('../src/core/content-loader', async (importOriginal) => ({
@@ -41,10 +44,11 @@ vi.mock('../src/core/image-loader', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/core/image-loader')>()),
   invalidateCacheForFile: vi.fn(),
 }));
-// The probe reads theme stylesheets jsdom does not have, covered in tests/core/color-scale-probe.test.ts; here the question is only which events republish.
+// The probe reads theme stylesheets jsdom does not have, covered in tests/core/color-scale-probe.test.ts; here the question is only which events publish and clear, and onto which document.
 vi.mock('../src/core/color-scale-probe', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/core/color-scale-probe')>()),
   publishColorScales: vi.fn(),
+  clearColorScales: vi.fn(),
 }));
 // The rebuild walks live workspace internals, covered in tests/bases/stale-views.test.ts; here the question is only when onload triggers it.
 vi.mock('../src/bases/stale-views', () => ({
@@ -57,10 +61,12 @@ vi.mock('../src/core/drag', async (importOriginal) => ({
 }));
 
 type VaultListener = (file: unknown, oldPath?: string) => void;
+type WorkspaceListener = (...args: unknown[]) => void;
 
-/** Everything onload() touches on `app`. The vault stub keeps each listener it is handed, so a test can fire the event itself. */
+/** Everything onload() touches on `app`. The vault and workspace stubs keep each listener they are handed, so a test can fire the event itself. */
 function makeApp() {
   const vaultListeners = new Map<string, VaultListener>();
+  const workspaceListeners = new Map<string, WorkspaceListener>();
   const app = {
     vault: {
       on: vi.fn((name: string, listener: VaultListener) => {
@@ -70,14 +76,17 @@ function makeApp() {
     },
     workspace: {
       layoutReady: false,
-      on: vi.fn(() => ({})),
+      on: vi.fn((name: string, listener: WorkspaceListener) => {
+        workspaceListeners.set(name, listener);
+        return { name };
+      }),
       trigger: vi.fn(),
       onLayoutReady: vi.fn(),
     },
     loadLocalStorage: vi.fn(() => null),
     saveLocalStorage: vi.fn(),
   };
-  return { app, vaultListeners };
+  return { app, vaultListeners, workspaceListeners };
 }
 
 const makeFile = (path: string, extension: string): TFile =>
@@ -155,13 +164,13 @@ describe('onload — vault listeners', () => {
     expect(invalidateImageResultsForFile).toHaveBeenCalledWith(file);
   });
 
-  // An accent change fires no css-change, so without this listener Accent text on a dark-veil card keeps the old accent
+  // An accent change fires no css-change, so without this listener Accent text on a veil card in the other theme (a dark veil in light mode, a light veil in dark mode) keeps the old accent
   it('republishes the color scales when the accent color changes', () => {
     vi.mocked(publishColorScales).mockClear();
 
     vaultListeners.get('config-changed')!('accentColor');
 
-    expect(publishColorScales).toHaveBeenCalledTimes(1);
+    expect(publishColorScales).toHaveBeenCalledExactlyOnceWith(document);
   });
 
   it('does not republish the color scales for another config key', () => {
@@ -170,6 +179,60 @@ describe('onload — vault listeners', () => {
     vaultListeners.get('config-changed')!('focusNewTab');
 
     expect(publishColorScales).not.toHaveBeenCalled();
+  });
+});
+
+// The probe writes the main body only: Obsidian's body mirror carries the values into every popout, whose own stylesheet is still the previous theme's when css-change fires
+describe('onload — color scales', () => {
+  /** Load a plugin into a workspace holding one popout, keeping the workspace listeners onload() registers. */
+  async function loadWithPopout() {
+    const { app, workspaceListeners } = makeApp();
+    const popoutDoc = document.implementation.createHTMLDocument('popout');
+    Object.assign(app.workspace, {
+      floatingSplit: { children: [{ doc: popoutDoc }] },
+    });
+    vi.mocked(publishColorScales).mockClear();
+    vi.mocked(clearColorScales).mockClear();
+    const { default: DynamicViews } =
+      await vi.importActual<typeof import('../main')>('../main.ts');
+    const plugin = new DynamicViews(app as never, {} as never);
+    Object.assign(plugin, {
+      app,
+      addSettingTab: vi.fn(),
+      registerBasesView: vi.fn(() => true),
+    });
+    await plugin.onload();
+    return { plugin, workspaceListeners };
+  }
+
+  afterEach(() => {
+    document.body.className = '';
+    document.body.removeAttribute('style');
+  });
+
+  // Before any view renders, so no card paints the stock fallbacks first
+  it('publishes onto the main document at load', async () => {
+    await loadWithPopout();
+
+    expect(publishColorScales).toHaveBeenCalledExactlyOnceWith(document);
+  });
+
+  // Every theme switch depends on this listener
+  it('republishes onto the main document on css-change', async () => {
+    const { workspaceListeners } = await loadWithPopout();
+    vi.mocked(publishColorScales).mockClear();
+
+    workspaceListeners.get('css-change')!();
+
+    expect(publishColorScales).toHaveBeenCalledExactlyOnceWith(document);
+  });
+
+  it('clears the main document on unload', async () => {
+    const { plugin } = await loadWithPopout();
+
+    plugin.onunload();
+
+    expect(clearColorScales).toHaveBeenCalledExactlyOnceWith(document);
   });
 });
 

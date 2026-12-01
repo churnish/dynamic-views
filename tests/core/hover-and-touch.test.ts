@@ -7,13 +7,17 @@ import {
   canPointerSwipe,
   canPrimaryHover,
   cardReadsHoverScale,
+  endCardHover,
   isHoverPointer,
   isTouchPointer,
   isTouchSynthesizedMouseEvent,
   setInteractSource,
+  setupCardHoverIntent,
   setupHoverIntent,
   setupTouchPress,
+  subscribeCardHoverIntent,
 } from '../../src/core/hover-and-touch';
+import { VIEWER_ACTIVE_CLASS } from '../../src/core/viewer-dismissal';
 import {
   SCRUB_DIRECTION_THRESHOLD,
   SWIPE_PRESS_DEFER_MS,
@@ -179,7 +183,7 @@ describe('setupHoverIntent', () => {
 
   // A pen hovers onto the card (claiming the hover source), touches down and
   // drags off, so its pointerleave carries pressure > 0. isHoverPointer rejects
-  // that, and when the leave was filtered through it the claim was stranded.
+  // that, so a leave filtered through it would strand the claim.
   it('deactivates when a pen that hovered in leaves in contact', () => {
     setupHoverIntent(el, onActivate, onDeactivate, controller.signal);
     fire(el, 'pointerenter', { pointerType: 'pen' });
@@ -220,6 +224,125 @@ describe('setupHoverIntent', () => {
 
     expect(onActivate).toHaveBeenCalledTimes(2);
     expect(onDeactivate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('setupCardHoverIntent', () => {
+  let card: HTMLElement;
+  let controller: AbortController;
+  let calls: string[];
+
+  /** Wires the card's intent with two subscribers, every hook logging into `calls` so their order can be read back. */
+  function wireCard(): void {
+    setupCardHoverIntent(
+      card,
+      {
+        onStart: () => calls.push('start'),
+        onEnd: () => calls.push('end'),
+      },
+      controller.signal
+    );
+    subscribeCardHoverIntent(card, {
+      onActivate: () => calls.push('activate 1'),
+      onDeactivate: () => calls.push('deactivate 1'),
+    });
+    subscribeCardHoverIntent(card, {
+      onActivate: () => calls.push('activate 2'),
+      onDeactivate: () => calls.push('deactivate 2'),
+    });
+  }
+
+  beforeEach(() => {
+    card = document.createElement('div');
+    controller = new AbortController();
+    calls = [];
+  });
+
+  afterEach(() => {
+    controller.abort();
+  });
+
+  it('first hover move after entry claims the hover source, then runs onStart and each subscriber in subscription order', () => {
+    wireCard();
+    fire(card, 'pointerenter');
+    expect(calls).toEqual([]);
+
+    fire(card, 'pointermove');
+    expect(card.classList.contains('interact-hover')).toBe(true);
+    expect(card.classList.contains('interact')).toBe(true);
+    expect(calls).toEqual(['start', 'activate 1', 'activate 2']);
+
+    // Later moves are the same hover session
+    fire(card, 'pointermove');
+    expect(calls).toEqual(['start', 'activate 1', 'activate 2']);
+  });
+
+  it('a hover leave releases the hover source, then runs onEnd and each onDeactivate', () => {
+    wireCard();
+    fire(card, 'pointerenter');
+    fire(card, 'pointermove');
+    calls = [];
+
+    fire(card, 'pointerleave');
+    expect(card.classList.contains('interact-hover')).toBe(false);
+    expect(card.classList.contains('interact')).toBe(false);
+    expect(calls).toEqual(['end', 'deactivate 1', 'deactivate 2']);
+  });
+
+  it('the leave the open image viewer overlay fires ends nothing', () => {
+    wireCard();
+    fire(card, 'pointerenter');
+    fire(card, 'pointermove');
+    calls = [];
+
+    card.classList.add(VIEWER_ACTIVE_CLASS);
+    fire(card, 'pointerleave');
+    expect(card.classList.contains('interact-hover')).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it("a finger's pointer events run nothing", () => {
+    wireCard();
+    touch(card, 'pointerenter');
+    touch(card, 'pointermove');
+    touch(card, 'pointerleave');
+    expect(card.classList.contains('interact-hover')).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it('endCardHover runs the same end as a leave', () => {
+    wireCard();
+    fire(card, 'pointerenter');
+    fire(card, 'pointermove');
+    calls = [];
+
+    endCardHover(card);
+    expect(card.classList.contains('interact-hover')).toBe(false);
+    expect(calls).toEqual(['end', 'deactivate 1', 'deactivate 2']);
+  });
+
+  it('endCardHover on a card with no intent only releases the hover source', () => {
+    setInteractSource(card, 'hover', true);
+    setInteractSource(card, 'press', true);
+
+    endCardHover(card);
+    expect(card.classList.contains('interact-hover')).toBe(false);
+    // The press source is not the hover end's to release
+    expect(card.classList.contains('interact')).toBe(true);
+  });
+
+  it('subscribeCardHoverIntent on a card with no intent takes no subscriber', () => {
+    const onActivate = vi.fn();
+    subscribeCardHoverIntent(card, { onActivate });
+    // Wiring the intent afterwards starts a fresh list, so the earlier subscriber never runs
+    setupCardHoverIntent(
+      card,
+      { onStart: () => {}, onEnd: () => {} },
+      controller.signal
+    );
+    fire(card, 'pointerenter');
+    fire(card, 'pointermove');
+    expect(onActivate).not.toHaveBeenCalled();
   });
 });
 
@@ -488,6 +611,69 @@ describe('setupTouchPress', () => {
       new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' })
     );
     expect(onActivate).toHaveBeenCalledOnce();
+  });
+
+  // A pen is not captured by the card it presses, so one slid off the card and lifted elsewhere sends the card no pointerup
+  it('ends a pen press when that pen leaves the card', () => {
+    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
+    el.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        pointerType: 'pen',
+        pressure: 0.5,
+        pointerId: 7,
+      })
+    );
+    expect(onActivate).toHaveBeenCalledOnce();
+
+    el.dispatchEvent(
+      new PointerEvent('pointerleave', {
+        pointerType: 'pen',
+        pressure: 0.5,
+        pointerId: 7,
+      })
+    );
+    vi.runAllTimers();
+
+    expect(onDeactivate).toHaveBeenCalledOnce();
+  });
+
+  // A drag takes the pen, so its leave and lift never reach the card
+  it('ends a pen press when the press turns into a drag', () => {
+    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
+    el.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        pointerType: 'pen',
+        pressure: 0.5,
+        pointerId: 7,
+      })
+    );
+    expect(onActivate).toHaveBeenCalledOnce();
+
+    el.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    vi.runAllTimers();
+
+    expect(onDeactivate).toHaveBeenCalledOnce();
+  });
+
+  // A trackpad pointer leaving a hybrid device's card says nothing about the finger still pressing it
+  it('keeps a press through another pointer leaving the card', () => {
+    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
+    el.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        pointerType: 'touch',
+        pointerId: 3,
+      })
+    );
+
+    el.dispatchEvent(
+      new PointerEvent('pointerleave', { pointerType: 'mouse', pointerId: 1 })
+    );
+    vi.runAllTimers();
+
+    expect(onDeactivate).not.toHaveBeenCalled();
   });
 
   it('should not activate on mouse pointerdown', () => {

@@ -2,6 +2,7 @@ import {
   isTagProperty,
   isFileProperty,
   isFormulaProperty,
+  isNoteProperty,
   isCreatedTimeProperty,
   isModifiedTimeProperty,
   isFileLinksProperty,
@@ -54,6 +55,21 @@ describe('property-helpers', () => {
       expect(isFormulaProperty('tags')).toBe(false);
       expect(isFormulaProperty('file.name')).toBe(false);
       expect(isFormulaProperty(undefined)).toBe(false);
+    });
+  });
+
+  describe('isNoteProperty', () => {
+    it("returns true for the note's own properties, prefixed or bare", () => {
+      expect(isNoteProperty('note.done')).toBe(true);
+      expect(isNoteProperty('done')).toBe(true);
+    });
+
+    it('returns false for formulas and file properties, which a card cannot write', () => {
+      expect(isNoteProperty('formula.done')).toBe(false);
+      expect(isNoteProperty('file.name')).toBe(false);
+      expect(isNoteProperty('file name')).toBe(false);
+      expect(isNoteProperty('')).toBe(false);
+      expect(isNoteProperty(undefined)).toBe(false);
     });
   });
 
@@ -267,52 +283,64 @@ describe('property-helpers', () => {
   });
 
   describe('computeInvertPairs', () => {
-    const props = (...names: string[]) => names.map((name) => ({ name }));
     const pairsOf = (map: Map<number, number>) => [...map.entries()];
 
     it('pairs an inverted property up with the one before it', () => {
-      expect(
-        pairsOf(computeInvertPairs(props('a', 'b'), new Set(['b'])))
-      ).toEqual([[0, 1]]);
-    });
-
-    // The text preview property ends one pairing run and starts the next
-    it('pairs the first property after the boundary down, never up into it', () => {
-      const list = props('a', 'preview', 'b', 'c');
-      expect(pairsOf(computeInvertPairs(list, new Set(['b'])))).toEqual([
-        [1, 2],
-      ]);
-      expect(pairsOf(computeInvertPairs(list, new Set(['b']), 1))).toEqual([
-        [2, 3],
-      ]);
-    });
-
-    it('leaves the last property before the boundary unpaired when nothing follows it in its run', () => {
-      const list = props('a', 'b', 'preview', 'c');
-      expect(pairsOf(computeInvertPairs(list, new Set(['b']), 2))).toEqual([
+      expect(pairsOf(computeInvertPairs(['a', 'b'], new Set(['b'])))).toEqual([
         [0, 1],
       ]);
-      expect(pairsOf(computeInvertPairs(list, new Set(['c']), 2))).toEqual([]);
     });
 
-    it('never pairs the boundary property itself', () => {
-      expect(
-        pairsOf(
-          computeInvertPairs(
-            props('a', 'preview', 'b'),
-            new Set(['preview']),
-            1
-          )
-        )
-      ).toEqual([]);
+    // A cut (the text preview property, the title) ends one pairing run and starts the next
+    it('pairs the first property after a cut down, never up across it', () => {
+      const list = ['a', 'b', 'c'];
+      expect(pairsOf(computeInvertPairs(list, new Set(['b'])))).toEqual([
+        [0, 1],
+      ]);
+      expect(pairsOf(computeInvertPairs(list, new Set(['b']), [1]))).toEqual([
+        [1, 2],
+      ]);
     });
 
-    it('changes nothing with no boundary', () => {
-      const list = props('a', 'b', 'c', 'd');
+    it('leaves the last property before a cut unpaired when nothing follows it in its run', () => {
+      const list = ['a', 'b', 'c'];
+      expect(pairsOf(computeInvertPairs(list, new Set(['b']), [2]))).toEqual([
+        [0, 1],
+      ]);
+      expect(pairsOf(computeInvertPairs(list, new Set(['c']), [2]))).toEqual(
+        []
+      );
+    });
+
+    it('changes nothing with no cut', () => {
+      const list = ['a', 'b', 'c', 'd'];
       const invert = new Set(['b', 'c']);
-      expect(computeInvertPairs(list, invert, -1)).toEqual(
+      expect(computeInvertPairs(list, invert, [])).toEqual(
         computeInvertPairs(list, invert)
       );
+    });
+
+    it('changes nothing with a cut at 0 or at the end of the list', () => {
+      const list = ['a', 'b', 'c', 'd'];
+      const invert = new Set(['b', 'd']);
+      const uncut = computeInvertPairs(list, invert);
+      expect(computeInvertPairs(list, invert, [0])).toEqual(uncut);
+      expect(computeInvertPairs(list, invert, [list.length])).toEqual(uncut);
+    });
+
+    it('never pairs across either of two cuts', () => {
+      const list = ['a', 'b', 'c', 'd', 'e', 'f'];
+      const cuts = [1, 4];
+      const pairs = computeInvertPairs(list, new Set(list), cuts);
+      expect(pairsOf(pairs)).toEqual([
+        [1, 2],
+        [4, 5],
+      ]);
+      for (const [left, right] of pairs) {
+        for (const cut of cuts) {
+          expect(left < cut && cut <= right).toBe(false);
+        }
+      }
     });
   });
 });

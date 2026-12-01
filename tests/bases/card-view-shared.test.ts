@@ -21,7 +21,9 @@ import {
 } from 'obsidian';
 import {
   CardViewShared,
+  createRevealCatchUp,
   findGroupFirstIndex,
+  type RevealCatchUp,
 } from '../../src/bases/card-view-shared';
 import { DynamicViewsGridView } from '../../src/bases/grid-view';
 import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
@@ -48,8 +50,16 @@ import {
   isKeyboardNavActive,
   setKeyboardNavActive,
 } from '../../src/core/keyboard-nav/focus-state';
-import { CONTENT_HIDDEN_CLASS } from '../../src/core/content-visibility';
+import {
+  CONTENT_HIDDEN_CLASS,
+  markStaleTextPreviewClamp,
+} from '../../src/core/content-visibility';
 import { installFakeRaf } from '../helpers/frame-queue';
+import { PENDING_DELETE_FOCUS_TTL_MS } from '../../src/core/constants';
+import type { VirtualCardRect } from '../../src/core/keyboard-nav';
+import { matchFocusVisible } from '../helpers/scroll-port';
+import { CardViewHarness } from '../helpers/card-view-harness';
+import { StubResizeObserver } from '../helpers/resize-observer';
 import {
   lastRenderedKind,
   recordConfigKind,
@@ -97,10 +107,29 @@ vi.mock('../../src/core/poster', async (importOriginal) => ({
 
 // The settings listener's contract is when it re-runs the gradient pass, not the pass itself, which tests/core/scroll-gradient.test.ts covers.
 const initializeScrollGradients = vi.hoisted(() => vi.fn());
-vi.mock('../../src/core/scroll-gradient', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/core/scroll-gradient')>()),
-  initializeScrollGradients,
-}));
+// Spies over the real passes, so the reveal catch-up's order can be read off them while every other suite keeps their behavior
+const initializeScrollGradientsForCards = vi.hoisted(() => vi.fn());
+vi.mock('../../src/core/scroll-gradient', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../src/core/scroll-gradient')>();
+  initializeScrollGradientsForCards.mockImplementation(
+    actual.initializeScrollGradientsForCards
+  );
+  return {
+    ...actual,
+    initializeScrollGradients,
+    initializeScrollGradientsForCards,
+  };
+});
+const initializeTextPreviewClampForCards = vi.hoisted(() => vi.fn());
+vi.mock('../../src/core/text-preview-dom', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../src/core/text-preview-dom')>();
+  initializeTextPreviewClampForCards.mockImplementation(
+    actual.initializeTextPreviewClampForCards
+  );
+  return { ...actual, initializeTextPreviewClampForCards };
+});
 
 // ---------------------------------------------------------------------------
 // Prototype access + stub
@@ -348,6 +377,85 @@ describe('syncEmbedScrollFade', () => {
 });
 
 // ---------------------------------------------------------------------------
+// bindEmbedChromeMeasure — the drag overlay's chrome offset, measured as a drag enters
+// ---------------------------------------------------------------------------
+
+const bindEmbedChromeMeasure = (
+  CardViewShared.prototype as unknown as {
+    bindEmbedChromeMeasure: (this: unknown) => void;
+  }
+).bindEmbedChromeMeasure;
+
+/** Built on the real prototype, inside an embed wrapper when `embedded`, with registerDomEvent forwarded to the element as the harness does. jsdom lays nothing out, so the wrapper and scroller carry the tops a drag would measure: 48px of chrome. */
+function chromeStub(embedded: boolean) {
+  const embedEl = document.createElement('div');
+  embedEl.className = embedded
+    ? 'internal-embed bases-embed'
+    : 'workspace-leaf';
+  const scrollEl = embedEl.createDiv('bases-view');
+  const card = scrollEl.createDiv('card');
+  vi.spyOn(embedEl, 'getBoundingClientRect').mockReturnValue({
+    top: 100,
+  } as DOMRect);
+  vi.spyOn(scrollEl, 'getBoundingClientRect').mockReturnValue({
+    top: 148,
+  } as DOMRect);
+  const registerDomEvent = vi.fn(
+    (
+      el: EventTarget,
+      type: string,
+      callback: EventListener,
+      options?: AddEventListenerOptions
+    ) => el.addEventListener(type, callback, options)
+  );
+  const view = Object.assign(Object.create(CardViewShared.prototype), {
+    isEmbedded: embedded,
+    scrollEl,
+    registerDomEvent,
+  });
+  return { view, embedEl, scrollEl, card, registerDomEvent };
+}
+
+const embedChromeOf = (el: HTMLElement): string =>
+  el.style.getPropertyValue('--dynamic-views-embed-chrome');
+
+describe('bindEmbedChromeMeasure', () => {
+  // dragenter bubbles from whatever the pointer crosses into, so a drag over a card reaches the scroller
+  it('measures the chrome when a drag enters the view', () => {
+    const { view, embedEl, card } = chromeStub(true);
+    bindEmbedChromeMeasure.call(view);
+
+    expect(embedChromeOf(embedEl)).toBe('');
+    card.dispatchEvent(new Event('dragenter', { bubbles: true }));
+
+    expect(embedChromeOf(embedEl)).toBe('48px');
+  });
+
+  // Obsidian's drag manager registers its dragenter listener on .bases-view first, at construction, and it adds the drop class: the measure must run before it, on a layout that write has not dirtied
+  it('measures before a bubbling dragenter listener registered earlier on the scroller', () => {
+    const { view, embedEl, scrollEl, card } = chromeStub(true);
+    const seenByDragManager: string[] = [];
+    scrollEl.addEventListener('dragenter', () => {
+      seenByDragManager.push(embedChromeOf(embedEl));
+    });
+    bindEmbedChromeMeasure.call(view);
+
+    card.dispatchEvent(new Event('dragenter', { bubbles: true }));
+
+    expect(seenByDragManager).toEqual(['48px']);
+  });
+
+  // The overlay's offset rule and the wrapper measured against exist only in an embed
+  it('registers nothing in a standalone view', () => {
+    const { view, registerDomEvent } = chromeStub(false);
+
+    bindEmbedChromeMeasure.call(view);
+
+    expect(registerDomEvent).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // initFullScreen — which views get a full screen controller
 // ---------------------------------------------------------------------------
 
@@ -456,7 +564,7 @@ describe('handleTemplateToggle', () => {
     }
   ).handleTemplateToggle;
 
-  /** A synthetic `this` holding only what the method reads, with the two private fields seeded as their initialisers would, on a visible pane — the hidden pane has a suite of its own. `withFile: false` is the code-block case. */
+  /** A synthetic `this` holding only what the method reads, with the two private fields seeded as their initializers would, on a visible pane — the hidden pane has a suite of its own. `withFile: false` is the code-block case. */
   function toggleStub(
     initial: Record<string, unknown>,
     options: {
@@ -1046,7 +1154,7 @@ describe('readCurrentSettings — new-view fallback', () => {
           order: ['file.name', 'note.heading'],
         }
       ),
-      // What the read path's property-name map and sort lookup call besides get and getOrder
+      // What the read path's property-name-above map and sort lookup call besides get and getOrder
       { getDisplayName: (id: string) => id, getSort: () => [] }
     );
     return Object.assign(Object.create(CardViewShared.prototype), {
@@ -1207,12 +1315,25 @@ describe('loadCollapsedGroupsForView', () => {
 // Decides whether a changed card set sends the pane to the top: only a change the user made to what the query selects does — a note created or edited into the view keeps the place, as native Bases views do.
 describe('consumeQueryScopeChange', () => {
   type ScopeConfig = { query?: { filters?: unknown }; filters?: unknown };
+  type ScopeView = {
+    config: ScopeConfig;
+    data: object;
+    consumeQueryScopeChange(): boolean;
+  };
   const makeView = (config: ScopeConfig) =>
     Object.assign(Object.create(CardViewShared.prototype), {
       config,
+      data: {},
       lastScopeConfig: null,
       lastFiltersKey: '',
-    }) as { config: ScopeConfig; consumeQueryScopeChange(): boolean };
+      queryScopeChangePending: false,
+      lastScopeData: null,
+    }) as ScopeView;
+  /** A Bases notification: each one brings a new data object. */
+  const notify = (view: ScopeView) => {
+    view.data = {};
+    return view.consumeQueryScopeChange();
+  };
 
   it('counts the first render as changed', () => {
     expect(makeView({}).consumeQueryScopeChange()).toBe(true);
@@ -1221,30 +1342,50 @@ describe('consumeQueryScopeChange', () => {
   it('reports nothing while the config and its filters stay the same', () => {
     const view = makeView({ query: { filters: { rule: 'a' } } });
     view.consumeQueryScopeChange();
-    expect(view.consumeQueryScopeChange()).toBe(false);
+    expect(notify(view)).toBe(false);
   });
 
   it('reports a global filter edit', () => {
     const view = makeView({ query: { filters: { rule: 'a' } } });
     view.consumeQueryScopeChange();
     view.config.query = { filters: { rule: 'b' } };
-    expect(view.consumeQueryScopeChange()).toBe(true);
+    expect(notify(view)).toBe(true);
   });
 
   it('reports a view filter added or removed', () => {
     const view = makeView({});
     view.consumeQueryScopeChange();
     view.config.filters = { rule: 'a' };
-    expect(view.consumeQueryScopeChange()).toBe(true);
+    expect(notify(view)).toBe(true);
     delete view.config.filters;
-    expect(view.consumeQueryScopeChange()).toBe(true);
+    expect(notify(view)).toBe(true);
   });
 
   it('reports a switch to another view, even with the same filters', () => {
     const view = makeView({});
     view.consumeQueryScopeChange();
     view.config = {};
-    expect(view.consumeQueryScopeChange()).toBe(true);
+    expect(notify(view)).toBe(true);
+  });
+
+  // A late config recheck, the trailing throttle or a settings event runs with the new config but the data the last render saw: the change waits for the results Bases computes from the new scope
+  it('keeps a change pending through updates that reuse the previous data', () => {
+    const view = makeView({});
+    view.consumeQueryScopeChange();
+    view.config.filters = { rule: 'a' };
+    expect(view.consumeQueryScopeChange()).toBe(false);
+    expect(view.consumeQueryScopeChange()).toBe(false);
+    expect(notify(view)).toBe(true);
+    expect(notify(view)).toBe(false);
+  });
+
+  it('reports a change once, however many notifications follow', () => {
+    const view = makeView({});
+    view.consumeQueryScopeChange();
+    view.config = {};
+    expect(notify(view)).toBe(true);
+    expect(view.consumeQueryScopeChange()).toBe(false);
+    expect(notify(view)).toBe(false);
   });
 });
 
@@ -1286,7 +1427,7 @@ describe('orderingKey and consumeOrderingChange', () => {
     expect(view.consumeOrderingChange(view.orderingKey())).toBe(true);
   });
 
-  // Unlike the old grouping-only check, a direction flip now moves the key — it
+  // A direction flip moves the key — it
   // rides in the render hash too, so a single-group flip still reaches a render.
   it('reports a group direction flip', () => {
     const view = makeView();
@@ -1397,7 +1538,7 @@ describe('adjacentGroupKeys', () => {
 // ---------------------------------------------------------------------------
 
 /** A manual frame queue standing in for requestAnimationFrame, so each poll of
- *  the settle pass runs only when a test steps it. Honours cancellation. */
+ *  the settle pass runs only when a test steps it. Honors cancellation. */
 function manualFrames() {
   const pending = new Map<number, FrameRequestCallback>();
   let nextId = 1;
@@ -1464,7 +1605,7 @@ interface SettleView {
 }
 
 /** Built on the real prototype so topmostVisibleCardPath, viewTopInset and
- *  focusedCardPath all run. Field initialisers do not, so the settle state the
+ *  focusedCardPath all run. Field initializers do not, so the settle state the
  *  constructor would seed is seeded here. */
 function settleView(): SettleView & { scrollTopValue: () => number } {
   const scrollEl = document.createElement('div');
@@ -1503,6 +1644,9 @@ function settleView(): SettleView & { scrollTopValue: () => number } {
     resizeSettleIntentDispose: null,
     // Nothing visibly focused in these tests — resizeAnchorPath falls through to the DOM read.
     getKeyboardNavContainer: () => null,
+    // No card was ever focused, so recording the top-left card puts the tab stop on it
+    cardNavMemory: { lastFocusedPath: null, hoveredCard: null },
+    cardRenderer: { moveTabStop: vi.fn() },
   }) as SettleView;
   return Object.assign(view, { scrollTopValue: () => scrollTop });
 }
@@ -1632,8 +1776,8 @@ describe('scheduleResizeSettle', () => {
     expect(frames.size).toBe(1);
   });
 
-  // Re-picking each poll followed the drag instead of resisting it: the anchor
-  // scrolled away and a later poll adopted whatever was topmost by then.
+  // Re-picking each poll would follow the drag instead of resisting it: the
+  // anchor scrolls away and a later poll adopts whatever is topmost by then.
   it('holds the anchor chosen for the burst while the layout shifts under it', () => {
     const view = settleView();
     const first = addCard(view, 'first.md', { top: 10, left: 0, height: 100 });
@@ -1752,9 +1896,9 @@ describe('scheduleResizeSettle', () => {
     });
 
     // Per the user, back-and-forth resizes keep one card at the top until the
-    // view scrolls away from it: in Masonry the 1px rule picked a card
-    // overhanging from another column after every landing, and four resizes
-    // pushed the original card 276px down.
+    // view scrolls away from it: in Masonry the 1px rule alone picks a card
+    // overhanging from another column after every landing (measured: four
+    // resizes pushed the original card 276px down).
     describe('the landed anchor', () => {
       function landWithOverhang(): {
         view: ReturnType<typeof settleView>;
@@ -1842,7 +1986,7 @@ describe('scheduleResizeSettle', () => {
   });
 
   // The poll runs every frame of the burst, so a container-wide attribute query
-  // per frame was wasted while the same element stayed mounted.
+  // per frame would be wasted while the same element stays mounted.
   it('queries the anchor element once and re-queries only after it is replaced', () => {
     const view = settleView();
     const card = addCard(view, 'a.md', { top: 10, left: 0, height: 100 });
@@ -2153,6 +2297,143 @@ describe('scheduleResizeSettle', () => {
 });
 
 // ---------------------------------------------------------------------------
+// recordIdleTopLeft — the tab stop stays on the last-focused card while it shows in the pane, else on the top-left card
+// ---------------------------------------------------------------------------
+
+describe('recordIdleTopLeft: the tab stop', () => {
+  // tests/setup.ts installs a CSS stub carrying only supports(); the card query escapes its path
+  const cssGlobal = CSS as unknown as { escape?: (value: string) => string };
+
+  beforeEach(() => {
+    cssGlobal.escape = (value) => value.replace(/["\\]/g, '\\$&');
+  });
+
+  afterEach(() => {
+    delete cssGlobal.escape;
+    document.body.replaceChildren();
+  });
+
+  /** A settle view, its 500px pane at top 0, with a card at the pane's top-left and the last-focused note recorded as `lastFocusedPath`. */
+  function tabStopView(lastFocusedPath: string | null) {
+    const view = settleView();
+    const moveTabStop = vi.fn();
+    Object.assign(view, {
+      cardNavMemory: { lastFocusedPath, hoveredCard: null },
+      cardRenderer: { moveTabStop },
+    });
+    const topLeft = addCard(view, 'top-left.md', {
+      top: 10,
+      left: 0,
+      height: 100,
+    });
+    return { view, moveTabStop, topLeft };
+  }
+
+  it('keeps the stop on the last-focused card while it shows whole inside the pane', () => {
+    const { view, moveTabStop } = tabStopView('focused.md');
+    const focused = addCard(view, 'focused.md', {
+      top: 300,
+      left: 200,
+      height: 100,
+    });
+
+    view.recordIdleTopLeft();
+
+    expect(view.idleTopLeftPath).toBe('top-left.md');
+    expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(focused);
+  });
+
+  // Chromium's focus scroll centers a card that shows only in part: measured, a card 56px above the pane top moved the pane 393px when Tab focused it
+  it('hands the stop to the top-left card when the last-focused card is cut by the pane edge', () => {
+    const { view, moveTabStop, topLeft } = tabStopView('focused.md');
+    addCard(view, 'focused.md', { top: 450, left: 200, height: 100 });
+
+    view.recordIdleTopLeft();
+
+    expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(topLeft);
+  });
+
+  it('skips a top-left card the pane top cuts for the first card that shows whole', () => {
+    const view = settleView();
+    const moveTabStop = vi.fn();
+    Object.assign(view, {
+      cardNavMemory: { lastFocusedPath: null, hoveredCard: null },
+      cardRenderer: { moveTabStop },
+    });
+    addCard(view, 'cut.md', { top: -56, left: 0, height: 100 });
+    const whole = addCard(view, 'whole.md', { top: 60, left: 0, height: 100 });
+
+    view.recordIdleTopLeft();
+
+    expect(view.idleTopLeftPath).toBe('cut.md');
+    expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(whole);
+  });
+
+  // Cards taller than the pane: Chromium scrolls a card that covers the pane not at all, and one showing a sliver a long way
+  it('takes the card that shows most when no card shows whole', () => {
+    const view = settleView();
+    const moveTabStop = vi.fn();
+    Object.assign(view, {
+      cardNavMemory: { lastFocusedPath: null, hoveredCard: null },
+      cardRenderer: { moveTabStop },
+    });
+    addCard(view, 'sliver.md', { top: -895, left: 0, height: 900 });
+    const covering = addCard(view, 'covering.md', {
+      top: 15,
+      left: 0,
+      height: 900,
+    });
+
+    view.recordIdleTopLeft();
+
+    expect(view.idleTopLeftPath).toBe('sliver.md');
+    expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(covering);
+  });
+
+  // Tab would focus a card above the pane, and the browser's focus scroll would throw the pane back to it
+  it('hands the stop to the top-left card once the last-focused card has scrolled out of the pane', () => {
+    const { view, moveTabStop, topLeft } = tabStopView('focused.md');
+    addCard(view, 'focused.md', { top: -900, left: 0, height: 100 });
+
+    view.recordIdleTopLeft();
+
+    expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(topLeft);
+  });
+
+  it('hands the stop to the top-left card when the last-focused card is content-hidden', () => {
+    const { view, moveTabStop, topLeft } = tabStopView('focused.md');
+    const focused = addCard(view, 'focused.md', {
+      top: 300,
+      left: 0,
+      height: 100,
+    });
+    focused.classList.add(CONTENT_HIDDEN_CLASS);
+
+    view.recordIdleTopLeft();
+
+    expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(topLeft);
+  });
+
+  // A full render that left the note's card unmounted, or dropped the note from the results
+  it('hands the stop to the top-left card when no card renders the last-focused note', () => {
+    const { view, moveTabStop, topLeft } = tabStopView('gone.md');
+
+    view.recordIdleTopLeft();
+
+    expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(topLeft);
+  });
+
+  it('puts a stop no card has taken focus on onto the top-left card', () => {
+    const { view, moveTabStop, topLeft } = tabStopView(null);
+    addCard(view, 'above.md', { top: -900, left: 0, height: 100 });
+
+    view.recordIdleTopLeft();
+
+    expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(topLeft);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // visiblyFocusedCardPath — DOM focus gated on the ring actually showing
 // ---------------------------------------------------------------------------
 
@@ -2348,28 +2629,6 @@ describe('resizeAnchorPath', () => {
 // Hidden pane and the reveal watch
 // ---------------------------------------------------------------------------
 
-/** jsdom has no ResizeObserver; this one records its callback so tests deliver entries by hand. */
-class StubResizeObserver {
-  static instances: StubResizeObserver[] = [];
-  observed: Element[] = [];
-  disconnected = false;
-  constructor(public callback: (entries: ResizeObserverEntry[]) => void) {
-    StubResizeObserver.instances.push(this);
-  }
-  observe(el: Element): void {
-    this.observed.push(el);
-  }
-  unobserve(): void {}
-  disconnect(): void {
-    this.disconnected = true;
-  }
-  deliver(width: number, height: number): void {
-    this.callback([
-      { contentRect: { width, height } } as unknown as ResizeObserverEntry,
-    ]);
-  }
-}
-
 interface RevealView {
   scrollEl: HTMLElement;
   containerEl: HTMLElement;
@@ -2392,6 +2651,56 @@ function revealView(pane: { width: number; height: number }): RevealView {
     hiddenRenderRevealObserver: null,
   }) as RevealView;
 }
+
+// A render skipped while the pane was hidden replays at the reveal. Forcing it to a full render would rebuild every card on every tab return, even after an update that changed nothing
+describe('replayHiddenRender', () => {
+  const makeView = (cardCount: number) => {
+    const view = Object.assign(Object.create(CardViewShared.prototype), {
+      pendingHiddenRender: true,
+      pendingRevealCssChanges: new Set(['cardTitleFontSize']),
+      lastDataUpdateTime: { value: 1234 },
+      virtualItems: Array.from({ length: cardCount }, () => ({})),
+      invalidateRender: vi.fn(),
+      flushRevealCssChanges: vi.fn(),
+      onDataUpdated: vi.fn(),
+    }) as {
+      pendingHiddenRender: boolean;
+      pendingRevealCssChanges: Set<string> | null;
+      lastDataUpdateTime: { value: number };
+      invalidateRender: ReturnType<typeof vi.fn>;
+      flushRevealCssChanges: ReturnType<typeof vi.fn>;
+      onDataUpdated: ReturnType<typeof vi.fn>;
+      replayHiddenRender(keepsLayout: boolean): void;
+    };
+    return view;
+  };
+
+  it('lets the update choose its path when the cards keep their layout', () => {
+    const view = makeView(3);
+    view.replayHiddenRender(true);
+    expect(view.invalidateRender).not.toHaveBeenCalled();
+    expect(view.flushRevealCssChanges).toHaveBeenCalledTimes(1);
+    expect(view.pendingHiddenRender).toBe(false);
+    expect(view.lastDataUpdateTime.value).toBe(0);
+    expect(view.onDataUpdated).toHaveBeenCalledTimes(1);
+  });
+
+  it('forces a full render at another width', () => {
+    const view = makeView(3);
+    view.replayHiddenRender(false);
+    expect(view.invalidateRender).toHaveBeenCalledTimes(1);
+    expect(view.flushRevealCssChanges).not.toHaveBeenCalled();
+    expect(view.pendingRevealCssChanges).toBeNull();
+    expect(view.onDataUpdated).toHaveBeenCalledTimes(1);
+  });
+
+  it('forces a full render when the pane has no cards yet', () => {
+    const view = makeView(0);
+    view.replayHiddenRender(true);
+    expect(view.invalidateRender).toHaveBeenCalledTimes(1);
+    expect(view.pendingRevealCssChanges).toBeNull();
+  });
+});
 
 describe('isPaneHidden', () => {
   it('is false for a pane with any height', () => {
@@ -2723,11 +3032,12 @@ describe('runPosterReclipPass', () => {
 describe('restoreFocusAfterDelete', () => {
   interface RestoreStub {
     scrollEl: { scrollTop: number };
+    virtualItems: VirtualItem[];
     virtualItemsByGroup: Map<string | undefined, { index: number }[]>;
     resolveInGroupSuccessor: Mock;
     getKeyboardNavContainer: Mock;
     mountVirtualItemByIndex: Mock;
-    deferredDeleteFocus: HTMLElement | null;
+    deferredDeleteFocus: { el: HTMLElement; path: string } | null;
   }
 
   const restoreFocusAfterDelete = (
@@ -2751,36 +3061,63 @@ describe('restoreFocusAfterDelete', () => {
     settled: true,
   };
 
+  /** A prototype stub over six items, the successor's note at index 5. */
   function restoreStub(): RestoreStub {
-    return {
+    return Object.assign(Object.create(CardViewShared.prototype), {
       scrollEl: { scrollTop: 0 },
+      virtualItems: Array.from(
+        { length: 6 },
+        (_, index) =>
+          ({
+            index,
+            el: null,
+            cardData: { path: index === 5 ? 'successor.md' : `${index}.md` },
+          }) as unknown as VirtualItem
+      ),
       virtualItemsByGroup: new Map(),
       resolveInGroupSuccessor: vi.fn(),
       getKeyboardNavContainer: vi.fn(() => null),
       mountVirtualItemByIndex: vi.fn(() => null),
       deferredDeleteFocus: null,
-    };
+      lastRenderedSettings: null,
+    }) as RestoreStub;
   }
 
   const focusDeferredDeleteSuccessor = (
     CardViewShared.prototype as unknown as {
-      focusDeferredDeleteSuccessor: (this: {
-        deferredDeleteFocus: HTMLElement | null;
-      }) => void;
+      focusDeferredDeleteSuccessor: (this: RestoreStub) => void;
     }
   ).focusDeferredDeleteSuccessor;
 
-  /** A focusable card in the document, returned as the successor the mount hook yields. */
-  function stubSuccessor(view: RestoreStub): HTMLElement {
+  /** A focusable card in `parent`, returned as the successor the mount hook yields. */
+  function stubSuccessor(
+    view: RestoreStub,
+    parent: HTMLElement = document.body
+  ): HTMLElement {
     const card = document.createElement('div');
     card.className = 'card';
     card.tabIndex = -1;
-    document.body.appendChild(card);
+    card.dataset.path = 'successor.md';
+    parent.appendChild(card);
     view.virtualItemsByGroup.set(PENDING.groupKey, [{ index: 5 }]);
     view.resolveInGroupSuccessor.mockReturnValue(5);
     view.mountVirtualItemByIndex.mockReturnValue(card);
     return card;
   }
+
+  /** A keyboard-nav container with its focus listeners, as bindKeyboardNavContainer sets one up, made the stub's. */
+  function navContainer(view: RestoreStub): HTMLElement {
+    const container = document.body.appendChild(document.createElement('div'));
+    cleanups.push(initializeContainerFocus(container));
+    view.getKeyboardNavContainer.mockReturnValue(container);
+    return container;
+  }
+
+  const cleanups: (() => void)[] = [];
+  afterEach(() => {
+    for (const cleanup of cleanups.splice(0)) cleanup();
+    document.body.replaceChildren();
+  });
 
   it("asks the subclass's in-group rule when the group still has cards", () => {
     const view = restoreStub();
@@ -2833,6 +3170,22 @@ describe('restoreFocusAfterDelete', () => {
   });
 
   // Obsidian's unlinked-attachment question opens before the delete's render and holds the keyboard until it closes
+  // Invariant 10: after keyboard input a script focus matches :focus-visible, so focusing before the no-fade activation would start the fade through handleFocusin
+  it('switches the ring on before focusing the successor, so it shows without the fade', () => {
+    const view = restoreStub();
+    const container = navContainer(view);
+    const card = stubSuccessor(view, container);
+    matchFocusVisible(card);
+
+    restoreFocusAfterDelete.call(view, PENDING);
+
+    expect(document.activeElement).toBe(card);
+    expect(isKeyboardNavActive(container)).toBe(true);
+    expect(
+      container.classList.contains('dynamic-views-keyboard-nav-fading')
+    ).toBe(false);
+  });
+
   it('holds the ring on the successor without taking focus while the prompt is still open', () => {
     const view = restoreStub();
     const card = stubSuccessor(view);
@@ -2841,7 +3194,10 @@ describe('restoreFocusAfterDelete', () => {
 
     expect(document.activeElement).not.toBe(card);
     expect(card.classList.contains('dynamic-views-ring-held')).toBe(true);
-    expect(view.deferredDeleteFocus).toBe(card);
+    expect(view.deferredDeleteFocus).toEqual({
+      el: card,
+      path: 'successor.md',
+    });
     card.remove();
   });
 
@@ -2858,15 +3214,43 @@ describe('restoreFocusAfterDelete', () => {
     card.remove();
   });
 
-  it('drops the held ring without focusing a successor a later render detached', () => {
+  // A full render landing while the attachment prompt is open replaces the held card, captures no focus (it sits in the prompt) and starts its new container with the ring off
+  it("focuses the successor's new card, ring on without the fade, once a later render replaced the held one", () => {
     const view = restoreStub();
     const card = stubSuccessor(view);
     restoreFocusAfterDelete.call(view, { ...PENDING, settled: false });
     card.remove();
+    const container = navContainer(view);
+    const fresh = container.appendChild(document.createElement('div'));
+    fresh.className = 'card';
+    fresh.tabIndex = -1;
+    matchFocusVisible(fresh);
+    view.mountVirtualItemByIndex.mockReset().mockReturnValue(fresh);
 
     focusDeferredDeleteSuccessor.call(view);
 
-    expect(document.activeElement).not.toBe(card);
+    expect(view.mountVirtualItemByIndex).toHaveBeenCalledWith(5);
+    expect(document.activeElement).toBe(fresh);
+    expect(isKeyboardNavActive(container)).toBe(true);
+    expect(
+      container.classList.contains('dynamic-views-keyboard-nav-fading')
+    ).toBe(false);
+    expect(card.classList.contains('dynamic-views-ring-held')).toBe(false);
+    expect(view.deferredDeleteFocus).toBeNull();
+  });
+
+  it('drops the held ring and focuses nothing when the replaced successor left the view', () => {
+    const view = restoreStub();
+    const card = stubSuccessor(view);
+    restoreFocusAfterDelete.call(view, { ...PENDING, settled: false });
+    card.remove();
+    view.virtualItems = [];
+    view.mountVirtualItemByIndex.mockReset();
+
+    focusDeferredDeleteSuccessor.call(view);
+
+    expect(view.mountVirtualItemByIndex).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
     expect(card.classList.contains('dynamic-views-ring-held')).toBe(false);
     expect(view.deferredDeleteFocus).toBeNull();
   });
@@ -2912,14 +3296,6 @@ describe('card focus restore after a redraw', () => {
     return feed;
   }
 
-  /** Delegates every selector but :focus-visible, which jsdom never matches, to the element's own matches. */
-  function forceFocusVisible(el: HTMLElement): void {
-    const matches = el.matches.bind(el);
-    vi.spyOn(el, 'matches').mockImplementation(
-      (selector: string) => selector === ':focus-visible' || matches(selector)
-    );
-  }
-
   /** A view showing one card for a.md, with stand-ins for the two redraws that replace it. */
   function redrawHarness() {
     const root = document.body.appendChild(document.createElement('div'));
@@ -2933,7 +3309,8 @@ describe('card focus restore after a redraw', () => {
     const view = Object.assign(Object.create(CardViewShared.prototype), {
       containerEl: root,
       virtualItems: [item],
-      mountVirtualItemByIndex: vi.fn(() => null),
+      // As both views': a mounted item's card comes straight back
+      mountVirtualItemByIndex: vi.fn(() => item.el),
       getKeyboardNavContainer: () => feed,
     }) as RedrawFocusView;
     return {
@@ -2967,7 +3344,7 @@ describe('card focus restore after a redraw', () => {
 
     const fresh = h.fullRender();
     // As after keyboard input, so a focus made before the activation would start the fade through handleFocusin
-    forceFocusVisible(fresh);
+    matchFocusVisible(fresh);
     expect(document.activeElement).toBe(document.body);
     h.view.restoreCardFocus(snapshot);
 
@@ -3017,7 +3394,7 @@ describe('card focus restore after a redraw', () => {
     const h = redrawHarness();
     const box = h.card.querySelectorAll('input')[0];
     box.focus();
-    forceFocusVisible(box);
+    matchFocusVisible(box);
     const snapshot = h.view.captureCardFocus();
 
     const freshBox = h.replaceCard().querySelectorAll('input')[0];
@@ -3066,7 +3443,7 @@ describe('card focus restore after a redraw', () => {
     const snapshot = h.view.captureCardFocus();
 
     const fresh = h.fullRender();
-    forceFocusVisible(fresh);
+    matchFocusVisible(fresh);
     let litOnFocus = false;
     h.feed().addEventListener('focusin', () => {
       litOnFocus = isKeyboardNavActive(h.feed());
@@ -3640,6 +4017,426 @@ describe('pending delete expiry', () => {
     expiryProto.clearPendingDeleteFocus.call(view);
 
     expect(popout.timers.size + vi.getTimerCount()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The pending delete record — recorded at the keypress, settled with the prompt, consumed by its render
+// ---------------------------------------------------------------------------
+
+describe('pending delete record lifecycle', () => {
+  interface RecordStub {
+    scrollEl: { scrollTop: number };
+    data: { groupedData: { hasKey(): boolean; key?: unknown }[] };
+    virtualItems: VirtualItem[];
+    pendingDeleteFocus: PendingDeleteFocus | null;
+    pendingDeleteExpiry: number | undefined;
+    deferredDeleteFocus: { el: HTMLElement; path: string } | null;
+    restoreFocusAfterDelete: Mock;
+  }
+
+  const lifecycle = CardViewShared.prototype as unknown as {
+    recordPendingDeleteFocus: (this: RecordStub, path: string | null) => void;
+    expirePendingDeleteFocus: (this: RecordStub, path: string) => void;
+    deleteRenderFor: (
+      this: RecordStub,
+      allEntries: readonly BasesEntry[]
+    ) => PendingDeleteFocus | null;
+    consumeDeleteRender: (
+      this: RecordStub,
+      pending: PendingDeleteFocus
+    ) => void;
+  };
+
+  const group = (key: string) => ({ hasKey: () => true, key });
+
+  /** Three groups, the deleted note b.md the second of two in Nonfiction. */
+  function recordStub(): RecordStub {
+    const item = (
+      index: number,
+      path: string,
+      groupKey: string,
+      x: number,
+      y: number
+    ) =>
+      ({
+        index,
+        el: null,
+        cardData: { path },
+        groupKey,
+        x,
+        y,
+      }) as unknown as VirtualItem;
+    return Object.assign(Object.create(CardViewShared.prototype), {
+      scrollEl: { scrollTop: 340 },
+      data: {
+        groupedData: [group('Fiction'), group('Nonfiction'), group('Poetry')],
+      },
+      virtualItems: [
+        item(0, 'a.md', 'Fiction', 0, 0),
+        item(1, 'b.md', 'Nonfiction', 0, 0),
+        item(2, 'c.md', 'Nonfiction', 300, 120),
+        item(3, 'd.md', 'Poetry', 0, 0),
+      ],
+      pendingDeleteFocus: null,
+      pendingDeleteExpiry: undefined,
+      deferredDeleteFocus: null,
+      restoreFocusAfterDelete: vi.fn(),
+    }) as RecordStub;
+  }
+
+  const entries = (...paths: string[]) =>
+    paths.map((path) => ({ file: { path } }) as unknown as BasesEntry);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.replaceChildren();
+  });
+
+  it("records where the card sat: its index, group, the neighboring groups nearest first, group-local position and the pane's scroll", () => {
+    const view = recordStub();
+
+    lifecycle.recordPendingDeleteFocus.call(view, 'c.md');
+
+    expect(view.pendingDeleteFocus).toEqual({
+      path: 'c.md',
+      index: 2,
+      groupKey: 'Nonfiction',
+      groupsBelow: ['Poetry'],
+      groupsAbove: ['Fiction'],
+      x: 300,
+      y: 120,
+      scrollTop: 340,
+      settled: false,
+    });
+  });
+
+  it('records nothing for a path no item renders', () => {
+    const view = recordStub();
+
+    lifecycle.recordPendingDeleteFocus.call(view, 'gone.md');
+
+    expect(view.pendingDeleteFocus).toBeNull();
+  });
+
+  it('an abandoned delete focuses a successor its render held back, then clears the record', () => {
+    const view = recordStub();
+    lifecycle.recordPendingDeleteFocus.call(view, 'c.md');
+    const held = document.body.appendChild(document.createElement('div'));
+    held.tabIndex = -1;
+    held.classList.add('dynamic-views-ring-held');
+    view.deferredDeleteFocus = { el: held, path: 'b.md' };
+
+    lifecycle.recordPendingDeleteFocus.call(view, null);
+
+    expect(document.activeElement).toBe(held);
+    expect(held.classList.contains('dynamic-views-ring-held')).toBe(false);
+    expect(view.deferredDeleteFocus).toBeNull();
+    expect(view.pendingDeleteFocus).toBeNull();
+  });
+
+  it('settling marks the record and drops it once the expiry runs out', () => {
+    const view = recordStub();
+    lifecycle.recordPendingDeleteFocus.call(view, 'c.md');
+
+    lifecycle.expirePendingDeleteFocus.call(view, 'c.md');
+
+    expect(view.pendingDeleteFocus?.settled).toBe(true);
+    vi.advanceTimersByTime(PENDING_DELETE_FOCUS_TTL_MS - 1);
+    expect(view.pendingDeleteFocus).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(view.pendingDeleteFocus).toBeNull();
+  });
+
+  it("another path's settle leaves the record unsettled and arms no expiry", () => {
+    const view = recordStub();
+    lifecycle.recordPendingDeleteFocus.call(view, 'c.md');
+
+    lifecycle.expirePendingDeleteFocus.call(view, 'a.md');
+
+    expect(view.pendingDeleteFocus?.settled).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("an expiry drops only its own record, never a later delete's", () => {
+    const view = recordStub();
+    lifecycle.recordPendingDeleteFocus.call(view, 'c.md');
+    lifecycle.expirePendingDeleteFocus.call(view, 'c.md');
+    lifecycle.recordPendingDeleteFocus.call(view, 'a.md');
+    const later = view.pendingDeleteFocus;
+
+    vi.advanceTimersByTime(PENDING_DELETE_FOCUS_TTL_MS);
+
+    expect(view.pendingDeleteFocus).toBe(later);
+  });
+
+  it('a render whose full result lost the path is the delete render, whatever the rendered window holds', () => {
+    const view = recordStub();
+    lifecycle.recordPendingDeleteFocus.call(view, 'c.md');
+
+    expect(
+      lifecycle.deleteRenderFor.call(view, entries('a.md', 'b.md', 'd.md'))
+    ).toBe(view.pendingDeleteFocus);
+  });
+
+  // virtualItems holds only the rendered window, so the full result is the only sound test
+  it('a render whose full result still holds the path is not, though no item renders it', () => {
+    const view = recordStub();
+    lifecycle.recordPendingDeleteFocus.call(view, 'c.md');
+    view.virtualItems = [];
+
+    expect(
+      lifecycle.deleteRenderFor.call(view, entries('a.md', 'c.md'))
+    ).toBeNull();
+  });
+
+  it('no render is a delete render while no delete is waiting', () => {
+    expect(lifecycle.deleteRenderFor.call(recordStub(), entries())).toBeNull();
+  });
+
+  it('consuming restores focus for its record and retires it', () => {
+    const view = recordStub();
+    lifecycle.recordPendingDeleteFocus.call(view, 'c.md');
+    const record = view.pendingDeleteFocus!;
+
+    lifecycle.consumeDeleteRender.call(view, record);
+
+    expect(view.restoreFocusAfterDelete).toHaveBeenCalledWith(record);
+    expect(view.pendingDeleteFocus).toBeNull();
+  });
+
+  it("consuming leaves a later delete's record alone", () => {
+    const view = recordStub();
+    lifecycle.recordPendingDeleteFocus.call(view, 'c.md');
+    const record = view.pendingDeleteFocus!;
+    lifecycle.recordPendingDeleteFocus.call(view, 'a.md');
+    const later = view.pendingDeleteFocus;
+
+    lifecycle.consumeDeleteRender.call(view, record);
+
+    expect(view.restoreFocusAfterDelete).toHaveBeenCalledWith(record);
+    expect(view.pendingDeleteFocus).toBe(later);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// getVirtualRects — the navigation input built from the view's items
+// ---------------------------------------------------------------------------
+
+describe('getVirtualRects', () => {
+  interface RectsStub {
+    virtualItems: VirtualItem[];
+    cachedGroupOffsets: Map<string | undefined, number>;
+    groupOffsetsDirty: boolean;
+    groupContainers: Map<string | undefined, HTMLElement>;
+    scrollEl: HTMLElement;
+    getVirtualRects(): readonly VirtualCardRect[];
+  }
+
+  const item = (
+    index: number,
+    groupKey: string | undefined,
+    y: number,
+    el: HTMLElement | null = null
+  ) =>
+    ({
+      index,
+      groupKey,
+      x: index * 10,
+      y,
+      width: 100,
+      height: 80,
+      el,
+    }) as unknown as VirtualItem;
+
+  function rectsStub(
+    grouped: boolean,
+    virtualItems: VirtualItem[],
+    offsets: [string | undefined, number][] = []
+  ): RectsStub {
+    const view = Object.assign(Object.create(CardViewShared.prototype), {
+      virtualItems,
+      cachedGroupOffsets: new Map(offsets),
+      groupOffsetsDirty: false,
+      groupContainers: new Map(),
+      scrollEl: document.createElement('div'),
+      navigationRects: [],
+      navigationGroupOrdinals: new Map(),
+    }) as RectsStub;
+    // A getter on the prototype, read off the config and data, which no test here needs
+    Object.defineProperty(view, 'isGrouped', { value: grouped });
+    return view;
+  }
+
+  it('numbers groups by first appearance, the no-value group among them, and lifts each y by its group offset', () => {
+    const el = document.createElement('div');
+    const view = rectsStub(
+      true,
+      [
+        item(0, 'Fiction', 0, el),
+        item(1, 'Fiction', 100),
+        item(2, undefined, 0),
+        item(3, 'Poetry', 20),
+      ],
+      [
+        ['Fiction', 40],
+        [undefined, 500],
+        ['Poetry', 900],
+      ]
+    );
+
+    const rects = view.getVirtualRects();
+
+    expect(rects.map((r) => r.group)).toEqual([0, 0, 1, 2]);
+    expect(rects.map((r) => r.top)).toEqual([40, 140, 500, 920]);
+    expect(rects.map((r) => r.index)).toEqual([0, 1, 2, 3]);
+    expect(rects[0]).toMatchObject({
+      el,
+      left: 0,
+      bottom: 120,
+      centerX: 50,
+      centerY: 80,
+    });
+  });
+
+  it('leaves every group undefined in an ungrouped view, which has nothing to walk into', () => {
+    const view = rectsStub(
+      false,
+      [item(0, undefined, 0), item(1, undefined, 90)],
+      [[undefined, 12]]
+    );
+
+    const rects = view.getVirtualRects();
+
+    expect(rects.map((r) => r.group)).toEqual([undefined, undefined]);
+    expect(rects.map((r) => r.top)).toEqual([12, 102]);
+  });
+
+  // Masonry leaves offsets dirty after a layout until the first user scroll, and a press then would land on offsets from before it
+  it('reads dirty offsets again before building, and clears the flag', () => {
+    const view = rectsStub(
+      true,
+      [item(0, 'A', 0), item(1, 'B', 10)],
+      [
+        ['A', 0],
+        ['B', 100],
+      ]
+    );
+    view.groupOffsetsDirty = true;
+    const container = (top: number) => {
+      const el = document.body.appendChild(document.createElement('div'));
+      el.getBoundingClientRect = () => ({ top }) as DOMRect;
+      return el;
+    };
+    view.groupContainers.set('A', container(-50));
+    view.groupContainers.set('B', container(350));
+    view.scrollEl.getBoundingClientRect = () => ({ top: -50 }) as DOMRect;
+    view.scrollEl.scrollTop = 200;
+
+    const rects = view.getVirtualRects();
+
+    expect(rects.map((r) => r.top)).toEqual([200, 610]);
+    expect(view.groupOffsetsDirty).toBe(false);
+    document.body.replaceChildren();
+  });
+
+  it('reads no layout while the offsets are current', () => {
+    const view = rectsStub(true, [item(0, 'A', 0)], [['A', 0]]);
+    const container = document.body.appendChild(document.createElement('div'));
+    const read = vi.spyOn(container, 'getBoundingClientRect');
+    view.groupContainers.set('A', container);
+
+    view.getVirtualRects();
+
+    expect(read).not.toHaveBeenCalled();
+    document.body.replaceChildren();
+  });
+
+  it('overwrites one array and its rects in place, following the item count', () => {
+    const view = rectsStub(false, [
+      item(0, undefined, 0),
+      item(1, undefined, 90),
+    ]);
+    const first = view.getVirtualRects();
+    const firstRect = first[0];
+
+    view.virtualItems = [item(0, undefined, 30)];
+    const shrunk = view.getVirtualRects();
+    expect(shrunk).toBe(first);
+    expect(shrunk).toHaveLength(1);
+    expect(shrunk[0]).toBe(firstRect);
+    expect(shrunk[0].top).toBe(30);
+
+    view.virtualItems = [0, 1, 2].map((i) => item(i, undefined, i * 90));
+    const grown = view.getVirtualRects();
+    expect(grown).toBe(first);
+    expect(grown.map((r) => r.top)).toEqual([0, 90, 180]);
+  });
+});
+
+describe('currentIndexOf', () => {
+  const item = (index: number, el: HTMLElement | null) =>
+    ({ index, el }) as VirtualItem;
+
+  function harness(): CardViewHarness {
+    const scrollEl = document.createElement('div');
+    return new CardViewHarness(
+      scrollEl,
+      scrollEl.appendChild(document.createElement('div'))
+    );
+  }
+
+  it('reads the index a group collapse renumbered the card to, not the one it rendered at', () => {
+    const view = harness();
+    const card = document.createElement('div');
+    view.setItems([item(0, null), item(1, card)]);
+
+    expect(view.indexOf(card, 4)).toBe(1);
+  });
+
+  it('keeps the rendered index while it still names the card', () => {
+    const view = harness();
+    const card = document.createElement('div');
+    view.setItems([item(0, null), item(1, card)]);
+
+    expect(view.indexOf(card, 1)).toBe(1);
+  });
+
+  it('finds nothing for a card no item renders', () => {
+    const view = harness();
+    view.setItems([item(0, null)]);
+
+    expect(view.indexOf(document.createElement('div'), 0)).toBeUndefined();
+  });
+});
+
+describe('bindKeyboardNavContainer', () => {
+  it('makes the new container the keyboard-nav container and forgets the hovered card the old one held', () => {
+    const view = Object.assign(Object.create(CardViewShared.prototype), {
+      cardNavMemory: {
+        lastFocusedPath: null,
+        hoveredCard: document.createElement('div'),
+      },
+      cardContainerRef: { current: null },
+      keyboardNav: null,
+      focusCleanup: null,
+    }) as {
+      cardNavMemory: { hoveredCard: HTMLElement | null };
+      cardContainerRef: { current: HTMLElement | null };
+      focusCleanup: (() => void) | null;
+      bindKeyboardNavContainer(el: HTMLElement): void;
+    };
+    const container = document.createElement('div');
+
+    view.bindKeyboardNavContainer(container);
+
+    expect(view.cardContainerRef.current).toBe(container);
+    expect(view.cardNavMemory.hoveredCard).toBeNull();
+    view.focusCleanup?.();
   });
 });
 
@@ -4529,5 +5326,78 @@ describe('shuffle', () => {
     view.shuffledOrder = [];
     view.shuffledOrder = [];
     expect(view.shuffleGeneration).toBe(2);
+  });
+});
+
+// The clamp rewrites a poster's paragraph budget, which the clip reads, so a card a hidden clamp pass skipped is clamped first at its reveal
+describe('CardViewShared reveal catch-up — text preview clamp', () => {
+  const shared = CardViewShared.prototype as unknown as {
+    unhideCard: (el: HTMLElement, revealed: RevealCatchUp) => void;
+    clearContentHidden: (el: HTMLElement) => void;
+    catchUpRevealedPasses: (revealed: RevealCatchUp) => void;
+  };
+
+  /** A clippable poster card: clippable only under poster-static while it keeps its poster. */
+  function posterCard(): HTMLElement {
+    const host = document.body.createDiv('poster-static');
+    return host.createDiv('card image-format-poster has-poster');
+  }
+
+  beforeEach(() => {
+    initializeTextPreviewClampForCards.mockClear();
+    initializeScrollGradientsForCards.mockClear();
+    clipPosterStaticOverflowBatch.mockClear();
+  });
+
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it('queues a card a clamp pass skipped while it was hidden', () => {
+    const card = posterCard();
+    card.classList.add(CONTENT_HIDDEN_CLASS);
+    markStaleTextPreviewClamp(card);
+    const revealed = createRevealCatchUp();
+
+    shared.unhideCard.call(shared, card, revealed);
+
+    expect(revealed.clamps).toEqual([card]);
+  });
+
+  it('clamps first, ahead of the row fades and the poster clip', () => {
+    const card = posterCard();
+
+    shared.catchUpRevealedPasses.call(shared, {
+      ...createRevealCatchUp(),
+      clamps: [card],
+      gradients: [card],
+      posterClips: [card],
+    });
+
+    expect(initializeTextPreviewClampForCards).toHaveBeenCalledExactlyOnceWith([
+      card,
+    ]);
+    const [clampOrder] =
+      initializeTextPreviewClampForCards.mock.invocationCallOrder;
+    const [gradientOrder] =
+      initializeScrollGradientsForCards.mock.invocationCallOrder;
+    const [clipOrder] = clipPosterStaticOverflowBatch.mock.invocationCallOrder;
+    expect(clampOrder).toBeLessThan(gradientOrder);
+    expect(gradientOrder).toBeLessThan(clipOrder);
+  });
+
+  // Ahead of the poster clip's early return, which a card with nothing to clip takes
+  it('clamps with no poster clip recorded', () => {
+    const card = document.body.createDiv('card');
+
+    shared.catchUpRevealedPasses.call(shared, {
+      ...createRevealCatchUp(),
+      clamps: [card],
+    });
+
+    expect(initializeTextPreviewClampForCards).toHaveBeenCalledExactlyOnceWith([
+      card,
+    ]);
+    expect(clipPosterStaticOverflowBatch).not.toHaveBeenCalled();
   });
 });

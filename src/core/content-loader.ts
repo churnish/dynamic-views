@@ -1,6 +1,10 @@
 import type { App, TFile } from 'obsidian';
 import { VALID_IMAGE_EXTENSIONS } from '../constants';
-import { processImagePaths, resolveInternalImagePaths } from './image';
+import {
+  isExternalUrl,
+  processImagePaths,
+  resolveInternalImagePaths,
+} from './image';
 import { resolveVisualValue } from './visual-value';
 import type { PropertyValueItem } from './property-extraction';
 import {
@@ -24,14 +28,12 @@ import { MAX_MULTI_IMAGES } from './constants';
 import { forgetNoteRead } from '../utils/note-read';
 import type { ImageOutcome, ViewDefaults } from '../types';
 
-/** An image result beside what an image file event is matched against — the decoded paths of the resource URLs it holds, and the names its unresolved links point at — both derived once when its load settles, so an invalidation scan never re-derives the cache. */
+/** An image result beside what an image file event is matched against — the decoded paths of the resource URLs it holds, its reserve's vault images included, and the names its unresolved links point at — both derived once when its load settles, so an invalidation scan never re-derives the cache. */
 interface CachedImageResult {
   outcome: ImageOutcome;
   decodedPaths: string[];
   /** The lowercased file name each image link that resolved to no file points at. Such a link holds no URL, so this is how an image created later finds the result it would change. */
   unresolvedLinkNames: string[];
-  /** Whether a YouTube embed the extraction reached lacks its thumbnail only because its probe failed on the network. */
-  transient: boolean;
 }
 
 /** Keys each module result cache keeps per file. A file shows under one settings combination at a time, and a second covers a view beside it or a setting flipped back; uncapped, every combination ever rendered stayed resident. */
@@ -57,8 +59,6 @@ interface ContentChannel<Result, Cached> {
   promotionEpoch: number;
   /** The result a caller's cache takes from a load's module cache entry. */
   readonly unwrap: (cached: Cached) => Result;
-  /** Whether a settled entry may enter the module cache. One that fails still answers the caller cache of the load that produced it. */
-  readonly canPromote: (cached: Cached) => boolean;
   /** Derived state told of every write to `cached`, for a channel that keeps any. */
   readonly index?: CachedResultIndex<Cached>;
 }
@@ -66,10 +66,11 @@ interface ContentChannel<Result, Cached> {
 /** Every outcome field at its "nothing found" value — each loader outcome below is this with the field that differs spread over it. */
 const EMPTY_IMAGE_OUTCOME: Readonly<ImageOutcome> = {
   images: null,
+  reserveImages: null,
   hasImage: false,
   color: null,
   icon: null,
-  emoji: null,
+  text: null,
   html: null,
 };
 
@@ -78,18 +79,16 @@ function getLinkPathFileName(linkPath: string): string {
   return linkPath.slice(linkPath.lastIndexOf('/') + 1).toLowerCase();
 }
 
-/** A file's image outcome beside the traces its resolution left, which its module cache entry keeps for later image file events: each link that named no file, and each YouTube video whose probe failed on the network. */
+/** A file's image outcome beside the trace its resolution left, which its module cache entry is built from: each link that named no file. */
 interface ResolvedImageOutcome {
   outcome: ImageOutcome;
   unresolvedLinkPaths: string[];
-  transientYouTubeIds: string[];
 }
 
 /** Build an outcome's module cache entry, deriving its match keys now rather than on every invalidation. */
 function toCachedImageResult({
   outcome,
   unresolvedLinkPaths,
-  transientYouTubeIds,
 }: ResolvedImageOutcome): CachedImageResult {
   const urls =
     outcome.images === null
@@ -97,8 +96,12 @@ function toCachedImageResult({
       : Array.isArray(outcome.images)
         ? outcome.images
         : [outcome.images];
+  // The reserve's vault images too, so an edit to one invalidates the outcome that would refill a slot with it. Its external URLs stay out: they never match a vault event, and an uncapped reserve would fill the index with them.
+  const reserveVaultImages = (outcome.reserveImages ?? []).filter(
+    (url) => !isExternalUrl(url)
+  );
   const decodedPaths: string[] = [];
-  for (const url of urls) {
+  for (const url of [...urls, ...reserveVaultImages]) {
     const decodedPath = decodeResourcePath(url);
     if (decodedPath !== null) decodedPaths.push(decodedPath);
   }
@@ -106,7 +109,6 @@ function toCachedImageResult({
     outcome,
     decodedPaths,
     unresolvedLinkNames: unresolvedLinkPaths.map(getLinkPathFileName),
-    transient: transientYouTubeIds.length > 0,
   };
 }
 
@@ -123,7 +125,6 @@ const textPreviewChannel: ContentChannel<string, string> = {
   // Nothing invalidates text previews without naming the file, so this never moves
   promotionEpoch: 0,
   unwrap: (text) => text,
-  canPromote: () => true,
 };
 
 /** The files whose cached image results reference each {@link pathFileNameKey} — of a decoded path they hold, or of a name an unresolved link points at — so an image file event visits only the results that can name it. */
@@ -170,7 +171,6 @@ const imageChannel: ContentChannel<ImageOutcome, CachedImageResult> = {
   generations: new WeakMap(),
   promotionEpoch: 0,
   unwrap: (entry) => entry.outcome,
-  canPromote: (entry) => !entry.transient,
   index: imageResultIndex,
 };
 
@@ -290,9 +290,7 @@ async function loadThroughCaches<Result, Cached>(
     // Promoted only while still the registered load and past no nameless invalidation — otherwise a pre-invalidation result would land in the module cache after the invalidation meant to prevent exactly that
     if (
       channel.promotionEpoch === epoch &&
-      readNested(channel.inFlight, file, cacheKey) === loadPromise &&
-      // A result missing a thumbnail only because the network failed must not outlive the view that loaded it
-      channel.canPromote(entry)
+      readNested(channel.inFlight, file, cacheKey) === loadPromise
     ) {
       writeNested(
         channel.cached,
@@ -435,7 +433,7 @@ export interface TextPreviewEntry {
 }
 
 /**
- * Resolve a file's image outcome: a color, an icon, an html value or any text from the first property value, else property images and in-note embeds — beside each property image or embed link path that resolves to no file, and the video ID of each YouTube embed whose probe failed on the network. Never rejects.
+ * Resolve a file's image outcome: a color, an icon, an html value or any text from the first property value, else property images and in-note embeds, with the pictures past the cap as the reserve — beside each property image or embed link path that resolves to no file. Never rejects.
  */
 async function resolveImageOutcome(
   file: TFile,
@@ -447,11 +445,9 @@ async function resolveImageOutcome(
   const path = file.path;
   // Gathered as each stage settles, outside the try, so a load that fails part-way still keeps the traces its earlier stages left
   const unresolvedLinkPaths: string[] = [];
-  const transientYouTubeIds: string[] = [];
   const withTraces = (outcome: ImageOutcome): ResolvedImageOutcome => ({
     outcome,
     unresolvedLinkPaths,
-    transientYouTubeIds,
   });
   try {
     // A color, an icon, an html value or any text in the first slot makes the
@@ -471,7 +467,7 @@ async function resolveImageOutcome(
       case 'html':
         return withTraces({ ...EMPTY_IMAGE_OUTCOME, html: visual.value });
       case 'text':
-        return withTraces({ ...EMPTY_IMAGE_OUTCOME, emoji: visual.value });
+        return withTraces({ ...EMPTY_IMAGE_OUTCOME, text: visual.value });
     }
     // An image reference, a link or URL, or a function value with nothing to draw: the whole list goes through the paths below, which can still find an image later in the list
 
@@ -489,23 +485,29 @@ async function resolveImageOutcome(
     // External URLs are used directly (browser handles load/error at render time)
     const propertyImages = resolveInternalImagePaths(internalPaths, path, app);
     unresolvedLinkPaths.push(...propertyImages.unresolvedLinkPaths);
-    let validImages: string[] = [...propertyImages.urls, ...externalUrls];
+    // One slot per picture: a property image listed twice would take two, and the renderer's own dedup then shows fewer
+    let validImages: string[] = Array.from(
+      new Set([...propertyImages.urls, ...externalUrls])
+    );
+    // The note's embeds past the cap, which refill a slot whose picture fails
+    let embedReserve: string[] = [];
 
     // Handle embed images based on showFileImages mode. 'never' needs no branch: it uses property images only, which validImages already holds.
     if (showFileImages === 'always') {
       // Pull from properties first, then append in-note embeds
       // Skip parsing if property already has max images
       if (validImages.length < MAX_MULTI_IMAGES) {
-        // Only the slots the property images leave, which also bounds the YouTube probes extraction starts
+        // Only the slots the property images leave, and none taken by an embed repeating one of them
         const embeds = await extractImageEmbeds(
           file,
           app,
           embedOptions,
-          MAX_MULTI_IMAGES - validImages.length
+          MAX_MULTI_IMAGES - validImages.length,
+          validImages
         );
         unresolvedLinkPaths.push(...embeds.unresolvedLinkPaths);
-        transientYouTubeIds.push(...embeds.transientYouTubeIds);
         validImages = [...validImages, ...embeds.urls];
+        embedReserve = embeds.reserve;
       }
     } else if (showFileImages === 'if-unavailable') {
       // Only use embeds if no valid property images
@@ -517,18 +519,24 @@ async function resolveImageOutcome(
           MAX_MULTI_IMAGES
         );
         unresolvedLinkPaths.push(...embeds.unresolvedLinkPaths);
-        transientYouTubeIds.push(...embeds.transientYouTubeIds);
         validImages = embeds.urls;
+        embedReserve = embeds.reserve;
       }
     }
 
     if (validImages.length > 0) {
       // Limit images to the multi-image cap to avoid loading excess images
       const limitedImages = validImages.slice(0, MAX_MULTI_IMAGES);
+      // The property images past the cap first, then the embeds: the order the slots themselves take them in. With ten or more property images extraction never runs, so the reserve holds property images only.
+      const reserveImages = [
+        ...validImages.slice(MAX_MULTI_IMAGES),
+        ...embedReserve,
+      ];
       // Return as array if multiple, string if single
       return withTraces({
         ...EMPTY_IMAGE_OUTCOME,
         images: limitedImages.length > 1 ? limitedImages : limitedImages[0],
+        reserveImages: reserveImages.length > 0 ? reserveImages : null,
         hasImage: true,
       });
     } else {

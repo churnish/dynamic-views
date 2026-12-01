@@ -2,7 +2,7 @@
 title: Settings resolution pipeline
 description: Three-layer merge of defaults, templates, and per-view config into resolved settings. Covers sparse storage, type coercion, stale guards, the template toggle's cooldown, and the new-view gate — including why it needs a marker and why replacing one is hazardous.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-12-01
 ---
 # Settings resolution pipeline
 
@@ -48,7 +48,7 @@ Plugin-level settings from the settings tab. Not per-view.
 
 ### ViewDefaults (`src/types.ts`)
 
-Per-view visual settings. 62 fields covering card size, title, text preview, properties, image, card appearance, and layout.
+Per-view visual settings. 61 fields covering card size, title, text preview, properties, image, card appearance, and layout.
 
 | Field                     | Type                            | Default         | Notes                                                                               |
 | ------------------------- | ------------------------------- | --------------- | ----------------------------------------------------------------------------------- |
@@ -234,7 +234,7 @@ These constants are extracted into a shared module to ensure that config repair,
 
 `VIEW_DEFAULTS_RANGES` sits alongside them and must agree with the schema's slider bounds — a hand-edited `.base` file can carry any number. `embeddedHeight` is deliberately absent: it is a text field with no ceiling, and `parseEmbeddedHeight()` reads any whole pixel count of 1 or more as the cap and everything else — blank, `0`, negative, free text — as no cap. `formatEmbeddedHeight()` writes the text field's form of a cap, the one the repair stores and the settings menu shows as its default: the pixel count, or blank for no cap.
 
-`repairEnumValue()` resets an invalid enum value straight to `VIEW_DEFAULTS[key]`, never to `validValues[0]` — array order carries no meaning. `imagePosition`, `iconPosition`, `subtitlePosition` and `rightSidePropertyPosition` all lead with something other than their own default, and one text color list serves fields with different defaults (`titleColor` `normal`, `subtitleColor` `faint`). In a view's config the sparse pass then usually drops the repaired key, so an invalid value is observed as an absent key rather than a rewritten one — except for the keys the sparse pass keeps when default-equal (see [Legacy YAML cleanup](#legacy-yaml-cleanup-planviewconfigrepair)), which are observed rewritten.
+`repairEnumValue()` resets an invalid enum value straight to `VIEW_DEFAULTS[key]`, never to `validValues[0]` — array order carries no meaning. `imagePosition`, `iconPosition` and `subtitlePosition` all lead with something other than their own default, and one text color list serves fields with different defaults (`titleColor` `normal`, `subtitleColor` `faint`). In a view's config the sparse pass then usually drops the repaired key, so an invalid value is observed as an absent key rather than a rewritten one — except for the keys the sparse pass keeps when default-equal (see [Legacy YAML cleanup](#legacy-yaml-cleanup-planviewconfigrepair)), which are observed rewritten.
 
 ## Sparse storage pattern
 

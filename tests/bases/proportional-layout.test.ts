@@ -30,7 +30,8 @@ type ProportionalResizeLayout = (
   columns: number,
   gap: number,
   priorColumns: number | undefined,
-  reuse?: MasonryLayoutResult
+  reuse?: MasonryLayoutResult,
+  balancedTail?: boolean
 ) => ProportionalResult;
 
 const proportionalResizeLayout = (
@@ -289,6 +290,88 @@ describe('proportionalResizeLayout', () => {
       proportionalResizeLayout.call(stub, items, CARD_WIDTH, 2, GAP, 2);
 
       expect(stub.hasExplicitScrollHeights).toBe(false);
+    });
+  });
+
+  describe('balanced tail', () => {
+    // After six cards col1 is 1px short of both neighbors, so strict greedy drops the last card into the middle column
+    const tailFixture = (): VirtualItem[] =>
+      [100, 99, 100, 100, 100, 100, 100].map((height) => makeItem({ height }));
+
+    it('balances the tail on a column-count change when the flag is on', () => {
+      const items = tailFixture();
+
+      const result = proportionalResizeLayout.call(
+        makeStub(),
+        items,
+        CARD_WIDTH,
+        3,
+        0,
+        2,
+        undefined,
+        true
+      );
+
+      expect(result.columnAssignments).toEqual([0, 1, 2, 1, 0, 2, 0]);
+      expect(items.map((item) => item.col)).toEqual([0, 1, 2, 1, 0, 2, 0]);
+    });
+
+    it('keeps plain greedy on a column-count change when the flag is off', () => {
+      const result = proportionalResizeLayout.call(
+        makeStub(),
+        tailFixture(),
+        CARD_WIDTH,
+        3,
+        0,
+        2,
+        undefined,
+        false
+      );
+
+      expect(result.columnAssignments).toEqual([0, 1, 2, 1, 0, 2, 1]);
+    });
+
+    it('keeps stored columns on a same-count frame', () => {
+      const items = [
+        makeItem({ height: 100, col: 1 }),
+        makeItem({ height: 50, col: 0 }),
+        makeItem({ height: 80, col: 1 }),
+      ];
+
+      const result = proportionalResizeLayout.call(
+        makeStub(),
+        items,
+        CARD_WIDTH,
+        2,
+        GAP,
+        2,
+        undefined,
+        true
+      );
+
+      expect(result.columnAssignments).toEqual([1, 0, 1]);
+    });
+
+    it('places every card in column 0 with one column', () => {
+      const items = [
+        makeItem({ height: 100, col: 2 }),
+        makeItem({ height: 50, col: 1 }),
+        makeItem({ height: 80, col: 0 }),
+      ];
+
+      const result = proportionalResizeLayout.call(
+        makeStub(),
+        items,
+        CARD_WIDTH,
+        1,
+        GAP,
+        1,
+        undefined,
+        true
+      );
+
+      expect(result.columnAssignments).toEqual([0, 0, 0]);
+      expect(items.map((item) => item.col)).toEqual([0, 0, 0]);
     });
   });
 });

@@ -1,11 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
-import { App } from 'obsidian';
+import { App, TFile } from 'obsidian';
 import type { WorkspaceLeaf } from 'obsidian';
 import {
   getOwningLeaf,
   isLeafPinned,
+  openFileAtTarget,
   openUrlInPane,
   resolveFileOpenTarget,
+  resolveNavigateOpenPlan,
   resolveUrlPaneType,
 } from '../../src/core/pane-target';
 
@@ -268,5 +270,114 @@ describe('openUrlInPane', () => {
     openUrlInPane(app, 'https://example.com', 'tab', win);
 
     expect(win.open).toHaveBeenCalledWith('https://example.com', '');
+  });
+});
+
+describe('openFileAtTarget into the source group', () => {
+  /** A base leaf in a one-tab group, with the vault's "Always focus new tabs" set to `focusNewTab`. */
+  function setup(focusNewTab: boolean) {
+    const file = new TFile();
+    const created = { openFile: vi.fn().mockResolvedValue(undefined) };
+    const setActiveLeaf = vi.fn();
+    const source = {
+      parent: { children: [] as unknown[] },
+    } as unknown as WorkspaceLeaf;
+    (source.parent as unknown as { children: unknown[] }).children.push(source);
+    const app = {
+      vault: {
+        getAbstractFileByPath: () => file,
+        getConfig: (key: string) =>
+          key === 'focusNewTab' ? focusNewTab : undefined,
+      },
+      workspace: {
+        createLeafInParent: vi.fn(() => created),
+        setActiveLeaf,
+        revealLeaf: vi.fn().mockResolvedValue(undefined),
+      },
+    } as unknown as App;
+    return { app, source, created, setActiveLeaf };
+  }
+
+  it('switches to the new tab when Always focus new tabs is on', async () => {
+    const { app, source, setActiveLeaf } = setup(true);
+    await openFileAtTarget(app, 'a.md', { kind: 'sourceGroup' }, source);
+    expect(app.workspace.revealLeaf).toHaveBeenCalledTimes(1);
+    expect(setActiveLeaf).not.toHaveBeenCalled();
+  });
+
+  it('leaves the new tab in the background when Always focus new tabs is off', async () => {
+    const { app, source, created, setActiveLeaf } = setup(false);
+    await openFileAtTarget(app, 'a.md', { kind: 'sourceGroup' }, source);
+    expect(created.openFile).toHaveBeenCalledTimes(1);
+    expect(app.workspace.revealLeaf).not.toHaveBeenCalled();
+    // createLeafInParent made the new tab active; the base gets it back before the open
+    expect(setActiveLeaf).toHaveBeenCalledWith(source);
+  });
+});
+
+describe('resolveNavigateOpenPlan', () => {
+  /** A leaf in `group`, under `root`, in the window `container`. */
+  function placed(group: object, root: object, container: object) {
+    return {
+      parent: group,
+      getRoot: () => root,
+      getContainer: () => container,
+      getViewState: () => ({}),
+    } as unknown as WorkspaceLeaf;
+  }
+  function appWith(leaves: WorkspaceLeaf[]): App {
+    return {
+      workspace: {
+        iterateAllLeaves: (cb: (l: WorkspaceLeaf) => void) =>
+          leaves.forEach(cb),
+      },
+    } as unknown as App;
+  }
+
+  it('opens next to the base when another tab group shares its window', () => {
+    const root = {},
+      win = {};
+    const source = placed({ children: [] }, root, win);
+    const other = { children: [] as WorkspaceLeaf[] };
+    other.children.push(placed(other, root, win));
+    const plan = resolveNavigateOpenPlan(
+      appWith([source, ...other.children]),
+      source
+    );
+    expect(plan).toEqual({
+      target: { kind: 'pane', paneType: false },
+      retainFocus: true,
+    });
+  });
+
+  it('ignores tab groups in another popout window', () => {
+    // Every popout hangs from the one floating split, so the roots match and only the containers differ
+    const floating = {};
+    const source = placed({ children: [] }, floating, {});
+    const elsewhere = { children: [] as WorkspaceLeaf[] };
+    elsewhere.children.push(placed(elsewhere, floating, {}));
+    const plan = resolveNavigateOpenPlan(
+      appWith([source, ...elsewhere.children]),
+      source
+    );
+    expect(plan).toEqual({
+      target: { kind: 'sourceGroup' },
+      retainFocus: false,
+    });
+  });
+
+  it('ignores the sidebars of the base window', () => {
+    const win = {};
+    const source = placed({ children: [] }, {}, win);
+    const sidebar = { children: [] as WorkspaceLeaf[] };
+    sidebar.children.push(placed(sidebar, {}, win));
+    const plan = resolveNavigateOpenPlan(
+      appWith([source, ...sidebar.children]),
+      source
+    );
+    expect(plan).toEqual({
+      target: { kind: 'sourceGroup' },
+      retainFocus: false,
+    });
   });
 });

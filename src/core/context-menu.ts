@@ -14,7 +14,7 @@ const ICON_NAMES = {
   trash: 'trash-2',
 } as const;
 
-// Native's own order for a file menu — `addSections` in the file explorer.
+// Native's own section order for a file menu, as the file explorer's menu shows it.
 // '' is the bucket for items that declare no section; sections absent from this
 // list render after everything, which is where native puts them.
 const MENU_SECTION_ORDER: readonly string[] = [
@@ -212,10 +212,7 @@ export function showFileContextMenu(
     if (!menuDoc.body.contains(menuEl)) return;
 
     try {
-      // Filename label, phone only. Native gates this on isPhone, not isMobile —
-      // `Workspace.prototype.handleLinkContextMenu` reads
-      // `rd.isPhone && e.addItem(... .setSection("title").setIsLabel(true))`.
-      // A tablet gets no label, so isMobile showed one where native shows none.
+      // Filename label, phone only: native shows it on a phone and not on a tablet, so an isMobile gate would show one where native shows none.
       if (Platform.isPhone) {
         const menuScroll = menuEl.querySelector('.menu-scroll');
         if (menuScroll && menuScroll.firstChild) {
@@ -394,14 +391,7 @@ export function showFileContextMenu(
       // Bucket every surviving item by the section native stamped on it. Reading
       // data-section instead of matching titles is what lets a third-party item
       // land where native would have put it, with no per-plugin knowledge here.
-      // A submenu head that Menu.sort() synthesises for a dotted section — core
-      // folds every `info.copy` item into a "Copy path" submenu — is built with
-      // setTitle/setIcon only, so it carries no section and would fall in with
-      // the sectionless leftovers. Its real slot lives only inside native's sort
-      // loop and cannot be read back, but every such head belongs to a dotted
-      // section under `info`, so route it there — measured in native's own file
-      // explorer menu, where the sectionless "Copy path" head renders in the
-      // SAME group as the `info` items, and alone only when there are none.
+      // A submenu head Obsidian builds for a dotted section — core folds every `info.copy` item into a "Copy path" submenu — carries no section, so it would fall in with the sectionless leftovers. Its slot cannot be read back from the DOM, but every such head belongs to a dotted section under `info`, so route it there — measured in native's own file explorer menu, where the sectionless "Copy path" head renders in the SAME group as the `info` items, and alone only when there are none.
       const sectionBuckets = new Map<string, HTMLElement[]>();
       itemsByTitle.forEach((item, title) => {
         if (titlesToRemove.has(title)) return;
@@ -468,9 +458,7 @@ export function showFileContextMenu(
         needsSeparator = true;
       }
 
-      // Native starts a new group only when the TOP-LEVEL section changes —
-      // `Menu.prototype.sort` compares `section.split('.')[0]` — so `info` and
-      // `info.copy` share one group instead of being split by a separator.
+      // Native starts a new group only when the TOP-LEVEL section changes, so `info` and `info.copy` share one group instead of being split by a separator.
       let currentGroupEl: HTMLDivElement | null = null;
       let currentTopLevelSection: string | null = null;
 

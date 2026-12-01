@@ -29,7 +29,7 @@ const REFERENCE_PX = 100;
 /** Canvas edge: holds Noto's square, 110px wide on a 124.5px advance at the reference size on Android (measured), with room on every side of the origin. */
 const CANVAS_PX = 300;
 
-/** Centre-aligned alphabetic origin; desktop Chromium inks the square from 112px to 212px down at it (measured), clear of both canvas edges. */
+/** Center-aligned alphabetic origin; desktop Chromium inks the square from 112px to 212px down at it (measured), clear of both canvas edges. */
 const ORIGIN = { x: 150, y: 200 };
 
 /** Alpha above which a pixel counts as ink: antialiased edges below half coverage are not part of the square, which inks 100px edge to edge on desktop Chromium at this cut (measured). */
@@ -46,7 +46,7 @@ const FALLBACK_GEOMETRY: EmojiGlyphGeometry = {
 /** Fonts are process-wide, so one measurement serves every window for the session. */
 let cachedGeometry: EmojiGlyphGeometry | null = null;
 
-/** Geometry that lands the reference square's ink exactly on a 100-unit cell. Ink edges are exclusive on the right and bottom, measured at REFERENCE_PX against a centre-aligned alphabetic origin. */
+/** Geometry that lands the reference square's ink exactly on a 100-unit cell. Ink edges are exclusive on the right and bottom, measured at REFERENCE_PX against a center-aligned alphabetic origin. */
 export function geometryFromInkBox(
   ink: { left: number; top: number; right: number; bottom: number },
   origin: { x: number; y: number },
@@ -122,7 +122,7 @@ export function getEmojiGlyphGeometry(el: Element): EmojiGlyphGeometry {
 /** Each text's advance in the calibrated font, in ems. Fonts are process-wide, so one measurement serves every window, and values repeat across every card of a view. */
 const textAdvances = new Map<string, number>();
 
-/** Past this many distinct texts the oldest is evicted: any text the image area draws is measured now, not only emoji and symbols, so a vault's distinct values would otherwise accumulate for the session. */
+/** Past this many distinct texts the oldest is evicted: any text the image area draws is measured, not only emoji and symbols, so a vault's distinct values would otherwise accumulate for the session. */
 const TEXT_ADVANCE_LIMIT = 500;
 
 /** One 2D context per window, so a measurement never runs against the torn-down document of a closed popout. */
@@ -162,7 +162,7 @@ export function measureTextAdvance(el: Element, text: string): number {
 /**
  * Append `symbol` to `parent` as one svg, sized by CSS like a Lucide svg.
  *
- * Unlike an emoji, a symbol is text: it draws in the title's own font, at the title's own size (the 100-unit cell is 1em wide), centred in the cell, and fills with the slot's color, which is the Icon color.
+ * Unlike an emoji, a symbol is text: it draws in the title's own font, at the title's own size (the 100-unit cell is 1em wide), centered in the cell, and fills with the slot's color, which is the Icon color.
  */
 export function appendSymbolGlyph(parent: HTMLElement, symbol: string): void {
   const svg = parent.createSvg('svg', {
@@ -201,18 +201,21 @@ export function appendEmojiGlyph(parent: HTMLElement, emoji: string): void {
 }
 
 /**
- * Append `text`, the Icon property's whole value, to `parent` as one run of text, and return the run: what the slot draws at Top and Title, where `★★★` stays `★★★`. An html value's run is created from its text and then filled with the formatted text.
+ * Append one run of the Icon property's whole value to `parent`, filled by `fillContent`: what the slot draws at Top and Title, where `★★★` stays `★★★`. A text value's run holds its text, an html value's the formatted text.
  *
- * Text rather than svg, as the image area draws its text, so the run takes its own width in layout with no measurement, and the stylesheet can end it with an ellipsis where the card is narrower — an svg run would need its width measured and could only scale down or cut a glyph in half. Pinned to the calibrated font with the calibrated scale, so an emoji in the run is the size the single svg glyph is; emoji keep their own colors, and symbols and letters take the slot's color, the Icon color.
+ * Text rather than svg, as the image area draws its text, so the run takes its own width in layout with no measurement, and the stylesheet can end it with an ellipsis where the card is narrower — an svg run would need its width measured and could only scale down or cut a glyph in half. Pinned to the calibrated font with the calibrated scale, so an emoji in the run is the size the single svg glyph is; emoji keep their own colors, and symbols and letters take the slot's color, the Icon color. The font and scale come from the calibration alone, never from the content, so either kind fills the run after they are written.
  */
-export function appendGlyphRun(parent: HTMLElement, text: string): HTMLElement {
+export function appendGlyphRun(
+  parent: HTMLElement,
+  fillContent: (run: HTMLElement) => void
+): void {
   const geometry = getEmojiGlyphGeometry(parent);
-  const run = parent.createSpan({ cls: 'dynamic-views-glyph-run', text });
+  const run = parent.createSpan('dynamic-views-glyph-run');
   // Per-session measured values, so written here rather than in the stylesheet: the font the geometry was measured in, and its font size over the 100-unit cell — below 1 where the emoji font draws its square larger than the em, as Noto does at 1.10em.
   run.style.setProperty('--dynamic-views-glyph-run-font', geometry.fontFamily);
   run.style.setProperty(
     '--dynamic-views-emoji-scale',
     String(geometry.fontSize / 100)
   );
-  return run;
+  fillContent(run);
 }

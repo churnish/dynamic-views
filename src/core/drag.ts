@@ -15,16 +15,20 @@ import type { OwnerWindow } from '../utils/owner-window';
  */
 const DRAG_MARKER = 'application/x-dynamic-views-drag';
 
+/** Marks a card whose own drag is running on WebKit; card/_cover-placeholders.scss fades the card's image area backgrounds by it. */
+const DRAG_SOURCE_CLASS = 'dynamic-views-drag-source';
+
 /**
  * Release the card's hover source. A drag captures the pointer, so the
  * pointerleave that would normally clear it never arrives and the image zoom
  * would stay on for the rest of the card's life.
  *
- * Split out from clearCardHoverState because the URL button cannot drop
+ * Separate from clearCardHoverState because the URL button cannot drop
  * poster-hover-active synchronously — see the deferred removal in
  * createUrlButtonDragHandlers.
  */
 function clearCardHoverSource(el: Element | null | undefined): void {
+  // Hover source only, not endCardHover: the card's other hover state (keyboard navigation's record, a Slide cover's wheel listener) is left to its next leave, because the URL button's drag must defer the poster class removal and a hover end here would run it at once
   if (el) setInteractSource(el, 'hover', false);
 }
 
@@ -99,7 +103,18 @@ export function createCardDragHandler(
   path: string
 ): (e: DragEvent) => void {
   return (e) => {
-    clearCardHoverState((e.currentTarget as HTMLElement)?.closest('.card'));
+    const source = e.currentTarget as HTMLElement | null;
+    const card = source?.closest('.card');
+    clearCardHoverState(card);
+    // WebKit paints the drag source's text at 0.25 alpha for the whole drag (a DraggedContent document marker, iOS and iPadOS only) and leaves backgrounds and pictures alone, so the stylesheet fades the image area backgrounds to match. Card drags only: a title link drag fades the link's text alone.
+    if (Platform.isIosApp && card && card === source) {
+      card.classList.add(DRAG_SOURCE_CLASS);
+      card.addEventListener(
+        'dragend',
+        () => card.classList.remove(DRAG_SOURCE_CLASS),
+        { once: true }
+      );
+    }
     const dragData = app.dragManager.dragLink(e, path, '');
     app.dragManager.onDragStart(e, dragData);
   };
@@ -120,7 +135,7 @@ export function createExternalLinkDragHandler(
     const dragText = caption === url ? url : `[${caption}](${url})`;
     e.dataTransfer?.setData('text/plain', dragText);
     // Same reason as the URL button: WebKit fires no contextmenu for a touch
-    // long press, and Obsidian only synthesises one for a drag it registered.
+    // long press, and Obsidian only synthesizes one for a drag it registered.
     // Without this a long press on a property link opens nothing (#430).
     if (Platform.isIosApp) {
       app.dragManager.onDragStart(e, {
@@ -254,7 +269,7 @@ export function createUrlButtonDragHandlers(
           iconEl.dataset.dynamicViewsUrlValue ?? urlValue
         );
       }
-      // WebKit dispatches no contextmenu for a touch long press; Obsidian synthesises
+      // WebKit dispatches no contextmenu for a touch long press; Obsidian synthesizes
       // one from DragManager when a registered drag ends without moving. Registering
       // here buys that synthesis (#430). WebKit-only: on desktop this would replace
       // the native two-line link ghost that the DataTransfer above exists to produce.

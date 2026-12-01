@@ -25,16 +25,15 @@ export const VALID_VIEW_VALUES = {
   // Deliberately default-first rather than in the type union's order
   // ('dark' | 'light' | 'adapt'). Position carries NO meaning: repairEnumValue
   // resets an invalid value to VIEW_DEFAULTS[key], and nothing reads index 0 —
-  // imagePosition, iconPosition, subtitlePosition and rightSidePropertyPosition
-  // all lead with something other than their default. Leading with 'adapt' is a
-  // readability choice only, so a reorder here is safe if a reader prefers one.
+  // imagePosition, iconPosition and subtitlePosition all lead with something
+  // other than their default. Leading with 'adapt' is a readability choice
+  // only, so a reorder here is safe if a reader prefers one.
   tint: ['adapt', 'dark', 'light'],
   imagePosition: ['left', 'right', 'top', 'bottom'],
   imageFit: ['crop', 'contain'],
   propertyNames: ['hide', 'inline', 'above'],
   iconPosition: ['left', 'top', 'title'],
   subtitlePosition: ['above', 'below'],
-  rightSidePropertyPosition: ['left', 'column', 'right'],
   titleColor: TEXT_COLOR_PRESETS,
   iconColor: TEXT_COLOR_PRESETS,
   subtitleColor: TEXT_COLOR_PRESETS,
@@ -50,7 +49,7 @@ export const VALID_VIEW_VALUES = {
 
 /** Keys VALID_VIEW_VALUES actually validates — narrower than `keyof ViewDefaults`
  *  since most fields are not enums. Indexing VALID_VIEW_VALUES with anything
- *  outside this type (e.g. 'cardSize') now fails to compile. */
+ *  outside this type (e.g. 'cardSize') fails to compile. */
 export type ValidatedViewKey = keyof typeof VALID_VIEW_VALUES;
 
 /** Each key's runtime `typeof` in a defaults table — the type a stored value must carry to be trusted. Shared by this module's ViewDefaults table and persistence.ts's plugin settings one. */
@@ -109,7 +108,7 @@ export function repairEnumValue(key: string, value: unknown): unknown {
   // Explicitly widened: most callers pass a non-enum key (cardSize,
   // imageProperty, ...), so VALID_VIEW_VALUES genuinely has no entry for it —
   // the annotation keeps that possibility in the type despite
-  // VALID_VIEW_VALUES's own keys now being a narrower literal union.
+  // VALID_VIEW_VALUES's own keys being a narrower literal union.
   const validValues: readonly string[] | undefined =
     VALID_VIEW_VALUES[key as ValidatedViewKey];
   if (!validValues || validValues.includes(String(value))) return value;
@@ -313,6 +312,8 @@ export function repairViewSettingsRecord(
     if (value === VIEW_DEFAULTS[key]) {
       // Preserve if the active template would change the effective default.
       if (template && key in template) continue;
+      // A template's '' title is a cleared title, not a default: new views start from the title seed, so dropping it would hand them the seed back (extractBasesTemplate)
+      if (options.store === 'template' && key === 'titleProperty') continue;
       if (options.store === 'yaml' && options.keepDefaultEqualKeys?.has(key))
         continue;
       delete record[key];

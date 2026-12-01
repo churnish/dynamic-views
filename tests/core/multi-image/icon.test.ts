@@ -1,11 +1,9 @@
-import { vi } from 'vitest';
 import {
-  addScrollIndicatorRestore,
   claimIndicator,
   releaseIndicator,
   restoreActiveIndicator,
+  restoreActiveIndicatorWithin,
 } from '../../../src/core/multi-image/icon';
-import { SCROLL_THROTTLE_MS } from '../../../src/core/constants';
 
 const HIDDEN_CLASS = 'dynamic-views-icon-hidden';
 
@@ -199,134 +197,34 @@ describe('restoreActiveIndicator', () => {
   });
 });
 
-describe('addScrollIndicatorRestore', () => {
-  let container: HTMLElement;
+describe('restoreActiveIndicatorWithin', () => {
+  afterEach(() => restoreActiveIndicator());
 
-  beforeEach(() => {
-    vi.useFakeTimers();
-    container = document.createElement('div');
-    container.className = 'bases-view';
+  it('restores the hidden indicator when it sits inside the root', () => {
+    const root = document.createElement('div');
+    const indicator = hiddenIndicator();
+    root.appendChild(indicator);
+    claimIndicator(indicator);
+
+    restoreActiveIndicatorWithin(root);
+
+    expect(isHidden(indicator)).toBe(false);
   });
 
-  afterEach(() => vi.useRealTimers());
+  // One open view's scroll must not bring back the icon a swipe hid in another
+  it('leaves an indicator hidden outside the root alone', () => {
+    const root = document.createElement('div');
+    const indicator = hiddenIndicator();
+    claimIndicator(indicator);
 
-  /** Clears the throttle window so the next scroll is not swallowed. */
-  function scroll(): void {
-    vi.advanceTimersByTime(SCROLL_THROTTLE_MS + 1);
-    container.dispatchEvent(new Event('scroll'));
-  }
+    restoreActiveIndicatorWithin(root);
 
-  it('invokes the registered callback on scroll', () => {
-    const callback = vi.fn();
-    const controller = new AbortController();
-    addScrollIndicatorRestore(container, callback, controller.signal);
-
-    scroll();
-
-    expect(callback).toHaveBeenCalledTimes(1);
-    controller.abort();
+    expect(isHidden(indicator)).toBe(true);
   });
 
-  it('throttles scrolls inside the throttle window', () => {
-    const callback = vi.fn();
-    const controller = new AbortController();
-    addScrollIndicatorRestore(container, callback, controller.signal);
-
-    scroll();
-    container.dispatchEvent(new Event('scroll'));
-    container.dispatchEvent(new Event('scroll'));
-
-    expect(callback).toHaveBeenCalledTimes(1);
-
-    scroll();
-    expect(callback).toHaveBeenCalledTimes(2);
-    controller.abort();
-  });
-
-  it('shares one listener across every card on the container', () => {
-    const first = vi.fn();
-    const second = vi.fn();
-    const controller = new AbortController();
-    const addSpy = vi.spyOn(container, 'addEventListener');
-
-    addScrollIndicatorRestore(container, first, controller.signal);
-    addScrollIndicatorRestore(container, second, controller.signal);
-
-    expect(
-      addSpy.mock.calls.filter((call) => call[0] === 'scroll')
-    ).toHaveLength(1);
-
-    scroll();
-
-    expect(first).toHaveBeenCalledTimes(1);
-    expect(second).toHaveBeenCalledTimes(1);
-    controller.abort();
-  });
-
-  it('keeps firing for the remaining cards while one card unmounts', () => {
-    const staying = vi.fn();
-    const leaving = vi.fn();
-    const stayController = new AbortController();
-    const leaveController = new AbortController();
-    addScrollIndicatorRestore(container, staying, stayController.signal);
-    addScrollIndicatorRestore(container, leaving, leaveController.signal);
-
-    leaveController.abort();
-    scroll();
-
-    expect(leaving).not.toHaveBeenCalled();
-    expect(staying).toHaveBeenCalledTimes(1);
-    stayController.abort();
-  });
-
-  // The listener serves every card on a container Obsidian owns, so it cannot
-  // ride any one card's signal. It shipped with no signal at all, which left it
-  // attached — and the module reachable — across a plugin disable/enable cycle.
-  //
-  // Callback invocation alone cannot catch that: the teardown also drops the
-  // callback set, and a stranded listener finds nothing to call. The listener's
-  // own signal is the only observable that separates the two.
-  it('invokes nothing once every registered signal has aborted', () => {
-    const first = vi.fn();
-    const second = vi.fn();
-    const firstController = new AbortController();
-    const secondController = new AbortController();
-    const addSpy = vi.spyOn(container, 'addEventListener');
-
-    addScrollIndicatorRestore(container, first, firstController.signal);
-    addScrollIndicatorRestore(container, second, secondController.signal);
-
-    const listenerOptions = addSpy.mock.calls.find(
-      (call) => call[0] === 'scroll'
-    )?.[2] as AddEventListenerOptions | undefined;
-    expect(listenerOptions?.signal).toBeInstanceOf(AbortSignal);
-
-    // One card leaving must not detach the listener the others still need
-    firstController.abort();
-    expect(listenerOptions?.signal?.aborted).toBe(false);
-
-    secondController.abort();
-    expect(listenerOptions?.signal?.aborted).toBe(true);
-
-    scroll();
-    expect(first).not.toHaveBeenCalled();
-    expect(second).not.toHaveBeenCalled();
-  });
-
-  it('re-attaches for a fresh registration on the same container after teardown', () => {
-    const before = vi.fn();
-    const firstController = new AbortController();
-    addScrollIndicatorRestore(container, before, firstController.signal);
-    firstController.abort();
-
-    const after = vi.fn();
-    const secondController = new AbortController();
-    addScrollIndicatorRestore(container, after, secondController.signal);
-
-    scroll();
-
-    expect(after).toHaveBeenCalledTimes(1);
-    expect(before).not.toHaveBeenCalled();
-    secondController.abort();
+  it('is safe to call when nothing is hidden', () => {
+    expect(() =>
+      restoreActiveIndicatorWithin(document.createElement('div'))
+    ).not.toThrow();
   });
 });

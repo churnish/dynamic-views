@@ -6,6 +6,10 @@ import {
   noteImageViewerTriggerPress,
   setViewerImageSet,
 } from '../../src/core/image-viewer';
+import {
+  createViewerHost,
+  type ViewerHost,
+} from '../../src/core/image-viewer-session';
 import type { PreloadState } from '../../src/core/multi-image/preload';
 import { mainWindowPreloadState } from './multi-image-fixtures';
 
@@ -128,8 +132,7 @@ export function lastScopeHandler(
 
 export interface ViewerTestHarness {
   app: App;
-  cleanupFns: Map<HTMLElement, () => void>;
-  clones: Map<HTMLElement, HTMLElement>;
+  host: ViewerHost;
 }
 
 /** The members of an `Animation` the image viewer touches, on the stand-in the harness's `Element.animate` returns. */
@@ -203,11 +206,10 @@ let restoreHarnessAnimate: (() => void) | null = null;
 // Undone at teardown: a direct assignment outlives the test, and jsdom has no matchMedia to fall back to
 let restoreHarnessMatchMedia: (() => void) | null = null;
 
-/** Fresh app/cleanup maps, a hover-capable matchMedia and a recording `Element.animate` — the setup every image viewer describe block in image-viewer-hover.test.ts and image-viewer-preload.test.ts repeats. */
+/** A fresh app and image viewer host, a hover-capable matchMedia and a recording `Element.animate` — the setup every image viewer describe block in image-viewer-hover.test.ts and image-viewer-preload.test.ts repeats. */
 export function setupViewerHarness(): ViewerTestSetup {
   const app = makeApp();
-  const cleanupFns = new Map<HTMLElement, () => void>();
-  const clones = new Map<HTMLElement, HTMLElement>();
+  const host = createViewerHost();
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = vi.fn(() => ({ matches: true })) as never;
   restoreHarnessMatchMedia = () => {
@@ -216,11 +218,11 @@ export function setupViewerHarness(): ViewerTestSetup {
   // jsdom loads no picture, so every image viewer it opens waits on a download, and that open fades its chrome in through `Element.animate` at once
   const { animateCalls, restore } = installAnimateRecorder();
   restoreHarnessAnimate = restore;
-  return { app, cleanupFns, clones, animateCalls };
+  return { app, host, animateCalls };
 }
 
 /** Runs every recorded animation's `onfinish` once, as the browser does when each has run its course — how a test lets an animated close reach its teardown. */
-export function finishAnimations(animateCalls: AnimateCall[]): void {
+export function completeRecordedAnimations(animateCalls: AnimateCall[]): void {
   for (const { animation } of animateCalls) {
     const onfinish = animation.onfinish;
     animation.onfinish = null;
@@ -230,7 +232,7 @@ export function finishAnimations(animateCalls: AnimateCall[]): void {
 
 /** Tears down every image viewer opened during a test, and resets the DOM/mock state the next test relies on starting clean. */
 export function teardownViewerHarness(harness: ViewerTestHarness): void {
-  cleanupAllViewers(harness.cleanupFns, harness.clones);
+  cleanupAllViewers(harness.host);
   document.body.replaceChildren();
   document.body.className = '';
   vi.restoreAllMocks();

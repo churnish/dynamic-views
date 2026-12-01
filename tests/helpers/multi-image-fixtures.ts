@@ -1,4 +1,4 @@
-/** Fixtures the multi-image suites share: pointer dispatch, microtask draining (re-exported from async.ts), the dual-image embed every navigator and swipe runs on, and the card's preload state and broken handler. */
+/** Fixtures the multi-image suites share: pointer and touch dispatch, microtask draining (re-exported from async.ts), the dual-image embed every navigator and swipe runs on, and the card's preload state and broken handler. */
 
 import { assignFrame } from '../../src/core/multi-image/frame-state';
 import {
@@ -17,6 +17,24 @@ export function firePointer(
   el.dispatchEvent(
     new PointerEvent(type, { bubbles: true, cancelable: true, ...init })
   );
+}
+
+/** Dispatch a touch event carrying one touch, built by hand since jsdom builds no TouchEvent: a bubbling, cancelable Event whose `touches` holds the touch the Slide cover's handlers read, as finger 0. `touchType` is WebKit-only — `'stylus'` simulates an Apple Pencil contact. Returns the event, for its `defaultPrevented`. */
+export function fireTouch(
+  el: Element,
+  type: string,
+  clientX: number,
+  {
+    clientY = 0,
+    touchType,
+  }: { clientY?: number; touchType?: 'stylus' | 'direct' } = {}
+): Event {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'touches', {
+    value: [{ identifier: 0, clientX, clientY, touchType }],
+  });
+  el.dispatchEvent(event);
+  return event;
 }
 
 // Lives in the generic async helpers, re-exported for the multi-image suites that import it from here

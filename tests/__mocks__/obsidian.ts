@@ -29,6 +29,11 @@ export class Vault {
     return Promise.resolve('');
   }
 
+  /** Obsidian's own default for `focusNewTab` ("Always focus new tabs") is on. */
+  getConfig(key: string): unknown {
+    return key === 'focusNewTab' ? true : undefined;
+  }
+
   async process(file: TFile, fn: (content: string) => string): Promise<string> {
     const content = await this.read(file);
     return fn(content);
@@ -297,7 +302,7 @@ export interface Hotkey {
 
 // Mock Notice
 //
-// Messages accumulate here rather than going to the console: version-bump.mjs runs eslint with `no-console` as an error over the whole repo as a release gate, so a console.log in this file would fail `npm run preversion` now that tests/ is linted.
+// Messages accumulate here rather than going to the console: version-bump.mjs runs eslint with `no-console` as an error over the whole repo as a release gate, so a console.log in this file would fail `npm run preversion`.
 // The log is module-level rather than an instance field because a test cannot read one. `import { Notice } from 'obsidian'` is aliased to this file only at runtime by vitest, while tsc resolves it to the real obsidian.d.ts, whose Notice declares noticeEl/containerEl/messageEl and no message. Importing this log by relative path types correctly and resolves to the same module instance.
 export const noticeLog: string[] = [];
 
@@ -442,9 +447,9 @@ export class Keymap {
   }
 }
 
-// Mock getIcon — models the one behaviour resolveLucideIconName depends on that
-// getIconIds() cannot express: the real getIcon falls back to Obsidian's legacy
-// alias map after the id list misses, so it draws names no list returns.
+// Mock getIcon — models the one behavior resolveLucideIconName depends on that
+// getIconIds() cannot express: the real getIcon also draws Obsidian's legacy
+// aliases, names no list returns.
 const MOCK_ICON_ALIASES = ['gear', 'trash', 'pencil'];
 
 export function getIcon(iconId: string): object | null {

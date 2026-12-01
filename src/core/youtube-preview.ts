@@ -1,6 +1,6 @@
 /**
  * YouTube thumbnail extraction
- * Extracts video IDs and validates thumbnail availability
+ * Extracts video IDs, builds and recognizes thumbnail rung URLs, remembers the rungs YouTube answered with its stand-in, and validates thumbnail availability for the image viewer
  */
 
 import { VIEW_DEFAULTS_RANGES } from './view-validation';
@@ -9,7 +9,7 @@ import type { ViewDefaults } from '../types';
 /**
  * Thumbnail rungs, widest first.
  *
- * `mq` and `hq` exist for every live video; `sd` and `maxres` are conditional.
+ * `mq` and `hq` exist for every video that has any thumbnail at all — a video can exist with none (measured 2026-11-29); `sd` and `maxres` are conditional.
  * That is why rung selection always descends on failure rather than trusting the
  * requested rung to exist. (`default`, at 120x90, is unreachable — it is
  * narrower than `MIN_THUMBNAIL_WIDTH`, which is what rejects the placeholder.)
@@ -20,6 +20,15 @@ const YOUTUBE_THUMBNAIL_RUNGS = [
   { name: 'hqdefault', width: 480 },
   { name: 'mqdefault', width: 320 },
 ] as const;
+
+/** The characters a YouTube video ID is written in. Text outside it is no video: `getYouTubeVideoId` returns whatever the URL carries, and a thumbnail built from it answers the stand-in. */
+const VIDEO_ID_PATTERN = '[A-Za-z0-9_-]+';
+const VIDEO_ID_REGEX = new RegExp(`^${VIDEO_ID_PATTERN}$`);
+
+/** Exactly the URLs `buildThumbnailUrl` makes, capturing the video ID and the rung. The ID alphabet is the one extraction admits, so the builder and this are exact inverses. */
+const LADDER_URL_REGEX = new RegExp(
+  `^https://i\\.ytimg\\.com/vi_webp/(${VIDEO_ID_PATTERN})/(${YOUTUBE_THUMBNAIL_RUNGS.map((rung) => rung.name).join('|')})\\.webp$`
+);
 
 /** Path segments that carry the video ID directly after them */
 const YOUTUBE_ID_SEGMENTS = ['embed', 'shorts', 'v', 'live'];
@@ -95,7 +104,7 @@ const THUMBNAIL_PATH_REGEX =
  * holds the thumbnail URL.
  *
  * Deliberately limited to the two hosts this module emits — its only job is to
- * recognise our own URLs, not to classify arbitrary ytimg links.
+ * recognize our own URLs, not to classify arbitrary ytimg links.
  */
 export function getVideoIdFromThumbnailUrl(url: string): string | null {
   try {
@@ -108,6 +117,11 @@ export function getVideoIdFromThumbnailUrl(url: string): string | null {
   }
 }
 
+/** Whether text is a YouTube video ID: only an ID in the alphabet `buildThumbnailUrl` writes gets a thumbnail URL `isYouTubeThumbnailUrl` recognizes. */
+export function isYouTubeVideoId(id: string): boolean {
+  return VIDEO_ID_REGEX.test(id);
+}
+
 /**
  * Build the serving URL for a rung.
  *
@@ -116,8 +130,35 @@ export function getVideoIdFromThumbnailUrl(url: string): string | null {
  * a rung wherever `img.youtube.com/vi` carries it, and to answer a miss with the
  * same 120x90 placeholder — so the width check below applies unchanged.
  */
-function buildThumbnailUrl(videoId: string, rung: string): string {
+export function buildThumbnailUrl(videoId: string, rung: string): string {
   return `https://i.ytimg.com/vi_webp/${videoId}/${rung}.webp`;
+}
+
+/** A ladder URL's video ID and its rung's index in `YOUTUBE_THUMBNAIL_RUNGS`, or null for any other URL. */
+function parseLadderUrl(
+  url: string
+): { videoId: string; rungIndex: number } | null {
+  const match = LADDER_URL_REGEX.exec(url);
+  if (!match) return null;
+  return {
+    videoId: match[1],
+    rungIndex: YOUTUBE_THUMBNAIL_RUNGS.findIndex(
+      (rung) => rung.name === match[2]
+    ),
+  };
+}
+
+/** Whether a URL is one `buildThumbnailUrl` makes: a rung of the ladder. A thumbnail URL the user wrote (`img.youtube.com`, `/vi/`, `.jpg`, `default.jpg`) is an ordinary external image and never steps down. */
+export function isYouTubeThumbnailUrl(url: string): boolean {
+  return LADDER_URL_REGEX.test(url);
+}
+
+/** The same video's next smaller rung, or null after `mqdefault` and for any URL off the ladder. */
+export function nextThumbnailUrl(url: string): string | null {
+  const parsed = parseLadderUrl(url);
+  if (!parsed) return null;
+  const next = YOUTUBE_THUMBNAIL_RUNGS[parsed.rungIndex + 1];
+  return next ? buildThumbnailUrl(parsed.videoId, next.name) : null;
 }
 
 /**
@@ -125,7 +166,76 @@ function buildThumbnailUrl(videoId: string, rung: string): string {
  * mqdefault (lowest quality we try) is 320px wide.
  * Placeholders are typically 120px wide.
  */
-const MIN_THUMBNAIL_WIDTH = 320;
+export const MIN_THUMBNAIL_WIDTH = 320;
+
+/** Whether an element holds YouTube's 120x90 "missing" stand-in: its `src` attribute is a ladder URL, and it decoded narrower than any real rung. A miss answers HTTP 404 with a decodable picture, so `<img>` fires `load` for it, and only the width tells it apart. */
+export function isThumbnailStandIn(img: HTMLImageElement): boolean {
+  const src = img.getAttribute('src');
+  return (
+    src !== null &&
+    isYouTubeThumbnailUrl(src) &&
+    img.naturalWidth > 0 &&
+    img.naturalWidth < MIN_THUMBNAIL_WIDTH
+  );
+}
+
+/**
+ * The rungs YouTube answered with its stand-in, by video ID, for the plugin session.
+ *
+ * Without it every draw, remount and reopen of a card asks for the same missing rung again, and its answer carries `cache-control: max-age=30`, so each is a round trip (55–282ms on desktop, measured). A found rung is deliberately not remembered: one recorded by a narrow view would hand a wide cover a 320px picture.
+ */
+const missingRungs = new Map<string, Set<string>>();
+
+/** Record a rung as missing for its video. Only a stand-in `load` calls this, never an `error`: an error is a network failure and says nothing about the rung. */
+export function recordMissingRung(url: string): void {
+  const parsed = parseLadderUrl(url);
+  if (!parsed) return;
+  const rungName = YOUTUBE_THUMBNAIL_RUNGS[parsed.rungIndex].name;
+  const recorded = missingRungs.get(parsed.videoId);
+  if (recorded) recorded.add(rungName);
+  else missingRungs.set(parsed.videoId, new Set([rungName]));
+}
+
+/** The index of the first rung from `fromIndex` down that the memo does not hold missing for the video, or -1 when it holds every one. */
+function firstUnknownRungIndex(videoId: string, fromIndex: number): number {
+  const recorded = missingRungs.get(videoId);
+  for (let i = fromIndex; i < YOUTUBE_THUMBNAIL_RUNGS.length; i++) {
+    if (!recorded?.has(YOUTUBE_THUMBNAIL_RUNGS[i].name)) return i;
+  }
+  return -1;
+}
+
+/** The URL an element shows a set entry with: the first rung from the entry's own down that is not known missing — never above it, so a narrow view's entry never asks for more than its card needs. Unchanged for a URL off the ladder. With every rung from there down known missing it is `mqdefault`, so a dead video costs one round trip per draw rather than four. */
+export function startThumbnailUrl(url: string): string {
+  const parsed = parseLadderUrl(url);
+  if (!parsed) return url;
+  const index = firstUnknownRungIndex(parsed.videoId, parsed.rungIndex);
+  if (index === parsed.rungIndex) return url;
+  const rung =
+    YOUTUBE_THUMBNAIL_RUNGS[
+      index === -1 ? YOUTUBE_THUMBNAIL_RUNGS.length - 1 : index
+    ];
+  return buildThumbnailUrl(parsed.videoId, rung.name);
+}
+
+/** The next smaller rung not known missing, or null once every smaller rung is — the step-down's shortcut to its final `error`. */
+export function nextUnknownThumbnailUrl(url: string): string | null {
+  const parsed = parseLadderUrl(url);
+  if (!parsed) return null;
+  const index = firstUnknownRungIndex(parsed.videoId, parsed.rungIndex + 1);
+  return index === -1
+    ? null
+    : buildThumbnailUrl(parsed.videoId, YOUTUBE_THUMBNAIL_RUNGS[index].name);
+}
+
+/** Whether the video is known to have no thumbnail at all: `mqdefault`, which every video with any thumbnail has, answered the stand-in (measured, a video that exists but has none included). */
+export function isThumbnailKnownDead(url: string): boolean {
+  const parsed = parseLadderUrl(url);
+  if (!parsed) return false;
+  const lastRung =
+    YOUTUBE_THUMBNAIL_RUNGS[YOUTUBE_THUMBNAIL_RUNGS.length - 1].name;
+  return missingRungs.get(parsed.videoId)?.has(lastRung) ?? false;
+}
 
 /** One rung's probe answer: a real thumbnail, YouTube's placeholder (a definitive miss), or no answer at all — an error or the timeout. */
 type RungProbeResult = 'valid' | 'miss' | 'failed';
@@ -133,7 +243,7 @@ type RungProbeResult = 'valid' | 'miss' | 'failed';
 /**
  * Validate YouTube thumbnail URL and check it's not a placeholder
  *
- * A miss is HTTP 404 carrying a decodable 120x90 grey image, and `<img>` decides
+ * A miss is HTTP 404 carrying a decodable 120x90 gray image, and `<img>` decides
  * load-vs-error by whether the bytes decode, not by status — so the placeholder
  * fires `onload` and only the width check rejects it. Verified on both hosts.
  */
@@ -200,8 +310,8 @@ export function getYouTubeTargetWidth(
  * Picks the narrowest rung that still covers the target, then descends — a rung
  * wider than the target costs bytes for pixels that are scaled away, and the
  * conditional rungs make descent mandatory. A target wider than every rung falls
- * back to the full ladder. An omitted target keeps the historic maxres-first
- * walk, for callers that have no display size to offer.
+ * back to the full ladder. An omitted target walks the full ladder, maxres
+ * first, for callers that have no display size to offer.
  */
 function selectRungs(
   targetWidth?: number
@@ -229,16 +339,16 @@ export function youtubeRungKey(targetWidth?: number): string {
   return selectRungs(targetWidth)[0].name;
 }
 
-/** Probe outcome for a YouTube video's thumbnail. `none` means every rung answered with YouTube's placeholder, a definitive miss, so it is memoised for the session; `transient` means no rung was valid and at least one failed on the network, with an error or the timeout, so it is not memoised and the next fresh load probes again. */
+/** Probe outcome for a YouTube video's thumbnail, which only the image viewer's full-resolution upgrade asks for: cards show the ladder's rungs directly and step down on the stand-in. `none` means every rung answered with YouTube's placeholder, a definitive miss, so it is memoized for the session; `transient` means no rung was valid and at least one failed on the network, with an error or the timeout, so it is not memoized and the next upgrade probes again. */
 export type YouTubeThumbnailResult =
   { kind: 'found'; url: string } | { kind: 'none' } | { kind: 'transient' };
 
 /**
  * Resolved thumbnails, keyed by video ID **and the rung ladder the target width selects** (`youtubeRungKey`), for the life of the plugin.
  *
- * Probing costs a network round trip per rung, and callers re-run on every
- * re-render, so without this a scroll back to a card re-probes what was already
- * answered. Promises are stored rather than values so concurrent callers share
+ * Probing costs a network round trip per rung, and the image viewer asks on
+ * every open and every step onto a frame, so without this a step back to a
+ * frame re-probes what was already answered. Promises are stored rather than values so concurrent callers share
  * one probe. Entries are a found URL or a definitive miss, so the map stays
  * small enough to leave unbounded — same rationale as `imageMetadataCache`.
  *
@@ -248,7 +358,7 @@ export type YouTubeThumbnailResult =
  * reverse). The *resolved* rung cannot serve as the key — it is unknown until
  * the probe finishes.
  *
- * Only a definitive miss is cached, meaning every rung answered with YouTube's placeholder: YouTube does eventually backfill `maxresdefault`, but only over days, and this map does not outlive a plugin reload. A network failure is not: a rung that errored or timed out says nothing about the video, so a `transient` result leaves the map as it settles and the next fresh load probes again, while the callers already waiting on it still share it.
+ * Only a definitive miss is cached, meaning every rung answered with YouTube's placeholder: YouTube does eventually backfill `maxresdefault`, but only over days, and this map does not outlive a plugin reload. A network failure is not: a rung that errored or timed out says nothing about the video, so a `transient` result leaves the map as it settles and the next upgrade probes again, while the callers already waiting on it still share it.
  */
 const thumbnailCache = new Map<string, Promise<YouTubeThumbnailResult>>();
 
@@ -290,7 +400,8 @@ export function resolveYouTubeThumbnail(
   return resolution;
 }
 
-/** Drop every resolved thumbnail. Exposed for tests. */
+/** Drop every resolved thumbnail and every rung recorded missing. Exposed for tests. */
 export function clearYouTubeThumbnailCache(): void {
   thumbnailCache.clear();
+  missingRungs.clear();
 }

@@ -1,89 +1,19 @@
-@use 'url-button-selectors' as *;
-// For $grid-covers-untrimmed, which the top-right placeholder rules' trimmed Contain exclusion gates on.
-@use '../selectors' as *;
-
 .dynamic-views {
   .card .card-title-area {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: var(--size-4-2);
-    /* Block-end room for the URL button hover background's containment strip, which the poster rule below writes. */
-    padding-block-end: var(--dynamic-views-title-area-icon-strip, 0px);
   }
 
   /* Keep clamped title/subtitle text from inflating card-content scroll height
      in poster mode. clip, not hidden: both contain the overflow, but clip creates
-     no scroll box. This clips at the padding box, so the strips below give the
-     URL button's hover background room to paint — see the matching card-content
-     strip in _poster.scss.
+     no scroll box.
      The clip is also why the gutter glyph's row is never hosted inside this box:
      a one-line poster title leaves the area 23.5px tall against the glyph's 37px,
-     and the bottom 17px is cut. See the host rules above. */
+     and the bottom 17px is cut. See the host comment below. */
   .card.image-format-poster .card-title-area {
     overflow: clip;
-    padding-block-start: var(--size-2-2);
-    padding-inline-end: var(--size-2-2);
-    margin-block-start: calc(-1 * var(--size-2-2));
-    margin-inline-end: calc(-1 * var(--size-2-2));
-  }
-
-  /* The icon's border box is taller than a single title line, so its hover
-     background bleeds past the header on every side. The strips above contain
-     the bleed at block-start and inline-end; this one contains it at block-end,
-     through the variable the base rule's padding reads. It must resolve to real
-     height, not a negative block-end margin — that leaves the border box
-     overhanging the flow, which the scroll container counts as scrollable
-     overflow and poster's JS clipping then acts on. On a title-only
-     card the rule below hands the 4px straight back, so the card is no taller
-     than one without an icon.
-     :not(.has-pinned-url-button) because a poster card that pins the button to the
-     card instead, where it is out of flow and bleeds into nothing — there is no
-     overhang left in the header to contain. The same gate is on the title-only
-     give-back below, so the pair stays balanced. */
-  .card.image-format-poster.has-url-icon:not(.has-pinned-url-button)
-    .card-title-area {
-    --dynamic-views-title-area-icon-strip: var(--size-2-2);
-  }
-
-  /* Give-back, title-only card: paid out of the card's own bottom padding.
-     Subtracted rather than replaced — a snippet or theme can set the padding,
-     so a literal would override its value. Below 4px there is nothing left to
-     give back and the card grows by the shortfall. */
-  .card.image-format-poster.has-url-icon:not(
-      .has-pinned-url-button,
-      .has-card-content
-    ) {
-    padding-block-end: max(
-      0px,
-      calc(var(--dynamic-views-card-padding, 8px) - var(--size-2-2))
-    );
-  }
-
-  /* Give-back, content card: the hover background keeps the same moat against
-     content below it that the card's padding gives it at the edges, so it reads
-     identically on hover wherever it sits. Without a strip the flex gap already
-     absorbs the bleed, leaving gap − bleed, so the body moves down by the
-     remainder. */
-  .card.has-url-icon.has-card-content .card-body {
-    margin-block-start: calc(2 * var(--size-2-2) - var(--size-2-3));
-  }
-
-  /* Poster's block-end strip already pushes the body a full gap clear of the
-     hover background, so here the moat is reached by pulling back rather than
-     pushing down. */
-  .card.image-format-poster.has-url-icon.has-card-content .card-body {
-    margin-block-start: calc(var(--size-2-2) - var(--size-2-3));
-  }
-
-  /* Out of flow the hover background bleeds into nothing, so both give-backs above
-     are unearned on a pinned card — same reasoning as the cover rule further down.
-     Zeroed additively rather than by re-scoping those arms with :not(.has-pinned-url-button),
-     which at (0,7,0) would have started outranking rules it has no business
-     deciding. */
-  .card.image-format-poster.has-pinned-url-button.has-url-icon.has-card-content
-    .card-body {
-    margin-block-start: 0;
   }
 
   .card-title-block {
@@ -103,12 +33,14 @@
        Block only, never inline: the glyph shares the card's left edge with the
        property rows and the text preview below it, and any inline padding here
        would break that alignment.
-       The padding is what is LEFT of --size-4-4 once the neighbouring gap is
+       The padding is what is LEFT of --size-4-4 once the neighboring gap is
        counted, so the visible space around a 32px glyph is 16px whatever sits
-       next to it — three different neighbours, one number:
+       next to it — three different neighbors, one number:
          above         the card's own padding, which a snippet or theme can set
          below, title  nothing; .card-title-block declares no gap
-         below, body   --size-2-3, .card-content's header-to-body gap
+         below, a .card-content sibling   --size-2-3, .card-content's gap: the
+                       body on a titleless card, the lead a Top row hangs
+                       above (the rule below)
        max() rather than a bare calc() because that padding can be set past
        16px, where it already exceeds the target and this row adds
        nothing. Clamping is what CSS would do anyway; saying so is cheaper than
@@ -122,11 +54,10 @@
       var(--size-4-4);
   }
 
-  /* Titleless: the row's neighbour below is .card-body, a .card-content
-     sibling, so that box's gap lands under the padding and has to come out of
-     it. With a title the next element is inside .card-title-block, which
-     declares no gap, and the rule above already gives the full --size-4-4. */
-  .card:not(.has-title) .card-title-markers {
+  /* The row's neighbor below is a .card-content sibling, so that box's gap lands under the padding and has to come out of it. Titleless: the neighbor is .card-body. Top above a lead: ensureMarkerRow hangs the row on .card-content ahead of the .card-lead, so no row above the title sits over the glyph, and the neighbor is the lead, or the title area while the lead shows nothing (display: none drops it from the gap), 16px from the glyph either way (measured). With a title and no lead the next element is inside .card-title-block, which declares no gap, and the rule above already gives the full --size-4-4.
+     Position-gated, since a Left row hangs on .card-content too and takes no block padding. */
+  .card:not(.has-title) .card-title-markers,
+  &.dynamic-views-icon-position-top .card .card-content > .card-title-markers {
     padding-block-end: calc(var(--size-4-4) - var(--size-2-3));
   }
 
@@ -134,20 +65,13 @@
     /* `Left`: the gutter the glyph is dropped into. Reserved on .card-content so
        every text child clears it at once — title area, body, and anything later
        added beside them — rather than on each child.
-       A variable, not a literal: a row hosted by .card-body reaches back across
-       exactly this distance, so a second statement of the width would be free to
-       drift from the padding's.
        --size-4-2 for the inline gap, not the glyph's own --size-2-2: 4px is what
        separates a text-sized icon from text on the same line, and at 32px in a
        column of its own it reads as a collision.
-       position: relative because .card-content only declares it in poster mode;
-       everywhere else the glyph would resolve against .card and land outside the
-       card's own padding. Declared for every gutter card, not only the ones this
-       box hosts: .card-body is inside it either way, and its own containing block
-       has to be this one rather than the card.
+       position: relative because .card-content only declares it in poster mode; everywhere else the glyph would resolve against .card and land outside the card's own padding.
        min-height because an out-of-flow glyph contributes no height of its own:
        a card with a one-line title and no body is shorter than the glyph, which
-       would then hang past the content box. The glyph no longer starts at 0 —
+       would then hang past the content box. The glyph does not start at 0 —
        the cap-top clamp below pushes it down — so the reservation has to carry
        that offset too, or the degenerate card is 4.46px short of holding it.
        Approximate on purpose: 1lh and 1cap resolve against .card-content's own
@@ -158,10 +82,6 @@
     --dynamic-views-icon-gutter: calc(
       var(--dynamic-views-icon-xl) + var(--size-4-2)
     );
-    /* The row's reach back out of its host. Zero here because this box's own
-       padding box already starts at the gutter's edge; the rule further down
-       negates the gutter for the one host the padding does displace. */
-    --dynamic-views-icon-gutter-reach: 0px;
     position: relative;
     min-height: calc(
       var(--dynamic-views-icon-xl) + (1lh - 1cap) / 2 +
@@ -170,67 +90,31 @@
     padding-inline-start: var(--dynamic-views-icon-gutter);
   }
 
-  /* The row's host is the box whose padding box starts where the card's first
-     text does, because the block offset below is one cap clamp against that top
-     and nothing else. `ensureMarkerRow` picks it and `syncStructuralClasses`
-     marks it.
-     .card-content is the host whenever the card has a title: the title area is
-     its first child, declares no block padding outside poster mode and carries no
-     margin, so the two tops coincide and the clamp lands on the title.
-     .card-body takes over when there is no title. A title area holding only the
-     URL button is 20px of header the title area's top no longer describes — the
-     first text is in the body, 28px down, and a row left on .card-content floats
-     that far above it.
-     Neither the title area nor the title block can host. The area is the
-     containing block a cover card's absolutely positioned URL button resolves
-     against, and positioning it drops that button out of the card's corner; the
-     block is inside the area, which poster clips, and a one-line poster title
-     leaves the glyph's bottom 17px cut off. Both measured. */
-  &.dynamic-views-icon-position-left .card .card-body.marker-host {
-    position: relative;
-    /* The body is .card-content's last child, so its floor is the card's: a body
-       holding one property row is shorter than the glyph and would let it hang
-       out of the card. Same reservation, same approximation, as .card-content's
-       above — see there.
-       The floor creates slack on a body whose only content is bottom properties,
-       which the rule below reclaims. */
-    min-height: calc(
-      var(--dynamic-views-icon-xl) + (1lh - 1cap) / 2 +
-        var(--dynamic-views-cap-clamp-bias)
-    );
-    /* The body starts past the gutter, the gutter being .card-content's inline
-       padding and the body one of its children. Negated from the same variable
-       the padding consumes, so the two cannot drift. */
-    --dynamic-views-icon-gutter-reach: calc(
-      -1 * var(--dynamic-views-icon-gutter)
-    );
-  }
-
-  /* Bottom properties are the body's only content, so they top-align beside the
-     glyph instead of being pushed to the body's end.
-     The reservation above makes the body taller than that single row, and the
-     `margin-top: auto` that Grid and Masonry put on bottom properties spends the
-     difference — measured 20.06px, leaving the row 19.59px below the glyph's cap
-     line. Zeroing it costs nothing elsewhere: `auto` resolves to 0 on any body
-     whose content already fills it, so the only cards this reaches are the ones
-     carrying slack. Measured across five view shapes — the row moves to the body
-     top in Grid and Masonry alike (residual -19.59px to +0.47px) and a body with a
-     text preview, a titled card and an `up top` glyph are all bit-identical.
-     `:first-child` is the test for "nothing above it in the body": the marker row
-     is appended rather than prepended, and a preview or a top-properties set would
-     precede the row and take the position. It reads structure, not layout, which is
-     why this needs no `:has()`. */
+  /* Bottom-only rows beside the glyph: on a titleless card whose body holds nothing above its bottom rows, the rows top-align beside the glyph instead of sinking to the body's end.
+     The body grows into .card-content's glyph reservation above, and the margin-top: auto that Grid and Masonry put on bottom properties spends the difference: without this rule a bottom-only row dropped 20–117px (measured: cover top, Fade poster and backdrop 20.1px, backdrop with a URL button 25.1px, side covers 117.1px). `auto` resolves to 0 on a body its content already fills, so only cards carrying slack move. .has-promoted-markers keeps icon-less titleless Grid cards bottom-aligned.
+     .card-body:first-child is the titleless test (a title area or a .card-lead comes first otherwise, and ensureMarkerRow appends the row after the body), and :first-child on the rows is "nothing above them in the body". Both read structure, not layout, which is why this needs no :has().
+     The second selector is the default thumbnail format with no image: a hidden .card-previews.thumbnail-placeholder-only precedes the rows, so :first-child misses and the row sat 20.1px (Grid) / 20.06px (Masonry) below where a cover card puts it (measured). :first-child on the placeholder keeps a body of top rows, placeholder and bottom rows bottom-pinned (measured: without it that card's bottom rows jumped from 101.1px to 32.9px).
+     Two selectors, not a trailing :is(): a multi-argument :is() as the rightmost compound files the rule in Blink's universal bucket. (0,9,0) and (0,10,0), above Grid's (0,7,0) margin-top: auto. */
   &.dynamic-views-icon-position-left
-    .card
-    .card-body.marker-host
-    > .card-properties-bottom:first-child {
+    .card.has-promoted-markers
+    .card-content
+    > .card-body:first-child
+    > .card-properties-bottom:first-child,
+  &.dynamic-views-icon-position-left
+    .card.has-promoted-markers
+    .card-content
+    > .card-body:first-child
+    > .thumbnail-placeholder-only:first-child
+    + .card-properties-bottom {
     margin-block-start: 0;
   }
 
-  &.dynamic-views-icon-position-left
-    .card
-    :is(.card-content, .card-body.marker-host)
-    > .card-title-markers {
+  /* The row's host is .card-content, whose padding box starts where the card's first text does: the block offset below is one cap clamp against that top and nothing else. Its first child is the title area, the .card-lead holding the rows above the title, or on a titleless card the .card-body (the URL button sits on .card, so no title area exists for it alone), and none declares block padding or carries a margin, so the two tops coincide and the clamp lands on the title, the lead's first row or the body's first text. The clamp is tuned to the title font, so beside a row it may sit a few px off: accepted.
+     A card whose only content is the glyph has an empty body, display: none, so the row sits at the gutter's own edge and aligns to nothing, there being no text to align to. The row stays here when an edit empties the body, so the glyph never goes down with it.
+     Neither the title area nor the title block can host: the block is inside
+     the area, which poster clips, and a one-line poster title leaves the
+     glyph's bottom 17px cut off. Measured. */
+  &.dynamic-views-icon-position-left .card .card-content > .card-title-markers {
     /* Absolute, not an in-flow flex item: an item would need a wrapper around the
        host's other children to stop those sitting beside it, and the wrapper would
        take the host's gap with it.
@@ -253,13 +137,13 @@
        The stacked position's block padding is its separation from the title
        under it. Nothing sits under this one, and any padding here would push the
        glyph off the text's top edge.
-       (0,6,0), which is what clears the stacked position's .card:not(.has-title)
+       (0,5,0), which is what clears the stacked position's .card:not(.has-title)
        arm at (0,4,0) — a tie there would be settled by source order alone. */
     position: absolute;
     inset-block-start: calc(
       (1lh - 1cap) / 2 + var(--dynamic-views-cap-clamp-bias)
     );
-    inset-inline-start: var(--dynamic-views-icon-gutter-reach);
+    inset-inline-start: 0;
     padding-block: 0;
   }
 
@@ -270,62 +154,43 @@
      and line height, so no choice of host would have supplied these on its own.
      The font family needs no declaration — the title declares none either, so the
      row and the title inherit the same one.
-     The .card-content host only. A .card-body host is clamping to a text preview
-     or a property row, whose metrics are the body's own, and pointing the row at
-     the title's there would push the glyph below the text it aligns to.
+     A card with a title, or a glyph-only card, which has no text to align to. A titleless card with body content clamps to a text preview or a property row, so it keeps the metrics .card-content passes to the body: given the title's, its glyph rose 1.10px in a base in a note (14px/21px body against the 15px/19.5px title, measured). On a titleless card has-card-content equals the body's has-body-content, there being no lead without a title.
      Nothing else on the row reads them: every glyph kind is an svg or img sized
      by explicit width/height, all absolute. */
-  &.dynamic-views-icon-position-left .card .card-content > .card-title-markers {
-    font-size: var(--dynamic-views-font-ui-medium);
-    line-height: var(--dynamic-views-line-height-tight);
-  }
-
-  /* Poster pads its title area down by --size-2-2 while pulling the area's own
-     box up by the same amount, so the area's border box still starts at
-     .card-content's top but the TITLE inside it starts --size-2-2 lower. The
-     glyph is pinned to .card-content, so without this it floats that far above
-     the text — measured at a uniform -4px across all 36 cards of a poster view,
-     against 0 everywhere else. Matching the padding rather than hardcoding 4px
-     keeps the two in step if that token ever moves.
-     A sum, not a replacement: the cap-top clamp above is the offset every format
-     needs, and this token is the extra displacement poster alone introduces. The
-     units still resolve against the title metrics the rule above sets on this
-     element, since 1lh and 1cap read computed style rather than the rule they
-     appear in.
-     Scoped to the .card-content host, which is the only one the area's padding
-     displaces: a .card-body host sits below the whole header and starts where its
-     own first text does, poster or not. */
   &.dynamic-views-icon-position-left
-    .card.image-format-poster
+    .card:is(.has-title, :not(.has-card-content))
     .card-content
     > .card-title-markers {
-    inset-block-start: calc(
-      var(--size-2-2) + (1lh - 1cap) / 2 + var(--dynamic-views-cap-clamp-bias)
-    );
+    font-size: var(--dynamic-views-font-ui-medium);
+    line-height: var(--dynamic-views-line-height-tight);
   }
 
   /* Poster fade bottom-aligns the content block over the image, so the stacked
      row's top padding holds the glyph off nothing — what sits above it is
      photograph, not a card edge. Measured on a 345.6px card: the block starts
      258.1px down and the glyph sat 270.1px from the card's top.
-     Fade alone. Overlay stacks its content from the top, 4px in, where that
-     padding is exactly what lands the glyph on the same 16px from the card edge
-     a plain card gives it — and a plain card keeps it for the same reason.
+     Fade alone. Overlay stacks its content from the top, as a plain card does,
+     where that padding is exactly what lands the glyph 16px from the card edge
+     — and a plain card keeps it for the same reason.
      The bottom padding stays: its job is separating the glyph from the title
-     under it, which no display mode changes. */
+     or the lead under it, which no display mode changes. The row comes
+     first in the content block with or without a lead, so this holds for
+     both. */
   &.poster-mode-fade.dynamic-views-icon-position-top
     .card.image-format-poster.has-poster
     .card-title-markers {
     padding-block-start: 0;
   }
 
-  .card-title-markers .card-title-icon :is(svg, img) {
+  /* Two selectors rather than one :is(), which would put the rule in the universal bucket. */
+  .card-title-markers .card-title-icon svg,
+  .card-title-markers .card-title-icon img {
     /* The glyph takes the largest rung, whatever its kind; the extension badge
        never promotes, so it keeps its own type scale beside the title.
        Known cost, accepted: xl is the one size Obsidian ships with no
        `calc(Npx * var(--preferred-text-scale))` arm, so this glyph alone does
        not follow the mobile text-scale slider.
-       (0,3,1) beats .dynamic-views .card-title-icon :is(svg, img) at (0,2,1).
+       (0,3,1) beats the slot's own svg and img rule at (0,2,1).
        Declares no color on purpose — the glyph keeps `color: inherit` from that
        rule, so the Icon section's Color setting still reaches a Lucide glyph. */
     width: var(--dynamic-views-icon-xl);
@@ -460,54 +325,6 @@
 }
 
 .dynamic-views {
-  #{$url-button-over-cover} .card-content {
-    position: absolute;
-    top: 0;
-    right: 0;
-    /* Above .multi-image-frame-current (2) and .multi-image-icon (3), below the card
-       border ::after (5). The card is an isolation: isolate stacking context, so
-       this is card-scoped. Shrink-wraps to the URL button, leaving the rest of the
-       cover free for scrub and Slide pointer events. */
-    z-index: 4;
-  }
-}
-
-/* Out of flow the hover background bleeds into nothing, so the give-back above
-   is unearned.
-   The placeholder arm leaves out a top cover under trimmed Contain, whose button stays in the header — see the top-right rule in card/_url-button.scss. */
-.dynamic-views #{$url-button-tr-image} .card-body,
-.dynamic-views
-  .dynamic-views-grid
-  #{$url-button-tr-ph}:not(
-    :where(
-      body:not(#{$grid-covers-untrimmed})
-        .dynamic-views.image-fit-contain
-        .card.card-cover-top
-    )
-  )
-  .card-body {
-  margin-block-start: 0;
-}
-
-/* URL button gone from flow and no title block left: the header would still eat a
-   flex gap. display: contents removes its box while leaving the icon to position
-   against .card.
-   The placeholder arm leaves out a top cover under trimmed Contain, whose button stays in the header — see the top-right rule in card/_url-button.scss. */
-.dynamic-views #{$url-button-tr-image}:not(.has-title-block) .card-title-area,
-.dynamic-views
-  .dynamic-views-grid
-  #{$url-button-tr-ph}:not(
-    :where(
-      body:not(#{$grid-covers-untrimmed})
-        .dynamic-views.image-fit-contain
-        .card.card-cover-top
-    )
-  ):not(.has-title-block)
-  .card-title-area {
-  display: contents;
-}
-
-.dynamic-views {
   /* Title markers: the Icon property glyph and the extension badge */
   /* Floated (#418): both markers are inline-level boxes at the start of the
      line, and `.card-title`'s word-break: break-word prefers moving an
@@ -524,21 +341,18 @@
     float: inline-start;
   }
 
-  /* The slot is built only when the Icon property resolves to a glyph, so it
-     always shows. Sizing needs nothing here: `.card-title-icon :is(svg, img)`
-     carries the default, and the marker row's own rule enlarges it. */
+  /* The slot is built only when the Icon property resolves to a glyph, so it always shows. Sizing needs nothing here: the slot's svg and img rule below carries the default, and the marker row's own rule enlarges it. */
   .card-title-icon {
     margin-inline-end: var(--size-2-2);
     display: inline-block;
     float: inline-start;
-    vertical-align: top;
     pointer-events: none;
     cursor: default;
   }
 
-  /* A Lucide svg, an emoji, symbol or color svg, or an img: every kind fills
-     the same 1em by 1lh box. */
-  .card-title-icon :is(svg, img) {
+  /* A Lucide svg, an emoji, symbol or color svg, or an img: every kind fills the same 1em by 1lh box. Two selectors rather than one :is(), which would put the rule in the universal bucket. */
+  .card-title-icon svg,
+  .card-title-icon img {
     /* calc derives boosted font-size on Android (1lh is boosted, ratio is constant) */
     width: calc(1lh / var(--dynamic-views-line-height-tight));
     height: 1lh; /* Intentionally 1lh (not calc) — matches line box for vertical-align */
@@ -547,13 +361,13 @@
     stroke-width: var(--dynamic-views-icon-xs-stroke-width);
   }
 
-  /* A block, not the inline default, in the title: WebKit's line clamp on .card-title painted an ellipsis after a title that exactly filled its line limit whenever the floated slot held an inline glyph, an atomic inline in a line box of the float's own (measured in macOS Safari 27.2; Chromium never did). A block leaves the float with no line box. The box is the same 1em by 1lh either way, and vertical-align no longer applies. Two selectors rather than one :is(), which would put the rule in the universal bucket. */
+  /* A block, not the inline default, in the title. WebKit's line clamp on .card-title paints its ellipsis on the last allowed line provisionally, then looks up the block holding the last formatted line to take it back off a title that fits; that lookup walks render children, last first, and descends into the floated slot, so it took a line inside the float for the title's last line and a title that exactly filled its line limit kept a stray ellipsis (measured in macOS Safari 27.2; Chromium never did). An inline glyph, an atomic inline, gave the float that line; a block glyph leaves the float with no line to take. The box is the same 1em by 1lh either way, and vertical-align no longer applies. Two selectors rather than one :is(), which would put the rule in the universal bucket. */
   .card-title-text .card-title-icon svg,
   .card-title-text .card-title-icon img {
     display: block;
   }
 
-  /* An image keeps its own proportions and centres in the box, as a Lucide
+  /* An image keeps its own proportions and centers in the box, as a Lucide
      glyph's square viewBox does under the svg default. */
   .card-title-icon img {
     object-fit: contain;
@@ -564,23 +378,51 @@
      to 415.6px on a 200px title (measured). 60% keeps 40% of the first line
      for the title (measured on a real card in Chromium: one- and two-line
      titles start on line one, and a long first word breaks beside the
-     float). */
+     float).
+     A table, not a plain floated block: WebKit's line clamp on .card-title
+     looks up the block holding the title's last line to take back its
+     provisional ellipsis, and that lookup walks render children, so it
+     descended into the float and took the run's line for the title's, leaving
+     the ellipsis after a title that exactly filled its line limit. A table's
+     section is not a block container, so the walk stops there. Inert in
+     Chromium. Failure without it: the stray ellipsis (152 of 158 exact-fit
+     cases, measured in macOS Safari 27.2). */
   .card-title-text .card-title-icon.is-run {
+    display: table;
     max-inline-size: 60%;
   }
 
   /* The run itself: one line of the title's own font, size and line height,
-     so it reads as part of the title line, ending in an ellipsis inside the
-     cap above. No --dynamic-views-icon-xl here: that is the Top row's
-     size. */
+     so it reads as part of the title line. No --dynamic-views-icon-xl here:
+     that is the Top row's size.
+     A one-line clamp of its own, so the run's line stays out of the title's
+     line budget. Failure without it: at one line the run's line became the
+     clamped one and got a second ellipsis, and the table above, which never
+     shrinks below its content's minimum width, ignored the 60% cap around a
+     nowrap run (slot 348.8px for 122.4px; measured in macOS Safari 27.2).
+     The clamp is also the run's ellipsis at the cap: the run wraps, breaking
+     at any character, and cuts at its first line, in place of a nowrap
+     text-overflow ellipsis. */
   .card-title-text .card-title-icon .dynamic-views-glyph-run {
-    display: inline-block;
-    max-inline-size: 100%;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
     block-size: 1lh;
-    white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
-    vertical-align: bottom;
+    white-space: normal;
+    word-break: break-all;
+  }
+
+  /* An html value's run at Title: (0,4,0) over the shared rule's (0,3,0),
+     which keeps bounding the Top row. The run above bounds the height. */
+  .card-title-text .dynamic-views-glyph-run > .dynamic-views-html-value {
+    /* No formatting context of its own: Chromium's clamp does not enter one,
+       and a long html run was clipped with no ellipsis (32 of 32 cards). */
+    overflow: visible;
+    /* Without it a long html run ignores the 60% cap in both engines (WebKit:
+       slot 353.1px on a 284px title, for 170.4px; Chromium: 32 long html rows
+       change slot, run and title text rects). */
+    white-space: normal;
   }
 
   /* An emoji font paints its glyph in its own colors and ignores this; a glyph
@@ -591,19 +433,27 @@
     fill: currentColor;
   }
 
-  /* An Icon property color: the circle fills with the value itself, so the
-     Icon color setting, which tints the other kinds, does not reach it. Sized
-     by the slot's svg rule like every other kind. */
+  /* An Icon property color: the circle fills with the value itself, so the Icon color setting, which tints the other kinds, does not reach it. Sized by the slot's svg rule like every other kind. */
+  /* currentColor for a var() the theme does not define, which passes the renderer's color screen: invalid at computed-value time, the fill would fall to the svg default black, invisible on a dark card. */
   .dynamic-views-icon-swatch {
-    fill: var(--dynamic-views-icon-swatch-color);
+    fill: var(--dynamic-views-icon-swatch-color, currentColor);
   }
 }
 
 /* Show file type badge: the extension badge */
+/* A table, with a one-line clamp of its own on the pill below, for the run's
+   two reasons at Title: WebKit's lookup for the title's last line stops at a
+   table, and the pill's line stays out of the title's line budget. As a flex
+   container its ::before took a title line or became the clamp position.
+   Failure without both rules: the stray ellipsis after a title that exactly
+   fills its line limit (69 of 133 exact-fit cases), and at one line a 17.25px
+   title box for 19.5px (22 of 22 cases). Without the ::before clamp alone:
+   22 strays and a 21.75px badge box (measured in macOS Safari 27.2). The
+   padding centers the pill in the line, as align-items would in a flex box
+   (rects equal on desktop and Android). */
 body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext {
-  display: inline-flex;
-  align-items: center;
-  vertical-align: top;
+  display: table;
+  padding-block-start: calc((1lh - var(--dynamic-views-font-ui-medium)) / 2);
   height: 1lh;
   font-size: inherit;
   pointer-events: none;
@@ -613,6 +463,12 @@ body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext {
 
 body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext::before {
   content: attr(data-ext);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  /* An extension wider than the title paints one clamped line rather than a
+     second line across the title (measured in both engines). */
+  overflow: hidden;
   color: color-mix(in srgb, currentColor 80%, transparent);
   font-family: var(--dynamic-views-font-interface);
   font-size: var(--dynamic-views-font-ui-smaller);
@@ -653,6 +509,16 @@ body.dynamic-views-show-file-type-badge
   background-color: transparent;
   color: inherit;
   border: 1px solid color-mix(in srgb, currentColor 60%, transparent);
+  /* The badge's padding centers a pill exactly --dynamic-views-font-ui-medium
+     tall; the border makes this one 2px taller, which padding, unlike a flex
+     box's align-items, does not absorb. Failure without it: the pill sits 1px
+     low, flush with the badge's bottom, and at title sizes of 13px and below
+     the badge grows past 1lh and indents the title's second line (measured in
+     macOS Safari 27.2, Chromium and Android). The border's declared 1px is
+     what this cancels; where the engine snaps it narrower (0.762px at the
+     Pixel 8a's 2.625 density) the pill sits one device pixel above center —
+     accepted, CSS cannot read the snapped width. */
+  margin-block-start: -1px;
 }
 
 /* Poster badge: stronger border for colored title */
@@ -698,11 +564,10 @@ body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext-suffix {
 
   /* The hover rule in _property-colors.scss fades this same anchor to the same
      0.5, and the two are deliberately separate knobs rather than one shared
-     value — they were tuned apart during development (hover at 0.7 against this
-     0.5) and only later converged. Both set opacity on this element, so they
-     resolve by cascade, not by multiplication: hover is the more specific of the
-     two, which is why a press over the text on a hovering pointer shows no
-     further change. */
+     value, so either can be tuned without the other. Both set opacity on this
+     element, so they resolve by cascade, not by multiplication: hover is the
+     more specific of the two, which is why a press over the text on a hovering
+     pointer shows no further change. */
   .card-title a:active {
     opacity: 0.5;
   }
@@ -736,15 +601,15 @@ body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext-suffix {
   }
 
   /* Subtitle property content inherits the subtitle's color, and its descendants inherit in turn. No descendant arm: the plugin's own separator and segment colors are either inherit or deliberate overrides that would outrank such an arm anyway, and a trailing `*` arm would put the rule in Blink's universal bucket. */
-  .card-subtitle .property-content {
+  .card-subtitle .property-value {
     color: inherit;
     min-height: 0; /* Line height sizes it, not the row's fixed min-height */
   }
 }
 
-/* Subtitle clips where a property row scrolls - override property-content-wrapper's overflow */
+/* Subtitle clips where a property row scrolls - override property-value-wrapper's overflow */
 .dynamic-views {
-  .card-subtitle .property-content-wrapper {
+  .card-subtitle .property-value-wrapper {
     overflow: hidden;
   }
 }
@@ -754,7 +619,7 @@ body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext-suffix {
 /* The one-line case is excluded: it gets a plain block below instead of the clamp. */
 .dynamic-views:not(.subtitle-single-line)
   .card-subtitle
-  .property-content-wrapper {
+  .property-value-wrapper {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--dynamic-views-subtitle-lines, 2);
@@ -776,15 +641,15 @@ body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext-suffix {
   overflow-wrap: break-word;
 }
 
-/* A list, tags included, inherits the nowrap .property-content keeps for scrolling rows, so without this it ran on one line past the card edge, clipped with no ellipsis, instead of wrapping to the line limit (measured). */
+/* A list, tags included, inherits the nowrap .property-value keeps for scrolling rows, so without this it ran on one line past the card edge, clipped with no ellipsis, instead of wrapping to the line limit (measured). */
 .dynamic-views .card-subtitle .list-wrapper {
   white-space: normal;
 }
 
-/* Two arms rather than a trailing :is() list: Blink buckets a rule by its rightmost compound, and a bare multi-argument :is() lands it in the universal bucket. (0,3,0), above the (0,2,0) .property-content and .text-wrapper rules they override. The text spans inside stay inline: as blocks, the text either side of a link broke onto lines of its own. */
+/* Two arms rather than a trailing :is() list: Blink buckets a rule by its rightmost compound, and a bare multi-argument :is() lands it in the universal bucket. (0,3,0), above the (0,2,0) .property-value and .text-wrapper rules they override. The text spans inside stay inline: as blocks, the text either side of a link broke onto lines of its own. */
 .dynamic-views {
   .card-subtitle {
-    .property-content,
+    .property-value,
     .text-wrapper {
       display: block;
       width: 100%;
@@ -819,15 +684,15 @@ body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext-suffix {
   }
 }
 
-/* Text spans, links, lists and paths are inline content of .property-content or .text-wrapper, and text-overflow acts only on a block's own line boxes — so the ellipsis is declared on those two blocks. Two selectors rather than one :is(), which would put the rule in the universal bucket. */
-.dynamic-views.subtitle-single-line .card-subtitle .property-content,
+/* Text spans, links, lists and paths are inline content of .property-value or .text-wrapper, and text-overflow acts only on a block's own line boxes — so the ellipsis is declared on those two blocks. Two selectors rather than one :is(), which would put the rule in the universal bucket. */
+.dynamic-views.subtitle-single-line .card-subtitle .property-value,
 .dynamic-views.subtitle-single-line .card-subtitle .text-wrapper {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 /* WebKit paints no text-overflow ellipsis for text inside a -webkit-box line-clamp container — the text is clipped mid-letter instead, on every Apple device, while Chromium computes -webkit-box plus a clamp as flow-root and paints it. The one-line case needs no clamp, because nowrap already holds it to one line, so the wrapper is a plain block here. Block, not the wrapper's default flex, which would size the text to its full width and leave nothing to truncate. */
-.dynamic-views.subtitle-single-line .card-subtitle .property-content-wrapper {
+.dynamic-views.subtitle-single-line .card-subtitle .property-value-wrapper {
   display: block;
 }
 

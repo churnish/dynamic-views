@@ -11,7 +11,7 @@ import { analyzeHtmlValue } from './html-value';
 import { toInlineImageReference } from './image';
 import { resolveLucideIconName } from '../utils/icon-name';
 
-/** A value a property row draws instead of its text. `text` is what the row shows when nothing can be drawn: the value's raw data, exactly as it rendered before values were drawn. An html value always draws, so its `text` is the raw HTML the renderer sanitizes. */
+/** A value a property row draws instead of its text. `text` is what the row shows when nothing can be drawn: the value's raw data, as plain text. An html value always draws, so its `text` is the raw HTML the renderer sanitizes. */
 export type InlineValue =
   | { type: 'image'; reference: string; text: string }
   | { type: 'icon'; name: string; text: string }

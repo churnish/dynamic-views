@@ -1,13 +1,10 @@
 /**
- * Scrub mode's machinery, for multi-image thumbnails and Scrub covers: the touch swipe that commits one frame per swipe, the hover scrub helpers, and the one frame recovery path both share.
+ * Scrub mode's machinery, for multi-image thumbnails and Scrub covers: the touch swipe that commits one frame per swipe, the hover scrub helpers, the one frame recovery path both share, and the surface wiring that ties them to a card.
  *
- * Touch and hover are different interactions here: touch commits one image per
- * swipe (this file), while positional scrubbing is hover-only and lives in the
- * renderer's pointermove handler. `computeScrubIndex` and `applyScrubImage`
- * serve that hover path, and `setupFrameRecovery` is the one recovery path
- * both share; everything else here is swipe.
+ * Touch and hover are different interactions here: touch commits one image per swipe (this file), while positional scrubbing is hover-only and lives in the renderer's pointermove handler. `computeScrubIndex` and `applyScrubImage` serve that hover path, `setupFrameRecovery` is the one recovery path both share, and `setupScrubSurface` wires everything but the hover listeners onto a surface; everything else here is swipe.
  */
 
+import { Platform } from 'obsidian';
 import {
   focusFrame,
   releaseFocus,
@@ -15,27 +12,38 @@ import {
   showRequestedFrame,
   type PreloadState,
 } from './preload';
-import { stepClassesFor, stepFromShownFrame, swapFrameRoles } from './steps';
+import {
+  createFrameStepAnimation,
+  firstUnbrokenIndex,
+  observeVisibilityReset,
+  stepFromShownFrame,
+  unobserveVisibilityReset,
+} from './steps';
 import { canPointerSwipe } from '../hover-and-touch';
-import { hasBodyClass } from '../../utils/body-class';
 import {
   brokenImageUrls,
   handleImageLoad,
   markImageBroken,
 } from '../image-loader';
-import { firstUnbrokenIndex } from '../viewer-navigation';
 import { isClearedImageSrc } from '../image';
-import {
-  addScrollIndicatorRestore,
-  claimIndicator,
-  releaseIndicator,
-} from './icon';
+import { claimIndicator, releaseIndicator } from './icon';
 import {
   SCRUB_DIRECTION_THRESHOLD,
   FRAME_STEP_ANIMATION_MS,
   SWIPE_CLICK_SUPPRESS_MS,
 } from '../constants';
-import { clearFrame, frameRaw, heldFrame, roleElements } from './frame-state';
+import {
+  FRAME_NEXT_CLASS,
+  clearFrame,
+  frameRaw,
+  heldFrame,
+  roleElements,
+} from './frame-state';
+
+/** A hover pointer is over the surface — set and cleared by the renderer's hover scrub listeners, read by the stylesheet to hide the multi-image icon while the pointer scrubs. */
+export const SCRUB_HOVER_CLASS = 'scrub-hover';
+/** A touch swipe is under way on the surface, from its commit to its lift. */
+const SWIPE_ACTIVE_CLASS = 'swipe-active';
 
 // ── Pure helpers ──────────────────────────────────────────────────────────
 
@@ -48,6 +56,36 @@ export function computeScrubIndex(
   return Math.max(0, Math.min(Math.floor((x / width) * count), count - 1));
 }
 
+/** Hides a slide's incoming frame until its picture is decoded (Android app). */
+const DECODE_PENDING_CLASS = 'dynamic-views-decode-pending';
+
+/** The latest reveal each element waits on, so a decode a newer swipe or a recovery overtook leaves the class to the newer one. */
+const revealTokens = new WeakMap<HTMLImageElement, object>();
+
+/**
+ * Slide the frame in empty and show its picture once `decode()` settles (Android app).
+ *
+ * A large picture's first paint on a cover decodes on the frame path and holds the screen, which skips the slide: 330–370ms for 5800px (Pixel 8a), `decoding="async"` notwithstanding. Hidden, the frame has nothing to decode while it slides; `decode()` unpacks the picture off the main thread, which then paints without a hold (measured: the slide at 17ms frames from its first, the 5800px picture shown 260–300ms after the swipe, a small one within a frame). A rejected decode shows the frame at once, as before.
+ */
+function revealWhenDecoded(imgEl: HTMLImageElement): void {
+  const token = {};
+  revealTokens.set(imgEl, token);
+  imgEl.classList.add(DECODE_PENDING_CLASS);
+  const reveal = (): void => {
+    if (revealTokens.get(imgEl) !== token) return;
+    revealTokens.delete(imgEl);
+    imgEl.classList.remove(DECODE_PENDING_CLASS);
+  };
+  imgEl.decode().then(reveal, reveal);
+}
+
+/** Undo what a swipe gave a frame before that element swaps its picture in place: the `decoding="async"`, under which Chromium paints the empty surface for the decode where the default keeps the previous picture until the new one is decoded, and a reveal still waiting on its decode, which would hide the swapped-in picture until then. */
+function dropSwipeDecoding(imgEl: HTMLImageElement): void {
+  imgEl.removeAttribute('decoding');
+  revealTokens.delete(imgEl);
+  imgEl.classList.remove(DECODE_PENDING_CLASS);
+}
+
 /** Show the frame the hover points at, through the user path — clamped at the ends like the scrub itself. A frame the element already holds or waits on is left alone: every pointermove inside one frame's band lands here. */
 export function applyScrubImage(
   imgEl: HTMLImageElement,
@@ -56,6 +94,7 @@ export function applyScrubImage(
   onFrameBroken: (raw: string, el: HTMLImageElement) => void
 ): void {
   if (frameRaw(imgEl) === rawUrl) return;
+  dropSwipeDecoding(imgEl);
   showRequestedFrame(
     state,
     imgEl,
@@ -65,72 +104,12 @@ export function applyScrubImage(
   );
 }
 
-// ── Swipe animation state ───────────────────────────────────────────────
-
-interface SwipeAnimState {
-  isAnimating: boolean;
-  timeout: number | null;
-  exitClass: string;
-  enterClass: string;
-  /** Raw set entry the running slide is bringing in, so its index can be re-found after a splice. */
-  targetUrl: string;
-}
-
-/** Finish the current swipe animation immediately: remove classes, swap
- *  image roles, clear src on the now-next element, reset state. */
-function finishSwipeAnimation(
-  state: SwipeAnimState,
-  scrubEl: HTMLElement
-): void {
-  if (!state.isAnimating) return;
-
-  if (state.timeout !== null) {
-    window.clearTimeout(state.timeout);
-    state.timeout = null;
-  }
-
-  const roles = roleElements(scrubEl);
-  if (!roles) {
-    state.isAnimating = false;
-    return;
-  }
-
-  swapFrameRoles(
-    roles.currImg,
-    roles.nextImg,
-    state.exitClass,
-    state.enterClass
-  );
-
-  state.exitClass = '';
-  state.enterClass = '';
-  state.isAnimating = false;
-}
-
-/** Abandon the current swipe without finishing it: the outgoing frame keeps the current role and snaps back into place, and the incoming slot is emptied as a finished slide would leave it. Losing its enter class is what hides it again. */
-function abandonSwipeAnimation(
-  state: SwipeAnimState,
-  currImg: HTMLImageElement,
-  nextImg: HTMLImageElement
-): void {
-  if (state.timeout !== null) {
-    window.clearTimeout(state.timeout);
-    state.timeout = null;
-  }
-  if (state.exitClass) currImg.classList.remove(state.exitClass);
-  if (state.enterClass) nextImg.classList.remove(state.enterClass);
-  clearFrame(nextImg);
-  state.exitClass = '';
-  state.enterClass = '';
-  state.isAnimating = false;
-}
-
 // ── Touch swipe lifecycle ─────────────────────────────────────────────────
 
 export interface TouchSwipeOptions {
   scrubEl: HTMLElement;
   cardEl: HTMLElement;
-  /** Mutable array — spliced by the preload state's onBroken when images fail validation. */
+  /** Mutable array — refilled or spliced by the preload state's onBroken when images fail validation. */
   imageUrls: string[];
   /** Touch listener cleanup signal. */
   signal: AbortSignal;
@@ -138,30 +117,29 @@ export interface TouchSwipeOptions {
   preloadState: PreloadState;
   /** The surface's one recovery path — `setupFrameRecovery`'s return — for a frame the swipe waited on that proved broken. */
   onFrameBroken: (raw: string, el: HTMLImageElement) => void;
-  /** Called when a swipe commits a new frame, so the caller can drop hover-zoom
-   *  eligibility. Matters on hybrid devices where a trackpad hover and a touch
-   *  swipe both reach the same card. */
+  /** Called when a swipe commits a new frame, so the caller can drop hover-zoom eligibility. Matters on hybrid devices where a trackpad hover and a touch swipe both reach the same card. */
   onFrameChange?: () => void;
   /** Relayout once the card's ratio is known — the hook the first frame's load handler gets, handed to an incoming frame that loads in its place. */
   onLayoutUpdate?: () => void;
   /** Pre-read animation duration (ms). Avoids per-card getComputedStyle. */
   animationDuration?: number;
+  /** The renderer's `app.isMobile`, the test that chose Scrub for this card: on mobile a mouse, trackpad or pen already hover-scrubs the surface, so only a finger may also swipe it. */
+  isMobile: boolean;
 }
 
 /** The ways a scrub surface's frame moves without a swipe, handed back by `setupTouchSwipeNavigation`. */
 export interface TouchSwipeHandle {
   /** The full reset, for the surface leaving view or the hover leaving it: finishes any slide, drops the gesture state and shows the first frame. */
   reset: () => void;
-  /** Teardown: finishes any slide and drops the gesture state — its flags, `scrub-hover` and the scroll lock — but shows no frame, since the surface is going. */
+  /** Teardown: finishes any slide and drops the gesture state — its flags, `swipe-active` and the scroll lock — but shows no frame, since the surface is going. */
   dispose: () => void;
-  /** Show the first frame not marked broken, without claiming, and empty the incoming element, leaving a swipe still under way — its gesture flags, `scrub-hover` and the scroll lock — alone. With every frame marked broken it shows none, and reports every image failed through `onFrameBroken`. For use with no slide running. */
+  /** Show the first frame not marked broken, without claiming, and empty the incoming element, leaving a swipe still under way — its gesture flags, `swipe-active` and the scroll lock — alone. With every frame marked broken it passes each through `onFrameBroken`, which refills its slot from the note's reserve or splices it, then shows the first picture that took a slot, or none once the set is empty. For use with no slide running. */
   showFirstFrame: () => void;
   /** Move off a frame that just failed on `el`, judged by the slide running at the moment of the call. */
   recover: (el: HTMLImageElement) => void;
 }
 
-/** Wire up pointerdown/move/up/cancel for touch swipe-to-advance on a cover or thumbnail.
- * One swipe = one image change. Swipe left = next, swipe right = previous (natural scrolling). */
+/** Wire up pointerdown/move/up/cancel for touch swipe-to-advance on a cover or thumbnail. One swipe = one image change. Swipe left = next, swipe right = previous (natural scrolling). */
 export function setupTouchSwipeNavigation(
   opts: TouchSwipeOptions
 ): TouchSwipeHandle {
@@ -175,10 +153,7 @@ export function setupTouchSwipeNavigation(
   /** The frame on screen's index as of the last swipe or recovery — only the fallback a swipe steps from once the set no longer holds that frame. */
   let currentIndex = 0;
 
-  const { scrubEl, imageUrls, signal } = opts;
-
-  // Read once per setup, not per event — on mobile a mouse/trackpad/pen already hover-scrubs this surface, so only a finger may also swipe it.
-  const isMobile = hasBodyClass('is-mobile');
+  const { scrubEl, imageUrls, signal, isMobile } = opts;
 
   // Lazy-cached indicator — created after setupTouchSwipeNavigation returns
   let indicator: HTMLElement | null = null;
@@ -186,27 +161,24 @@ export function setupTouchSwipeNavigation(
 
   const animationDuration = opts.animationDuration ?? FRAME_STEP_ANIMATION_MS;
 
-  const animState: SwipeAnimState = {
-    isAnimating: false,
-    timeout: null,
-    exitClass: '',
-    enterClass: '',
-    targetUrl: '',
-  };
+  const animation = createFrameStepAnimation(scrubEl);
+  /** Raw set entry the running slide is bringing in, so its index can be re-found after a splice. */
+  let slideTargetUrl = '';
 
-  /** End the gesture under way: its flags, `scrub-hover` and the view's scroll lock. */
+  /** End the gesture under way: its flags, and — only when a swipe holds them — `swipe-active` and the view's scroll lock. Guarded, since every reset and teardown comes through here: the scroll container is shared by every card, so an unconditional write would rewrite its class once per surface as mobile scrolling mounts and unmounts them, and strip a lock another surface's live swipe holds. */
   const endSwipe = (): void => {
-    scrubEl.classList.remove('scrub-hover');
-    scrollContainer?.classList.remove('dynamic-views-scroll-locked');
-    swipeActive = false;
+    if (swipeActive) {
+      scrubEl.classList.remove(SWIPE_ACTIVE_CLASS);
+      scrollContainer?.classList.remove('dynamic-views-scroll-locked');
+      swipeActive = false;
+    }
     directionLocked = false;
   };
 
-  /** Stop following the press, ending the swipe it made if it made one. A press that never swiped leaves `scrub-hover` alone: the hover scrub sets it too. */
+  /** Stop following the press, ending the swipe it made if it made one. */
   const endPress = (): void => {
-    if (swipeActive) endSwipe();
+    endSwipe();
     pressPointerId = null;
-    directionLocked = false;
   };
 
   scrubEl.addEventListener(
@@ -251,7 +223,7 @@ export function setupTouchSwipeNavigation(
 
     // From the frame on screen, not currentIndex: the set is spliced in place as frames prove broken, and a stored index goes stale with every splice before it. A swipe always wraps, unlike the hover path, which clamps. A slide still running counts as landed — the frame it brings in is the one this swipe steps from.
     const { shownIndex, landingIndex: newIndex } = stepFromShownFrame(
-      animState.isAnimating ? roles.nextImg : roles.currImg,
+      animation.isAnimating ? roles.nextImg : roles.currImg,
       imageUrls,
       currentIndex,
       deltaX > 0 ? -1 : 1
@@ -268,31 +240,35 @@ export function setupTouchSwipeNavigation(
     }
     // Freeze scroll container to prevent vertical drift during horizontal swipe
     scrollContainer?.classList.add('dynamic-views-scroll-locked');
-    scrubEl.classList.add('scrub-hover');
-    // Hide multi-image indicator during the swipe (lazy query — indicator created after setup).
-    // claimIndicator hides it, marks this surface swiped, and restores the previously hidden indicator (exclusivity).
+    scrubEl.classList.add(SWIPE_ACTIVE_CLASS);
+    // Hide the multi-image indicator during the swipe, queried lazily since the indicator is created after setup. claimIndicator hides it, marks this surface swiped, and restores the previously hidden indicator (exclusivity).
     indicator ??= scrubEl.querySelector<HTMLElement>(
       '.thumbnail-indicator, .multi-image-icon'
     );
     if (indicator) claimIndicator(indicator);
 
     // Cancel any in-flight animation: finishing it hands the incoming frame the current role
-    const wasAnimating = animState.isAnimating;
-    if (wasAnimating) finishSwipeAnimation(animState, scrubEl);
+    const wasAnimating = animation.isAnimating;
+    animation.finish();
     const currImg = wasAnimating ? roles.nextImg : roles.currImg;
     const nextImg = wasAnimating ? roles.currImg : roles.nextImg;
 
     // A raw set entry, captured before anything can splice the set — recovery re-finds it by value
     const incomingUrl = imageUrls[newIndex];
 
+    // On Android a large picture's first paint decodes synchronously and holds the frame, which skips the slide (340–355ms for 5800px, Pixel 8a); only a slide's incoming frame takes it, since an in-place swap under `async` paints the empty surface for the decode; desktop Chromium paints a slide's incoming frame empty instead, and WebKit ignores it here; a picture past Chromium's decode cache cap (128MiB on Android, about 33.5MP) or on a WebView rastering in software still decodes synchronously, and on a cover the hold remains, which revealWhenDecoded below takes off
+    if (Platform.isAndroidApp) nextImg.setAttribute('decoding', 'async');
     // A committed frame change is an unambiguous statement of intent — a locked horizontal direction alone is not one, since the lock happens before the index is known to move. Every commit claims through focusFrame, wrapping like the swipe itself; the claim is idempotent, so a saturated active card starts nothing new.
+    const request = focusFrame(opts.preloadState, incomingUrl, true);
     showRequestedFrame(
       opts.preloadState,
       nextImg,
       incomingUrl,
-      focusFrame(opts.preloadState, incomingUrl, true),
+      request,
       opts.onFrameBroken
     );
+    // Only a frame whose picture is already downloaded: one still waiting on its load has no picture for decode() to unpack yet, and streams in as it downloads, as before
+    if (Platform.isAndroidApp && 'ready' in request) revealWhenDecoded(nextImg);
 
     // The first frame never loaded — the finished slide clears its src — so the incoming frame is the first to load and stands in for it, as the Slide navigator's onSlideChange does
     if (!opts.cardEl.classList.contains('image-ready')) {
@@ -311,24 +287,12 @@ export function setupTouchSwipeNavigation(
       );
     }
 
-    // Content follows finger: right swipe → exit-right + enter-right
-    //                         left swipe  → exit-left + enter-left
-    const { exitClass, enterClass } = stepClassesFor(deltaX < 0);
-    animState.exitClass = exitClass;
-    animState.enterClass = enterClass;
-    animState.targetUrl = incomingUrl;
-    animState.isAnimating = true;
-
-    currImg.classList.add(animState.exitClass);
-    nextImg.classList.add(animState.enterClass);
+    // Content follows finger: a left swipe slides left, a right swipe right
+    slideTargetUrl = incomingUrl;
+    animation.start(currImg, nextImg, deltaX < 0, animationDuration);
 
     currentIndex = newIndex;
     opts.onFrameChange?.();
-
-    animState.timeout = window.setTimeout(() => {
-      animState.timeout = null;
-      finishSwipeAnimation(animState, scrubEl);
-    }, animationDuration);
   };
 
   scrubEl.addEventListener(
@@ -355,8 +319,7 @@ export function setupTouchSwipeNavigation(
       endPress();
       // A press that never swiped held no lock and no scrub state, and the click its lift synthesizes is a tap the user meant
       if (!swiped) return;
-      // Suppress the click synthesized from this touch (card open / image viewer).
-      // Auto-removed — swipes don't always generate a click on WebKit, so a stale handler would eat the user's next deliberate tap.
+      // Suppress the click synthesized from this touch (card open / image viewer). Auto-removed — swipes don't always generate a click on WebKit, so a stale handler would eat the user's next deliberate tap.
       const suppress = (ev: MouseEvent) => {
         ev.stopPropagation();
         ev.preventDefault();
@@ -395,15 +358,7 @@ export function setupTouchSwipeNavigation(
     { signal, passive: false }
   );
 
-  // Restore indicator icon on next vertical scroll
-  if (scrollContainer) {
-    addScrollIndicatorRestore(
-      scrollContainer,
-      () => releaseIndicator(indicator),
-      signal
-    );
-  }
-  // A surface torn down mid-swipe gives up the hidden slot too, or module scope keeps its card's DOM reachable until another swipe claims
+  // The view's scroll brings the icon back (setupIndicatorRestoreTriggers in src/bases/utils.ts). A surface torn down mid-swipe gives up the hidden slot too, or module scope keeps its card's DOM reachable until another swipe claims
   signal.addEventListener('abort', () => releaseIndicator(indicator), {
     once: true,
   });
@@ -413,36 +368,39 @@ export function setupTouchSwipeNavigation(
     const roles = roleElements(scrubEl);
     if (!roles) return;
     clearFrame(roles.nextImg);
+    const isBroken = (url: string): boolean => brokenImageUrls.has(url);
     // Past any entry marked broken yet still in the set — by another card sharing the image, or the image viewer — which would only fetch a blank frame for recovery to splice
-    const firstIndex = firstUnbrokenIndex(0, 1, imageUrls, (url) =>
-      brokenImageUrls.has(url)
-    );
+    let firstIndex = firstUnbrokenIndex(0, 1, imageUrls, isBroken);
     if (firstIndex === -1) {
-      // Every entry is marked broken, so each is spliced through the one recovery path, whose last splice reports every image failed. Reported against the emptied incoming element, which holds none of them, so recovery only splices rather than moving the frame on screen back here.
+      // Every entry is marked broken, so each is passed through the one recovery path, which gives its slot to a picture from the note's reserve or splices it, and whose last splice reports every image failed. Reported against the emptied incoming element, which holds none of them, so recovery only refills or splices rather than moving the frame on screen back here.
       for (const url of [...imageUrls]) {
         if (imageUrls.length === 0) break;
         opts.onFrameBroken(url, roles.nextImg);
       }
-      return;
+      // A set refilled in place no longer empties, so the surface would otherwise show nothing although it holds loadable pictures
+      if (imageUrls.length === 0) return;
+      firstIndex = firstUnbrokenIndex(0, 1, imageUrls, isBroken);
+      if (firstIndex === -1) return;
     }
     currentIndex = firstIndex;
     const firstUrl = imageUrls[firstIndex];
     // Left alone when already held, loaded or still loading: writing the same source again would restart its load for nothing
     if (heldFrame(roles.currImg) !== firstUrl) {
+      dropSwipeDecoding(roles.currImg);
       showFrameUnclaimed(opts.preloadState, roles.currImg, firstUrl);
     }
   };
 
   const recover = (el: HTMLImageElement): void => {
-    if (!animState.isAnimating) {
+    if (!animation.isAnimating) {
       // No slide running, so the broken frame is the one on screen: step to the first valid frame
       showFirstFrame();
       return;
     }
     const roles = roleElements(scrubEl);
-    if (el.classList.contains('multi-image-frame-next') && roles) {
+    if (el.classList.contains(FRAME_NEXT_CLASS) && roles) {
       // Still incoming, so the frame on screen never changed. Finishing the slide would hand the broken frame the current role; abandoning it keeps the shown frame, and the next swipe steps on from it to the next valid one.
-      abandonSwipeAnimation(animState, roles.currImg, el);
+      animation.abandon(roles.currImg, el);
       currentIndex = Math.max(
         0,
         imageUrls.indexOf(frameRaw(roles.currImg) ?? '')
@@ -450,23 +408,21 @@ export function setupTouchSwipeNavigation(
       return;
     }
     // A later swipe is already sliding this frame out — only its destination needs re-finding in the spliced set
-    currentIndex = Math.max(0, imageUrls.indexOf(animState.targetUrl));
+    currentIndex = Math.max(0, imageUrls.indexOf(slideTargetUrl));
   };
 
   const reset = (): void => {
-    if (animState.isAnimating) {
-      finishSwipeAnimation(animState, scrubEl);
-    }
+    animation.finish();
     endSwipe();
+    // The hover scrub's own class too: the surface leaving view ends any hover over it
+    scrubEl.classList.remove(SCRUB_HOVER_CLASS);
     // Back to the first frame, so the preload order returns to index 0 with it
     releaseFocus(opts.preloadState);
     showFirstFrame();
   };
 
   const dispose = (): void => {
-    if (animState.isAnimating) {
-      finishSwipeAnimation(animState, scrubEl);
-    }
+    animation.finish();
     endSwipe();
   };
 
@@ -479,7 +435,7 @@ export interface FrameRecoveryOptions {
   elements: HTMLImageElement[];
   /** The surface's live image set. */
   imageUrls: string[];
-  /** Splices a broken frame out of the set and degrades the affordances with it — the surface's `createPreloadBrokenHandler`. */
+  /** Gives a broken frame's slot to a picture from the note's reserve, or splices it out of the set and degrades the affordances with it — the surface's `createPreloadBrokenHandler`. */
   spliceBroken: (raw: string) => void;
   /** Runs once no frame is left. */
   onAllFailed: () => void;
@@ -493,7 +449,7 @@ export interface FrameRecoveryOptions {
 /**
  * The one recovery path for a scrub surface's frames, wherever the failure shows up: an `error` on either element, or a download the display path waited on coming back broken.
  *
- * Wires one persistent `error` listener on each element and returns `onFrameBroken(raw, el)` for the display paths to call. A frame is always marked and spliced; the element is only moved on when it still holds that frame, so an error for a frame it has already left changes nothing on screen.
+ * Wires one persistent `error` listener on each element and returns `onFrameBroken(raw, el)` for the display paths to call. A frame is always marked, and refilled from the note's reserve or spliced; the element is only moved on when it still holds that frame, so an error for a frame it has already left changes nothing on screen.
  */
 export function setupFrameRecovery(
   opts: FrameRecoveryOptions
@@ -522,4 +478,79 @@ export function setupFrameRecovery(
     );
   }
   return onFrameBroken;
+}
+
+/** What `setupScrubSurface` wires onto a multi-image cover or thumbnail. */
+export interface ScrubSurfaceOptions {
+  /** The `.card-thumbnail` or `.card-cover` carrying `.multi-image`. */
+  scrubEl: HTMLElement;
+  cardEl: HTMLElement;
+  /** The surface's two frame elements, the first already showing the set's first frame. */
+  elements: [HTMLImageElement, HTMLImageElement];
+  /** The surface's live image set, refilled or spliced in place as frames prove broken. */
+  imageUrls: string[];
+  /** The card's preload state over `imageUrls`. */
+  preloadState: PreloadState;
+  /** The surface's broken handler, the one its preload state reports into. */
+  spliceBroken: (raw: string) => void;
+  /** Runs once no frame is left. */
+  onAllFailed: () => void;
+  /** Runs after a recovery moved the frame on screen. */
+  onRecovered?: () => void;
+  /** Runs when a swipe commits a new frame. */
+  onFrameChange?: () => void;
+  /** Relayout once the card's ratio is known. */
+  onLayoutUpdate?: () => void;
+  animationDuration?: number;
+  isMobile: boolean;
+  /** The card's render lifetime: aborting it tears the surface down. */
+  signal: AbortSignal;
+}
+
+/** A wired scrub surface: the one recovery path the hover scrub reports into, and the swipe's handle. */
+export interface ScrubSurface {
+  onFrameBroken: (raw: string, el: HTMLImageElement) => void;
+  swipe: TouchSwipeHandle;
+}
+
+/**
+ * Wire a scrub surface's machinery — everything but the renderer's hover scrub listeners: the one frame recovery path both elements report into, the touch swipe, the visibility reset that puts the surface back on its first frame when it returns into view, and the teardown when the card's signal aborts. The renderer and the suites call this one function, so what the suites exercise is what the renderer wires.
+ */
+export function setupScrubSurface(opts: ScrubSurfaceOptions): ScrubSurface {
+  const { scrubEl, imageUrls, signal } = opts;
+  // Declared before the recovery path, whose recover reaches it at call time
+  let swipe: TouchSwipeHandle | null = null;
+  const onFrameBroken = setupFrameRecovery({
+    elements: opts.elements,
+    imageUrls,
+    spliceBroken: opts.spliceBroken,
+    onAllFailed: opts.onAllFailed,
+    recover: (el) => swipe?.recover(el),
+    onRecovered: opts.onRecovered,
+    signal,
+  });
+  const touchSwipe = setupTouchSwipeNavigation({
+    scrubEl,
+    cardEl: opts.cardEl,
+    imageUrls,
+    signal,
+    preloadState: opts.preloadState,
+    onFrameBroken,
+    onFrameChange: opts.onFrameChange,
+    onLayoutUpdate: opts.onLayoutUpdate,
+    animationDuration: opts.animationDuration,
+    isMobile: opts.isMobile,
+  });
+  swipe = touchSwipe;
+  observeVisibilityReset(scrubEl, touchSwipe.reset);
+  signal.addEventListener(
+    'abort',
+    () => {
+      // Teardown, not a reset: a surface on its way out needs no first frame shown
+      touchSwipe.dispose();
+      unobserveVisibilityReset(scrubEl);
+    },
+    { once: true }
+  );
+  return { onFrameBroken, swipe: touchSwipe };
 }

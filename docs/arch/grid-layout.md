@@ -1,8 +1,8 @@
 ---
 title: Grid layout system
-description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, committed-row lock mount ordering, and the scroll pin that holds the view still while rows resize.
+description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, committed-row lock mount ordering, the scroll pin that holds the view still while rows resize, and group folds racing the loads in progress.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # Grid layout system
 
@@ -49,7 +49,7 @@ Shared cache objects for deduplicating async content loading across renders and 
 | Field          | Type                           | Purpose                                                       |
 | -------------- | ------------------------------ | ------------------------------------------------------------- |
 | `textPreviews` | `WeakMap<TFile, string>`       | Cached text preview content per file.                         |
-| `images`       | `WeakMap<TFile, ImageOutcome>` | Cached image outcome per file: its URLs, or a color, icon or emoji stand-in. |
+| `images`       | `WeakMap<TFile, ImageOutcome>` | Cached image outcome per file: its URLs, or a color, icon, text or html stand-in. |
 
 ### RenderState (`src/types.ts`)
 
@@ -57,16 +57,16 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 
 | Field                            | Type                      | Purpose                                                     |
 | -------------------------------- | ------------------------- | ----------------------------------------------------------- |
-| `version`                        | `number`                  | Incremented by every update past the guards and by every batch. A surgical expand still loading bails when it moved. The full render's post-await check reads it too, but nothing can move it then: updates wait and no batch starts. |
+| `version`                        | `number`                  | Incremented by every update past the guards and by every batch. A surgical expand still loading bails when it moved, which only an update can do: no batch starts during an expand's load. The full render's post-await check reads it too, but nothing can move it then: updates wait and no batch starts. |
 | `abortController`                | `AbortController \| null` | A fresh one per update. Nothing cancels a content load: the signal only tells a full render at its post-await check that it was stopped, which only unload does. |
-| `fullRenderPending`              | `boolean`                 | Up from a full render's hash claim until its content load returns and the tail begins drawing, or the render stops. An update arriving meanwhile waits (`pendingDataUpdate`), and `checkAndLoadMore()` starts no batch. See [Render guard system](#render-guard-system). |
+| `fullRenderPending`              | `boolean`                 | Up from a full render's hash claim until its content load returns and the tail begins drawing, or the render stops. An update arriving meanwhile waits (`pendingDataUpdate`), a heading toggle only flips the fold state and queues one, and `checkAndLoadMore()` starts no batch. See [Render guard system](#render-guard-system). |
 | `lastRenderHash`                 | `string`                  | Hash of settings + sort + group order + display settings + Property color tokens + formulas + shuffle state. Carries no entry data or fold set. `''` forces a full render (`invalidateRender()`). |
 | `lastSettingsHash`               | `string \| null`          | Hash of resolved settings (detects settings changes).       |
 | `lastPropertySetHash`            | `string \| null`          | Sorted property names hash (detects property set changes).  |
 | `lastSettingsHashExcludingOrder` | `string \| null`          | Settings hash without the property list (gates the content cache drop, the batch reset and the formula-result comparison). |
 | `lastRenderHashExcludingOrder`   | `string \| null`          | Render hash without the property order (detects reorder-only). Null after `invalidateRender()`. |
 | `lastFormulasKey`                | `string \| null`          | Formula definitions of the last full render (a change drops the content caches and refuses the in-place and reorder paths). |
-| `lastCollapsedHash`              | `string \| null`          | The fold set the cards show, claimed whole by the full render and the reorder fast path, and one group at a time by a surgical collapse or finished expand (`claimDrawnFoldSet()`). A mismatch sends the update to the full render. |
+| `lastDrawnFolds`                 | `Set<string> \| null`     | The fold set the cards show, claimed whole by the reorder fast path and by the full render, which claims it again as its tail begins drawing, and one group at a time (`claimDrawnFoldSet()`) by a surgical collapse, a finished expand, or an expand that left its cards to the batches below a group the render budget cut short. A mismatch with `collapsedGroups` (`sameFoldSet()`) sends the update to the full render. |
 | `lastMtimes`                     | `Map<string, number>`     | File modification times (detects content-only changes).     |
 
 ### Shared state interfaces (`src/types.ts`)
@@ -121,7 +121,7 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | `currentDoc`             | `Document`                                | Current document reference for popout-safe DOM operations.                                                    |
 | `updateLayoutRef`        | `{ current: (() => void) \| null }`       | Ref box for the renderer's layout requests (an image load or failure, a returned picture's `'picture-unpark'`). Set to `scheduleRowEqualize()`. |
 | `lastDataUpdateTime`     | `{ value: number }`                       | Ref box for throttle timestamp tracking. On `CardViewShared`, shared with Masonry. Zeroed by every replay. |
-| `pendingDataUpdate`      | `boolean`                                 | An update arrived while a batch held `isLoading` or a full render was pending; `consumePendingDataUpdate()` replays it. On `CardViewShared`, shared with Masonry. |
+| `pendingDataUpdate`      | `boolean`                                 | An update arrived while a batch held `isLoading` or a full render was pending, or a heading was toggled while either of those or a surgical expand was loading; `consumePendingDataUpdate()` replays it when the batch or the expand settles, or once the render has drawn. On `CardViewShared`, shared with Masonry. |
 | `trailingUpdate`         | `{ timeoutId, callback }`                 | Trailing edge throttle state for data updates.                                                                |
 | `committedRow`           | `{ groupKey, rowStart, reverse } \| null` | Currently locked row for Phase 1 committed-row lock. Cleared on completion, column change, or jump. |
 | `hasCommittedAnyRow`     | `boolean`                                 | First row commit flag — distinguishes cold start from continuous scroll in Step 3.                   |
@@ -142,7 +142,7 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 1. `applyCssOnlySettings()` — set CSS variables (`textPreviewLines`, `titleLines`, `imageRatio`, `imageSize`) and CSS classes (`imageDisplayMode`, `imageFit`) directly on container. Bypasses throttle for instant feedback.
 2. Read settings with stale-config fallback (`lastRenderedSettings`), normalize property names. (For the full resolution chain, stale config guards, and sparse storage, see [settings-resolution.md](settings-resolution.md).)
 3. Apply per-view CSS classes and variables (`applyViewContainerStyles`).
-4. Compute `renderHash` via `computeRenderHashes()` (`change-detection.ts`) — settings + display settings + Property color tokens + sort + group order + formulas + shuffle + properties, no entry data. The fold set comes back beside it as `collapsedHash`, compared against `lastCollapsedHash` rather than hashed, since a surgical fold is drawn without a full render. Entry churn is detected by `detectEntryChanges()` alone, and recorded by `commitMtimes()` (order or path set changed) or `applyMovedMtimes()` (only mtimes moved) in the same module. See [config-reactivity.md](config-reactivity.md).
+4. Compute `renderHash` via `computeRenderHashes()` (`change-detection.ts`) — settings + display settings + Property color tokens + sort + group order + formulas + shuffle + properties, no entry data. The fold set is compared beside it rather than hashed (`sameFoldSet()` against `lastDrawnFolds`), since a surgical fold is drawn without a full render. Entry churn is detected by `detectEntryChanges()` alone, and recorded by `commitMtimes()` (order or path set changed) or `applyMovedMtimes()` (only mtimes moved) in the same module. See [config-reactivity.md](config-reactivity.md).
 5. **Skip if hash unchanged and the fold set drawn** — restore column CSS variable (may be lost on tab switch), restore scroll position, return early. Schedule delayed re-checks at 100/250/500ms (`scheduleLateConfigRechecks()`) to catch late Obsidian config updates.
 6. Check fast paths (see §2, §3 below). Steps 5 and 6 are one decision, `chooseRenderPath()` (`change-detection.ts`), which returns `skip`, `in-place`, `reorder` or `full`; each path's body stays in the view.
 7. **Full render**:
@@ -150,6 +150,8 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
    - Calculate column count: `max(minColumns, floor((containerWidth + gap) / (cardSize + gap)))`. Set `--dynamic-views-grid-columns` CSS variable.
    - Process groups with shuffle logic. Collect visible entries up to `virtualItemCount`, skipping collapsed groups.
    - Load text previews and images (async). `renderState.fullRenderPending` is up from the hash claim before the load until the tail begins drawing, so an update arriving during the load waits for this render (see [Render guard system](#render-guard-system)). Nothing cancels the load: the render stops after it only when unload aborted `abortController`.
+   - Reload until every entry the tail draws is loaded: a heading toggled during the load only flips the fold state, so each pass collects again from the live `collapsedGroups` and loads only the entries no earlier pass loaded. The first pass always awaits; the loop ends on a collection that found nothing new, in the same task as the tail. See [Folds racing loads](#folds-racing-loads).
+   - First in the tail: lower `fullRenderPending`, then claim the live fold set again (`lastDrawnFolds`), which toggles during the load may have moved since the hash claim.
    - Preserve container height (`--dynamic-views-preserve-height`) to prevent scroll reset during DOM wipe.
    - Clear container, render group sections with headers and cards.
    - Post-insert measurement passes (see §Post-insert measurement passes).
@@ -167,7 +169,7 @@ Triggered when file **content** changed (mtime differs) or a shown formula resul
 
 1. `changedPaths.size > 0` — at least one file has a new mtime, or a shown formula result that moved (`addFormulaResultChanges()`).
 2. `renderHash === lastRenderHash` — no other change shares the update: a forced full render (`invalidateRender()`), a shuffle, a display setting or a group order change takes the full render even with a note edit in it. `!settingsChanged` and `!formulasChanged` are checked too.
-3. `collapsedHash === lastCollapsedHash` — the fold set is the one drawn. A fold drawn surgically is claimed, so the edit after it stays on this path; one changed without being drawn takes the full render.
+3. `sameFoldSet(collapsedGroups, lastDrawnFolds)` — the fold set is the one drawn. A fold drawn surgically is claimed, so the edit after it stays on this path; one changed without being drawn takes the full render.
 4. `changedCardsKeepGroups()` — every changed card in the loaded window still belongs to the groups it is drawn in. The flat order follows the sort alone, so a note edited into another group under a sort that ignores the group-by property passes the order check below and would stay under its old heading.
 5. `orderUnchanged` — entry order matches previous render, which implies `pathsUnchanged`. Uses `lastMtimes` Map insertion order (preserved across renders) compared element-wise against current `allEntries`. When Bases re-sorts by any property, the order differs and the fast path is skipped, triggering a full re-render that places cards at their correct positions.
 
@@ -202,7 +204,7 @@ Triggered when only property **order** changed (not the set of properties, not a
 2. `propertySetUnchanged` — sorted property names hash unchanged (same properties, different order).
 3. `!settings.invertPairingForProperty` — pairing is position-dependent; reorder changes row count.
 4. `renderHashExcludingOrder === last` — every render hash input except the property order, `titleProperty` and `subtitleProperty` included, and of the order which rows sit above the title and above the text preview (`titleSplitKey()`), so a move across either takes the full render (see [config-reactivity.md](config-reactivity.md#renderhashexcludingorder)). A display setting, Property color, shuffle or group order change processed in the same update as a reorder fails it and takes the full render, since this path redraws property rows alone and then claims `renderHash`. So does a forced full render: `invalidateRender()` clears the stored value.
-5. `collapsedHash === lastCollapsedHash` — a fold set not drawn rides in no render hash, so it is compared on its own.
+5. `sameFoldSet(collapsedGroups, lastDrawnFolds)` — a fold set not drawn rides in no render hash, so it is compared on its own.
 6. `orderUnchanged && changedPaths.size === 0` — no file additions, removals, modifications or reorders. The order, not just the path set: this path keeps the cards where they are, and `commitMtimes()` has already recorded a new entry order.
 
 **Execution**:
@@ -218,29 +220,31 @@ Triggered when only property **order** changed (not the set of properties, not a
 
 `appendBatch(totalEntries)` — triggered by scroll or initial load.
 
-1. Collect only **new** entries (from `previousVirtualItemCount` to `virtualItemCount`), skipping collapsed groups.
+1. Collect only **new** entries (from `previousVirtualItemCount` to `virtualItemCount`), skipping collapsed groups. The fold set is read once per batch (`foldedAtBatch`), as Masonry's `batchGroups` reads it: a toggle during the load is left to the update it queues, so a live read after the load would draw a group whose entries the batch never loaded.
 2. `isLoading` is already `true` (set by `checkAndLoadMore` before calling `appendBatch`).
 3. Load content for new entries only (cache-hit no-op for already-loaded).
-4. Render new cards into existing or new group containers. Handle group boundaries — create new group section with header when group key changes.
+4. Render new cards into existing or new group containers. Handle group boundaries — create new group section with header when group key changes, unless the group's container is still on the page holding no items: a group unfolded while a group above was cut short keeps the empty container its folded section drew, and the batch fills it under that heading. A collapsed group gets its section and folded heading (`ensureFoldedGroupSection()`) once the window has drawn every unfolded entry above it, unless the full render's tail or an earlier batch drew one: the tail stops at the first unfolded group past its budget, so a collapsed group below that one has no heading until a batch reaches it.
 5. Create `VirtualItem` for each new card during rendering. Observe with `cardResizeObserver`.
 6. Update `previousVirtualItemCount` to captured `currCount`.
 7. Post-insert measurement passes scoped to new cards only (see §Post-insert measurement passes).
 8. `rebuildGroupIndex()` to update indices. Measure new card positions. `updateCachedGroupOffsets()`. If virtual scrolling active (`hasUserScrolled`), cull items outside viewport. `isLayoutBusy` guard prevents `syncVirtualScroll` during append.
 9. Show end indicator if all items displayed (`showEndIndicatorIfComplete()`).
-10. `finally` block: clear `isLoading`. Then, if render version unchanged (batch not aborted), chain `checkAndLoadMore(totalEntries)` to load subsequent batches if still near bottom.
+10. `finally` block: clear `isLoading` and replay an update that waited (`consumePendingDataUpdate()`). Then, if render version unchanged (batch not aborted) and nothing was replayed, chain `checkAndLoadMore(totalEntries)` to load subsequent batches if still near bottom. A replay ends the chain: it runs a microtask late, so a batch started in this task would draw against the old fold set or result (a card drawn twice or one skipped, in both views), and the replayed path resumes the chain with its own fill check.
 
-`checkAndLoadMore(totalEntries)` — viewport fill check with five entry points:
+`checkAndLoadMore(totalEntries)` — viewport fill check with these entry points:
 
 1. **Scroll listener** — throttled, leading + trailing.
-2. **Post-batch chain** — at end of `appendBatch`, version-guarded.
+2. **Post-batch chain** — at end of `appendBatch`, version-guarded, and skipped when the batch's settle replayed an update.
 3. **Post-height-preservation removal** — after `dynamic-views-height-preserved` class is removed. The preserved height inflates `scrollHeight`, masking underfill from the initial `setupInfiniteScroll` call.
-4. **renderHash early-exit** — when `processDataUpdate` exits early (no data/settings change). Catches CSS-only setting changes. No update can cut a batch chain short: one arriving while a batch holds `isLoading` or a full render is pending sets `pendingDataUpdate` and replays after, and no batch starts while a full render is pending.
-5. **Post-card-remeasure** — at end of `remeasureMountedCards()`. Catches CSS-only setting changes (e.g., `textPreviewLines`) that shrink cards without triggering a full re-render.
+4. **renderHash early-exit** — when `processDataUpdate` exits early (no data/settings change). Catches CSS-only setting changes. An update arriving while a batch holds `isLoading` or a full render is pending sets `pendingDataUpdate` and replays after; a replay ends the batch chain (entry point 2), and every path the replay can take ends in a fill check of its own, which resumes it.
+5. **In-place and reorder path ends** — at the end of `processDataUpdate()`'s `in-place` and `reorder` arms, so a replay taking either resumes a chain it ended.
+6. **Expand's end** — `requestFillCheck()` in `expandGroup()`'s `finally`, when no replay is queued: the fill check its load held back.
+7. **Post-card-remeasure** — at end of `remeasureMountedCards()`. Catches CSS-only setting changes (e.g., `textPreviewLines`) that shrink cards without triggering a full re-render.
 
 Guards:
 
 1. Reads `lastRenderedSettings` — returns early if unavailable.
-2. Skip if `isLoading` or `virtualItemCount >= totalEntries`.
+2. Skip if `isLoading`, a surgical expand is loading (`isExpandLoading()`) or `virtualItemCount >= totalEntries`. The expand draws into the window a batch would move, and its end runs this check.
 3. Skip while `renderState.fullRenderPending`: a batch bumps the version the pending full render checks after its load, so that render would never draw. Every entry point above is gated by it; the render's own tail lowers the flag before entry point 3, so its fill check runs.
 4. Calculates `distanceFromBottom`; skips if `>= clientHeight × PANE_MULTIPLIER`.
 5. When both `scrollHeight` and `clientHeight` are 0 (hidden tab): `0 < 0` is false — safe no-op.
@@ -598,27 +602,59 @@ Measured failures of the model correction alone, which the pin replaced:
 
 ### 7. Group collapse
 
+`toggleGroupCollapse()` and `expandGroup()` live on `CardViewShared`, shared with Masonry; each view supplies the card work through two hooks, `evictGroupItems()` and `drawExpandedGroup()`. Both read the group key off the group container's dataset, the raw key the full render files its items under.
+
 **Toggle** (`toggleGroupCollapse`):
 
 1. Toggle `collapseKey` in `collapsedGroups` Set.
 2. Update header DOM class (`is-collapsed`).
 3. Persist to the group fold store (in-memory Set stays authoritative).
-4. **Expanding**: call `expandGroup()` — surgically populate only this group's cards without full re-render.
-5. **Collapsing**: empty group container first. Then cleanup all group's VirtualItems (handles, ResizeObserver, placeholders, path map). `virtualItemsByGroup.delete()`. `rebuildVirtualItemsOrder()` to reconstruct flat array in DOM order. `groupContainers.delete()`. `rebuildGroupIndex()`. `updateCachedGroupOffsets()`. `claimDrawnFoldSet()` adds this group to the claimed fold set, so the next note edit keeps the in-place path; without a group element nothing is claimed. Scroll the heading to the pane top if it has been scrolled past. Dispatch scroll event to trigger infinite scroll check (collapsing reduces height).
+4. **Not idle**: while a full render is pending (`fullRenderPending`), a batch is loading (`isBatchLoading()`) or an expand is loading (`isExpandLoading()`), set `pendingDataUpdate` and stop. The toggle draws no cards, scrolls nothing and claims nothing; the update it queues draws the fold (see [Folds racing loads](#folds-racing-loads)).
+5. **Expanding**: call `expandGroup()` — surgically populate only this group's cards without full re-render.
+6. **Collapsing**: Empty group container first. Then `evictGroupItems()`: cleanup all group's VirtualItems (handles, ResizeObserver, placeholders, path map). `virtualItemsByGroup.delete()`. `rebuildVirtualItemsOrder()` to reconstruct flat array in DOM order. `rebuildGroupIndex()`. `updateCachedGroupOffsets()`. Show the end-of-view line if every remaining entry is drawn (`showEndIndicatorIfComplete()`), which neither view's evict path reaches. The emptied container stays in `groupContainers`, as a collapsed group's does after a full render, which is how a batch append tells a collapsed group already headed. `claimDrawnFoldSet()` adds this group to the claimed fold set, so the next note edit keeps the in-place path; without a group element nothing is claimed. Scroll the heading to the pane top if it has been scrolled past. Dispatch scroll event to trigger infinite scroll check (collapsing reduces height).
 
 **Expand** (`expandGroup`):
 
-1. Find matching group in data.
-2. Load content (cache-hit no-op for already-loaded entries). Bail if the render version moved meanwhile, or a full render already in flight replaced `groupEl`.
-3. Create new VirtualItems for group's cards. Set group container and items-by-group. `rebuildVirtualItemsOrder()`. `rebuildGroupIndex()`.
-4. Post-insert measurement passes scoped to group (see §Post-insert measurement passes).
-5. Measure card positions. `updateCachedGroupOffsets()`. If `hasUserScrolled`, immediately cull items outside viewport.
-6. `claimDrawnFoldSet()` removes this group from the claimed fold set, so the next note edit keeps the in-place path. Every bail above claims nothing, so the fold set stays mismatched and the next update takes the full render — even after a later toggle of another group, which claims only its own.
+1. Return when the group already holds drawn items (`virtualItemsByGroup`): a full render that threw twice after a fold was flipped during its load leaves the heading folded over the old cards with nothing queued, and drawing would add every card a second time.
+2. Find matching group in data.
+3. Record the group in `expandLoading`, which holds back batches and routes toggles to the queue. Load content (cache-hit no-op for already-loaded entries). Bail if the render version moved meanwhile, `groupEl` left the page, the group is collapsed again (fold-all), or `pendingDataUpdate` is set — a toggle during the load queued the update whose full render draws this group too.
+4. Start index: the entries of the unfolded groups above (`countShownEntries(collapseKey)`). When it exceeds `virtualItems.length`, a group above is cut short by the render budget: drawing would break the flat prefix `appendBatch()` maps its window onto, so the expand recounts the total (`recalculateTotalEntries()`), claims the unfold and returns without drawing. The batches reach the group in order and fill the empty container its folded section drew. They start once the user scrolls near the end of the drawn cards: with the pane filled, the fill check at the expand's end starts nothing — accepted, since it takes about three pane heights of folded headings below the cut-short group.
+5. `drawExpandedGroup()`: create new VirtualItems for group's cards. Set group container and items-by-group. `rebuildVirtualItemsOrder()`. `rebuildGroupIndex()`.
+6. Post-insert measurement passes scoped to group (see §Post-insert measurement passes).
+7. Measure card positions. `updateCachedGroupOffsets()`. If `hasUserScrolled`, immediately cull items outside viewport. Show the end-of-view line if the expand completed the view (Masonry's `layoutExpandedGroup()` schedules the same check).
+8. `claimDrawnFoldSet()` removes this group from the claimed fold set, so the next note edit keeps the in-place path. Every bail and return above, short of the cut-short return in step 4, claims nothing, so the fold set stays mismatched and the next update takes the full render — even after a later toggle of another group, which claims only its own.
+9. `finally`: clear `expandLoading`, then replay a queued update (`consumePendingDataUpdate()`), or else run the fill check the load held back (`requestFillCheck()`: Grid's `checkAndLoadMore()`, Masonry's `scheduleUnderfillCheck()`, a frame out after the layout's height writes). Never a synthetic `scroll` event: one sets `hasUserScrolled`, after which virtual scroll unmounts far-off cards with no user scroll.
 
 **Fold/unfold all** (`foldAllGroups`, `unfoldAllGroups`):
 
-- Fold: add all group keys to `collapsedGroups`, persist to the group fold store, `invalidateRender()`, trigger re-render. The invalidation covers an expand still loading: fold-all can restore the exact set last drawn.
-- Unfold: clear `collapsedGroups`, persist to the group fold store, trigger re-render. The undrawn fold set alone sends it to the full render.
+- Fold: add all group keys to `collapsedGroups`, persist to the group fold store, `invalidateRender()`, trigger re-render.
+- Unfold: clear `collapsedGroups`, persist to the group fold store, `invalidateRender()`, trigger re-render.
+- **Why both invalidate**: a heading flipped ahead of its cards — by an expand still loading, or by a toggle queued behind a batch or a pending render — can leave the live set equal to the one last drawn, so the fold set check alone would return early and leave that heading over the wrong cards. Unfold-all after a fold queued during a batch did exactly that: the cleared set matched the claimed empty one, and the heading stayed folded over drawn cards.
+
+### Folds racing loads
+
+A group draws surgically only while the view is idle. Every other moment leaves the fold to a full render, which loads what it draws.
+
+```
+heading toggled
+  │
+  ├─ full render pending, batch loading or expand loading
+  │     flip the state and heading, set pendingDataUpdate, stop
+  │       pending render: its reload loop picks the flip up, its tail
+  │         claims the live set, and the replay is a skip
+  │       batch or expand: its settle replays the update, whose full
+  │         render draws the fold
+  │       render that threw: its catch invalidated the hash, so the
+  │         replay renders in full
+  │
+  └─ idle ──► surgical collapse or expand (one expand at a time)
+```
+
+- **Idle rule**: `toggleGroupCollapse()` draws only when no full render is pending and no batch or expand is loading. A surgical draw during a load moves the window that load draws into: an expand racing a batch or another expand leaves a group empty under an unfolded heading, splices Masonry items into the wrong group, or draws cards twice, and a collapse or expand on the old cards during a full render's load rewrites `virtualItemCount`, so the tail draws entries no load covered.
+- **Full render reload loop**: without it, a group unfolded during the load is drawn from an empty cache — cards with no text preview or images, never repaired until the data changes. The tail draws only entries a pass loaded, and claims the fold set it draws.
+- **One expand at a time**: while an expand loads, a toggle queues an update instead of starting another expand, and `checkAndLoadMore()` starts no batch. The expand bails on finding the update queued, so its `finally` replays it.
+- **Replays end the chain**: every settle that replays an update skips its own same-task fill check — the batch chain, Masonry's per-group layout and the expand's end — and every path the replay can take ends in its own (`full` in the tail, `skip` in `endSkipPath()`, `in-place` and `reorder` at their ends).
+- **An update during an expand's load**: it moves the version, so the expand bails, but the unfold it never claimed leaves the fold set mismatched, so that update takes the full render, which draws the group.
 
 ## Post-insert measurement passes
 
@@ -672,7 +708,7 @@ Step 7 runs last because every class it derives depends on the DOM the six steps
 | 6   | `chooseRenderPath()` → `skip`    | Return early — nothing changed. Schedule delayed re-checks (100/250/500ms) for late Obsidian config updates. |
 | 7   | `renderState.version`            | Incremented by each update past guards 1-5 and by each batch. A surgical expand still loading bails when it moved. The full render checks it after its load too, but with updates waiting and batches gated nothing moves it, so only unload's abort stops a pending full render. |
 
-Guards 3 and 4 are the wait rule: `consumePendingDataUpdate()` (`CardViewShared`) zeroes the throttle stamp and calls `onDataUpdated()`. The replay reads the current data against the claims of the render that just drew, so any number of waiting updates collapse into one. `loadCollapsedGroupsForView()` still runs ahead of both.
+Guards 3 and 4 are the wait rule: `consumePendingDataUpdate()` (`CardViewShared`) zeroes the throttle stamp and calls `onDataUpdated()`. The replay reads the current data against the claims of the render that just drew, so any number of waiting updates collapse into one. `loadCollapsedGroupsForView()` still runs ahead of both. A heading toggled while either guard would hold, or while a surgical expand loads, queues through the same flag without reaching `processDataUpdate()`, and an expand's load replays it when it ends (see [Folds racing loads](#folds-racing-loads)). `consumePendingDataUpdate()` returns whether it replayed, so the settle that called it skips its own same-task fill check.
 
 ### Data update throttle
 
@@ -838,14 +874,14 @@ See [keyboard-nav.md](keyboard-nav.md) for the full architecture. Arrow keys nav
 ## Key invariants
 
 1. **`--dynamic-views-grid-columns` is the layout source of truth.** CSS Grid handles all card positioning from this single variable. No JavaScript position calculation needed (unlike masonry's per-card `left`/`top`).
-2. **`renderHash` prevents redundant re-renders.** The hash includes settings, display settings, Property color tokens, sort, group order, formulas, shuffle, and visible properties — no entry data, which `detectEntryChanges()` covers, and no fold set, which `lastCollapsedHash` covers. Delayed re-checks (100/250/500ms) catch Obsidian's late config updates.
-3. **No update runs inside a render in progress.** `processDataUpdate()` sets `pendingDataUpdate` and returns while a batch holds `isLoading` or a full render is pending (`fullRenderPending`), and the batch or the render replays it once done. No batch starts while a full render is pending, so nothing moves `renderState.version` under one: only unload stops it.
+2. **`renderHash` prevents redundant re-renders.** The hash includes settings, display settings, Property color tokens, sort, group order, formulas, shuffle, and visible properties — no entry data, which `detectEntryChanges()` covers, and no fold set, which `lastDrawnFolds` covers. Delayed re-checks (100/250/500ms) catch Obsidian's late config updates.
+3. **No update runs inside a render in progress.** `processDataUpdate()` sets `pendingDataUpdate` and returns while a batch holds `isLoading` or a full render is pending (`fullRenderPending`), and the batch or the render replays it once done. A heading toggle sets it too while either holds or a surgical expand is loading, drawing nothing, and the expand's end replays it. No batch starts while a full render is pending or an expand is loading, so nothing moves `renderState.version` under a pending full render: only unload stops it.
 4. **`previousVirtualItemCount` ensures incremental append correctness.** Batch append renders only cards from `previousVirtualItemCount` to `virtualItemCount`, never re-rendering existing cards.
 5. **`collapsedGroups` is loaded once from persistence.** First render loads from the per-device group fold store (`loadGroupFolds()`, keyed by base path and view name); thereafter the in-memory `Set` is authoritative. Reloading on every `onDataUpdated` would wipe state due to plugin-settings-triggered callbacks with stale persistence.
 6. **Container height is preserved during DOM wipe.** `--dynamic-views-preserve-height` sets `min-height` before clearing the container, preventing the scroll parent from resetting scroll position.
 7. **Virtual scrolling replaces content visibility.** Grid uses full virtual scrolling (mount/unmount) with a content-hidden intermediate tier on desktop. Mobile skips the content-hidden tier entirely (WebKit enters infinite reflow loops with IO-toggled `content-visibility: hidden` — see `ios-webkit-quirks.md` — and on Android it cost flick smoothness), relying on single-tier mount/unmount only, enforced by the `!Platform.isMobile` guard in `syncVirtualScroll`. The `content-hidden` class and the inline `contain-intrinsic-height` are removed from keyboard navigation targets before focusing, through `CardViewShared.unhideFocusTarget()`.
 8. **CSS-only settings bypass the render pipeline.** `applyCssOnlySettings()` runs before throttle and hash comparison, setting CSS variables and classes directly for instant feedback on `textPreviewLines`, `titleLines`, `imageRatio`, `imageSize`, `imageDisplayMode`, and `imageFit` changes.
-9. **Viewport fill must be checked after any operation that changes content height.** Five call sites ensure `checkAndLoadMore` runs: scroll listener, post-batch chain (version-guarded — aborted batches must NOT chain), post-height-preservation removal, renderHash early-exit, and post-card-remeasure. Without these, a viewport that becomes underfilled (from a settings change or CSS-only card shrinkage) stalls infinite scroll permanently. No update cuts a batch chain short: one arriving while a batch holds `isLoading` or a full render is pending waits and replays after, and no batch starts while a full render is pending.
+9. **Viewport fill must be checked after any operation that changes content height.** These call sites ensure `checkAndLoadMore` runs: scroll listener, post-batch chain (version-guarded — aborted batches must NOT chain), post-height-preservation removal, renderHash early-exit, the in-place and reorder path ends, an expand's end, and post-card-remeasure. Without these, a viewport that becomes underfilled (from a settings change or CSS-only card shrinkage) stalls infinite scroll permanently. A replay ends a batch chain, never stalls it: the settle that replays skips its own fill check, and every path the replay takes ends in one. No batch starts while a full render is pending or an expand is loading.
 10. **`hasUserScrolled` gates virtual scroll activation.** Initial render mounts all cards for measurement. Virtual scrolling (unmounting far cards) activates only after first user scroll, matching the mount-all-then-cull pattern.
 11. **`isLayoutBusy` prevents concurrent layout operations.** Set during batch append, column-change reflow, and group expand. `syncVirtualScroll` skips when busy; `cardResizeObserver` defers via `cardResizeDirty` flag.
 12. **Height-locked mount prevents row reflow.** Cards mount with explicit `style.height` matching placeholder + `.dynamic-views-height-locked` class (overflow hidden). Released after deferred passes complete (`MOUNT_REMEASURE_MS`).

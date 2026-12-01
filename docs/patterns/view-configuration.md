@@ -2,7 +2,7 @@
 title: View configuration
 description: Centralized reference for configuring Dynamic Views per-view settings — setting keys, workflows, and templates.
 author: Generated with Claude Code
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # View configuration
 
@@ -107,7 +107,6 @@ pm.setPluginSettings(settings);  // Merges sparse — only non-default values pe
 | `customPropertyValueColor` | `string` | `''` | Shown only when `propertyValueColor` is `custom` |
 | `showPropertiesSideBySide` | `boolean` | `false` | — |
 | `invertPairingForProperty` | `string` | `''` | Comma-separated property names |
-| `rightSidePropertyPosition` | `string` | `'column'` | `'left'`, `'column'`, `'right'`. CSS-only. Row hidden where no pair can form — see [property-layout.md](../arch/property-layout.md#pair-widths) |
 | `urlProperty` | `string` | `''` | URL for card click target, drawn as a button pinned to the card's top-right corner in every format (top-left in a right-to-left interface); the card's first visible element leaves room beside it. Accepts a text, list or formula property, displayed or not — the picker shares `freeTextPropertyFilter` with the color property pickers. Not a text role, so it may name the same property as the title, subtitle or text preview. A property in the view's order also shows as its own row; deselecting it in the Properties menu hides the row and keeps the button |
 
 **`Invert pairing for property`, stored as `invertPairingForProperty`, keeps its label by decision — do not reopen it.** The setting is an exception list that flips the side-by-side default per property: with `Show properties side by side` on, the named properties stay full-width, and with it off, they pair with their neighbor (see [property-layout.md](../arch/property-layout.md#two-modes)). "Invert" is the right verb in both states. The known costs are accepted: "pairing" is orphaned vocabulary now that the toggle reads `Show properties side by side`, and "for property" is a dangling singular over a comma-separated list. `Exceptions` and `Invert for these properties` were both proposed and declined.
@@ -144,8 +143,8 @@ The image property's first non-empty value decides what the image box holds. A f
 - **A color beats an icon of the same name.** `wheat` and `menu` are both CSS color keywords and Lucide icons, and both render the color. Write `lucide-wheat` or `lucide-menu` to force the glyph — the prefix is never a valid color, so it always reaches the icon test.
 - **A bare name and its prefixed form are the same icon.** `star` and `lucide-star` render identically.
 - **The glyph color is not configurable.** It is derived from the card color, so it follows every card color preset and custom value. The Icon section's `Color` setting governs the title-adjacent glyph only, not this one.
-- **A backdrop scrims an icon, emoji or text surface as it does an image.** The backdrop tint's filter covers the whole surface, the dimmed background with the value drawn on it, so the value sits behind the card's text and the text re-points as over an image, under a forced tint too.
-- **A forced poster overlay tint does not re-point text over an icon or emoji surface.** The poster's tint filters only an img, so such a card's surface stays the plain card background, and `tint: dark` in a light theme (and the reverse) leaves its text at the theme's own colors. `adapt` — the default — is unaffected, and poster fade paints its own veil either way.
+- **A backdrop scrims an icon or text surface as it does an image.** The backdrop tint's filter covers the whole surface, the dimmed background with the value drawn on it, so the value sits behind the card's text and the text re-points as over an image, under a forced tint too.
+- **A forced poster overlay tint does not re-point text over an icon or text surface.** The poster's tint filters only an img, so such a card's surface stays the plain card background, and `tint: dark` in a light theme (and the reverse) leaves its text at the theme's own colors. `adapt` — the default — is unaffected, and poster fade paints its own veil either way.
 
 #### Text and emoji values
 
@@ -188,7 +187,7 @@ The card gap is a desktop and tablet setting only. Phone uses a fixed 6px gap (`
 
 These only affect CSS custom properties — changing them does NOT trigger a card re-render:
 
-`textPreviewLines`, `imageRatio`, `imageSize`, `imageDisplayMode`, `tint`, `imageFit`, `subtitlePosition`, `rightSidePropertyPosition`, `showShadowOnHoverOnly`, and all color keys (`titleColor`, `iconColor`, `subtitleColor`, `textPreviewColor`, `propertyNameColor`, `propertyValueColor`, `cardBackgroundColor`, `cardBorderColor`, `cardShadowDepth`, `cardShadowColor`, `viewBackgroundColor`, and each one's custom color and `*Property` partners).
+`textPreviewLines`, `imageRatio`, `imageSize`, `imageDisplayMode`, `tint`, `imageFit`, `subtitlePosition`, `showShadowOnHoverOnly`, and all color keys (`titleColor`, `iconColor`, `subtitleColor`, `textPreviewColor`, `propertyNameColor`, `propertyValueColor`, `cardBackgroundColor`, `cardBorderColor`, `cardShadowDepth`, `cardShadowColor`, `viewBackgroundColor`, and each one's custom color and `*Property` partners).
 
 `iconProperty` and `iconPosition` are deliberately NOT in this set: both change card DOM, so they take the normal render path.
 
@@ -199,7 +198,7 @@ These only affect CSS custom properties — changing them does NOT trigger a car
 - **Presets are container classes.** `applyColorSetting()` writes `dynamic-views-{stem}-{value}` on the `.dynamic-views` container — or on `.bases-view` for `viewBackgroundColor`. Two views in one window can therefore carry different colors, which the previous body-class implementation could not do.
 - **Custom colors are inline variables.** The custom color string is trimmed, screened by `isCssColor()` (`CSS.supports`), and written as `--dynamic-views-{stem}-custom` on the same element only if it passes. Hex, named colors, `rgb()`, `hsl()`, `color-mix()`, `light-dark()` and `var(--token)` all pass, `var()` unvalidated.
 - **A literal custom color is one color for both themes.** Use `var(--some-token)` or `light-dark(…)` to get per-theme adaptation.
-- **Dark-veil cards take dark-mode presets.** In light mode, a poster in Fade or Overlay with `tint: dark` (an icon or emoji poster in Overlay excepted, as above) and a backdrop with `tint: dark` show the six text color settings' Accent and hue presets in the dark theme's values, the Icon color's Normal as bright as the title's Normal, and its Muted and Faint in the dark theme's values; Custom and Property values still resolve against the live light theme (see [Card preset palette](css-variable-wrapping.md#card-preset-palette-and-the-dark-veil-re-point)).
+- **Veil cards take the veil theme's presets.** In light mode, a poster in Fade or Overlay with `tint: dark` (an icon or text poster in Overlay excepted, as above) and a backdrop with `tint: dark` show the six text color settings' Accent and hue presets in the dark theme's values, the Icon color's Normal as bright as the title's Normal, and its Muted and Faint in the dark theme's values. In dark mode, the same cards with `tint: light` mirror this with the light theme's values, the Icon color's Normal as dark as the title's Normal. Custom and Property values still resolve against the live theme (see [Card preset palette](css-variable-wrapping.md#card-preset-palette-and-the-veil-re-points)).
 - **Empty and unparseable values are removed, not written.** An empty custom property substitutes as nothing, which makes `var(--x, fallback)` invalid rather than triggering the fallback, and an unparseable one poisons its consumer at computed-value time. Removing the variable lets each arm's declared fallback render, which is the setting's default.
 - **`property` writes its fallback's class.** `applyColorSetting()` resolves the fallback with `resolvePropertyFallback()` — the setting's value in the layout's saved default settings (`getSettingsTemplate(viewKind)`), unless it is absent, outside the option list or `property` itself, in which case `VIEW_DEFAULTS` — and writes that preset's class and custom color, plus a non-exclusive `dynamic-views-{stem}-property` class beside it. The fallback paints every card. A card whose property resolved a color carries `--dynamic-views-{stem}-property` and the `has-{stem}-property` marker, and only the Property arms, gated on both classes, recolor it. A note value naming an unresolvable `var()` passes the screen and marks the card, so the card background and border arms declare their setting's default as a fallback (Flat and Faint) and the shadow arm accent; the text arms degrade to a readable color by themselves. Every Grid and Masonry view reads its current layout's template, code blocks and switched layouts included.
 

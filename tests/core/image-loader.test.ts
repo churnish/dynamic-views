@@ -15,8 +15,25 @@ import {
   getCachedAspectRatio,
   initAspectRatioPersistence,
   flushAspectRatioPersistence,
+  nextReserveUrl,
+  createReserveRefill,
+  parkCardPictureIfUnproven,
+  type ReserveRefill,
 } from '../../src/core/image-loader';
+import {
+  IMAGE_PENDING_CLASS,
+  isPictureParked,
+  resetPendingPicturesForTests,
+} from '../../src/core/pending-picture';
+import { MAX_MULTI_IMAGES } from '../../src/core/constants';
+import {
+  assignFrame,
+  awaitingFrame,
+} from '../../src/core/multi-image/frame-state';
+import { clearYouTubeThumbnailCache } from '../../src/core/youtube-preview';
+import { RUNG_PENDING_CLASS } from '../../src/core/youtube-step-down';
 import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
+import { youtubeThumbnailUrl } from '../helpers/thumbnail-urls';
 
 /** A fresh manual frame queue for each test in the calling describe block, taken down after it. Returns the one-frame and run-until-idle steps its tests drive. */
 function useFrameQueue(): { runFrame: () => void; runAllFrames: () => void } {
@@ -190,7 +207,7 @@ describe('image-loader', () => {
       beforeAll(() => {
         // A real origin, not jsdom's opaque default: under an opaque one a failing case here reports only "localStorage is not available for opaque origins", hiding the assertion.
         popoutWindow = new JSDOM('', { url: 'http://localhost/' }).window;
-        // Obsidian's globalEnhance installs the main window's DOM helpers on each popout; createDiv is the only one handleAllImagesFailed calls.
+        // Obsidian installs the main window's DOM helpers on each popout's window; createDiv is the only one handleAllImagesFailed calls.
         popoutWindow.Node.prototype.createDiv = Node.prototype.createDiv;
       });
 
@@ -205,7 +222,7 @@ describe('image-loader', () => {
         const coverEl = wrapper.appendChild(doc.createElement('div'));
         coverEl.className = 'card-cover';
         coverEl.appendChild(doc.createElement('img'));
-        // The premise: a card this window built would pass without the fix and pin nothing
+        // The premise: a card this window built would pass an instanceof HTMLElement check too, and pin nothing
         expect(cardEl instanceof HTMLElement).toBe(false);
 
         handleAllImagesFailed(cardEl);
@@ -353,8 +370,8 @@ describe('image-loader', () => {
       expect(cardEl.classList.contains('no-valid-images')).toBe(false);
     });
 
-    // A lone image's failure used to skip the caller's hook, leaving the
-    // renderer's structural classes describing a thumbnail that was gone
+    // A lone image's failure that skipped the caller's hook would leave the
+    // renderer's structural classes describing a thumbnail that is gone
     it('runs the caller hook when a single loaded image fails', () => {
       const { cardEl, img } = mountCoverCard();
       img.src = 'https://example.com/lone.png';
@@ -388,7 +405,7 @@ describe('image-loader', () => {
       expect(cardEl.classList.contains('image-ready')).toBe(false);
     });
 
-    // The backdrop's copy used to skip the ratio and the hook altogether
+    // The backdrop's copy must not skip the ratio and the hook
     it('gives a failed backdrop the same complete settle', () => {
       const cardEl = document.createElement('div');
       cardEl.className = 'card image-format-backdrop has-backdrop';
@@ -698,6 +715,7 @@ describe('image-loader', () => {
       options: {
         signal?: AbortSignal;
         urls?: readonly string[];
+        refill?: ReserveRefill;
       } = {}
     ): {
       cardEl: HTMLElement;
@@ -720,6 +738,7 @@ describe('image-loader', () => {
         signal: options.signal,
         onFailed,
         show,
+        refill: options.refill,
       });
       return { cardEl, img, onFailed, show };
     }
@@ -805,6 +824,225 @@ describe('image-loader', () => {
       expect(brokenImageUrls.has(URLS[0])).toBe(true);
       expect(show).not.toHaveBeenCalled();
     });
+
+    // A poster whose note holds ten broken pictures and then a good eleventh shows the eleventh
+    it('exhausts the set before the reserve, marking each reserve picture by its own URL, then settles', () => {
+      const reserve = [
+        'https://example.com/sequential-r1.png',
+        'https://example.com/sequential-r2.png',
+      ];
+      const { cardEl, img, onFailed, show } = mountFallback({
+        refill: createReserveRefill(reserve),
+      });
+
+      for (let i = 0; i < URLS.length + reserve.length; i++) {
+        img.dispatchEvent(new Event('error'));
+      }
+      runAllFrames();
+
+      expect(show.mock.calls).toEqual([
+        [URLS[1]],
+        [URLS[2]],
+        [reserve[0]],
+        [reserve[1]],
+      ]);
+      expect(brokenImageUrls.has(reserve[0])).toBe(true);
+      expect(brokenImageUrls.has(reserve[1])).toBe(true);
+      expect(onFailed).toHaveBeenCalledTimes(1);
+      expect(cardEl.querySelector('.card-cover-placeholder')).not.toBeNull();
+    });
+  });
+
+  describe('reserve refill', () => {
+    beforeEach(() => {
+      brokenImageUrls.clear();
+    });
+
+    afterEach(() => {
+      brokenImageUrls.clear();
+    });
+
+    it('takes the first reserve picture neither broken nor already live', () => {
+      brokenImageUrls.add('r1.png');
+
+      expect(nextReserveUrl(['r1.png', 'r2.png', 'r3.png'], ['r2.png'])).toBe(
+        'r3.png'
+      );
+      expect(nextReserveUrl(['r1.png'], [])).toBeNull();
+      expect(nextReserveUrl([], [])).toBeNull();
+    });
+
+    it('answers nothing without a reserve', () => {
+      expect(createReserveRefill(undefined)([])).toBeNull();
+    });
+
+    // Where a host is unreachable every refill fails too, and unbounded a card would request its whole reserve on every draw
+    it('stops refilling a surface after MAX_MULTI_IMAGES takes in one draw, while a fresh draw’s closure starts over', () => {
+      const reserve = Array.from(
+        { length: MAX_MULTI_IMAGES * 2 },
+        (_, i) => `r${i}.png`
+      );
+      const refill = createReserveRefill(reserve);
+
+      const taken: (string | null)[] = [];
+      for (let i = 0; i <= MAX_MULTI_IMAGES; i++) {
+        const url = refill([]);
+        taken.push(url);
+        if (url) brokenImageUrls.add(url);
+      }
+
+      expect(taken.slice(0, MAX_MULTI_IMAGES)).toEqual(
+        reserve.slice(0, MAX_MULTI_IMAGES)
+      );
+      expect(taken[MAX_MULTI_IMAGES]).toBeNull();
+      expect(createReserveRefill(reserve)([])).toBe(reserve[MAX_MULTI_IMAGES]);
+    });
+
+    it('spends no take on an empty answer', () => {
+      const reserve = ['r0.png'];
+      brokenImageUrls.add('r0.png');
+      const refill = createReserveRefill(reserve);
+
+      expect(refill([])).toBeNull();
+      brokenImageUrls.delete('r0.png');
+      expect(refill([])).toBe('r0.png');
+    });
+  });
+
+  // A card's YouTube thumbnail is a set entry shown from its first rung not known missing and stepped down past YouTube's 120x90 stand-in; every handler reads the entry, never the rung
+  describe('YouTube thumbnails', () => {
+    const { runAllFrames } = useFrameQueue();
+
+    /** A connected cover card whose img the case decodes by hand, since jsdom decodes nothing. */
+    function mountYouTubeCover(): {
+      cardEl: HTMLElement;
+      img: HTMLImageElement;
+      decode: (width: number, height: number, complete?: boolean) => void;
+    } {
+      const cardEl = document.createElement('div');
+      cardEl.className = 'card image-format-cover has-cover';
+      const img = cardEl
+        .createDiv('card-cover-wrapper')
+        .createDiv('card-cover')
+        .createEl('img');
+      let size: [number, number] = [0, 0];
+      let complete = false;
+      Object.defineProperty(img, 'naturalWidth', { get: () => size[0] });
+      Object.defineProperty(img, 'naturalHeight', { get: () => size[1] });
+      Object.defineProperty(img, 'complete', { get: () => complete });
+      document.body.appendChild(cardEl);
+      return {
+        cardEl,
+        img,
+        decode: (width, height, nextComplete = true) => {
+          size = [width, height];
+          complete = nextComplete;
+        },
+      };
+    }
+
+    let controller: AbortController;
+
+    beforeEach(() => {
+      controller = new AbortController();
+      brokenImageUrls.clear();
+      clearYouTubeThumbnailCache();
+    });
+
+    afterEach(() => {
+      controller.abort();
+      brokenImageUrls.clear();
+      document.body.replaceChildren();
+    });
+
+    it('marks a stepped element’s final failure by its set entry, and settles the card', () => {
+      const entry = youtubeThumbnailUrl('finalFail01', 'hqdefault');
+      const { cardEl, img, decode } = mountYouTubeCover();
+      assignFrame(img, entry);
+      const onFailed = vi.fn();
+      setupImageLoadHandler(img, cardEl, {
+        signal: controller.signal,
+        onFailed,
+      });
+
+      // hqdefault, then mqdefault, each the stand-in
+      decode(120, 90);
+      img.dispatchEvent(new Event('load'));
+      expect(img.getAttribute('src')).toBe(
+        youtubeThumbnailUrl('finalFail01', 'mqdefault')
+      );
+      img.dispatchEvent(new Event('load'));
+      // Still holding the decoded stand-in through the final error, so still hidden
+      expect(img.classList.contains(RUNG_PENDING_CLASS)).toBe(true);
+      runAllFrames();
+
+      expect(brokenImageUrls.has(entry)).toBe(true);
+      expect(
+        brokenImageUrls.has(youtubeThumbnailUrl('finalFail01', 'mqdefault'))
+      ).toBe(false);
+      expect(cardEl.classList.contains('no-valid-images')).toBe(true);
+      expect(onFailed).toHaveBeenCalledTimes(1);
+    });
+
+    it('caches no ratio for a stand-in, and files a stepped card’s ratio under its set entry, where its next draw reads it back', () => {
+      const entry = youtubeThumbnailUrl('ratioKey001');
+      const stepped = youtubeThumbnailUrl('ratioKey001', 'sddefault');
+      const { cardEl, img, decode } = mountYouTubeCover();
+      assignFrame(img, entry);
+      setupImageLoadHandler(img, cardEl, { signal: controller.signal });
+
+      decode(120, 90);
+      img.dispatchEvent(new Event('load'));
+      expect(getCachedAspectRatio(entry)).toBeUndefined();
+      expect(cardEl.classList.contains('image-ratio-known')).toBe(false);
+
+      decode(640, 480);
+      img.dispatchEvent(new Event('load'));
+      expect(getCachedAspectRatio(entry)).toBe(0.75);
+      expect(getCachedAspectRatio(stepped)).toBeUndefined();
+
+      // The next draw starts at the stepped rung and reserves the ratio before any load
+      const next = mountYouTubeCover();
+      assignFrame(next.img, entry);
+      expect(next.img.getAttribute('src')).toBe(stepped);
+      setupImageLoadHandler(next.img, next.cardEl, {
+        signal: controller.signal,
+      });
+      expect(next.cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
+        '0.75'
+      );
+    });
+
+    // The stand-in reads complete at 120 wide before its load in every measured case, which the setup must not take for a loaded picture
+    it('does not take a stand-in complete at setup for a loaded picture', () => {
+      const entry = youtubeThumbnailUrl('completeAt0');
+      const { cardEl, img, decode } = mountYouTubeCover();
+      assignFrame(img, entry);
+      decode(120, 90);
+
+      setupImageLoadHandler(img, cardEl, { signal: controller.signal });
+
+      expect(cardEl.classList.contains('image-ratio-known')).toBe(false);
+      expect(getCachedAspectRatio(entry)).toBeUndefined();
+    });
+
+    // frameRaw would name the awaited entry, which never failed; heldFrame names none, and the mark falls back to the src
+    it('marks an element awaiting another frame by its src, never by the awaited entry', () => {
+      const { cardEl, img } = mountYouTubeCover();
+      assignFrame(img, 'https://example.com/await a.png');
+      setupImageLoadHandler(img, cardEl, {
+        signal: controller.signal,
+        framesSettleOwnFailure: true,
+      });
+      awaitingFrame(img, 'https://example.com/awaited.png');
+
+      img.dispatchEvent(new Event('error'));
+
+      expect(brokenImageUrls.has(img.src)).toBe(true);
+      expect(brokenImageUrls.has('https://example.com/awaited.png')).toBe(
+        false
+      );
+    });
   });
 
   describe('setupImageLoadHandler', () => {
@@ -846,7 +1084,7 @@ describe('image-loader', () => {
       document.body.replaceChildren();
     });
 
-    // Masonry's in-place image change builds the replacement card detached and inserts it after, so a connection guard dropped the reserve and the contain-fit cover collapsed until load
+    // Masonry's in-place image change builds the replacement card detached and inserts it after, so a connection guard would drop the reserve and collapse the contain-fit cover until load
     it('reserves a cached ratio on a card that is not yet connected', () => {
       const src = 'https://example.com/detached-cached.png';
       cacheRatioFor(src, 200, 100);
@@ -1154,7 +1392,7 @@ describe('image-loader', () => {
       expect(getCachedAspectRatio(measured)).toBe(0.5);
     });
 
-    // Every load and remount re-measures a stored ratio, and each used to cost a full-store write
+    // Every load and remount re-measures a stored ratio, and an unchanged one must not cost a full-store write
     it('arms one save for a ratio measured twice', () => {
       installIO(null);
       loadImage('app://x/twice.jpg?4', 200, 100);
@@ -1309,7 +1547,7 @@ describe('image-loader', () => {
       document.body.replaceChildren();
     });
 
-    // Pixels at setup are the streaming-picture case the old one-frame deferral covered: lifting then would pop the image in rather than fade it
+    // Pixels at setup are the streaming-picture case: lifting then would pop the image in rather than fade it
     it('lifts image-has-pixels and the ratio on the first 100ms poll, not at setup, and load still runs its own path', () => {
       const { cardEl, img, onLayoutUpdate } = mountPendingCard(
         'https://example.com/first-rows-a.png',
@@ -1521,6 +1759,48 @@ describe('image-loader', () => {
       expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
     });
 
+    // The stand-in reads complete at 120 wide before its load in 46 of 46 loads, and incomplete in 2 of 40: neither may lift the fade or give the card its ratio, and the watch must still catch the next rung at its first rows
+    it('keeps watching through a YouTube stand-in, and lifts on the next rung’s first rows, ending its hidden state and caching under the set entry', async () => {
+      const frames = await import('../../src/core/multi-image/frame-state');
+      const youtube = await import('../../src/core/youtube-preview');
+      const stepDown = await import('../../src/core/youtube-step-down');
+      const entry = youtube.buildThumbnailUrl('firstRows01', 'maxresdefault');
+      const stepped = youtube.buildThumbnailUrl('firstRows01', 'sddefault');
+      const cardEl = document.createElement('div');
+      cardEl.className = 'card image-format-cover';
+      const img = pendingImg(
+        cardEl.createDiv('card-cover-wrapper').createDiv('card-cover'),
+        ''
+      );
+      document.body.appendChild(cardEl);
+      frames.assignFrame(img, entry);
+      expect(img.classList.contains(stepDown.RUNG_PENDING_CLASS)).toBe(true);
+      givePixels(img, 120, 90);
+      Object.defineProperty(img, 'complete', {
+        configurable: true,
+        value: true,
+      });
+      loader.setupImageLoadHandler(img, cardEl, { onLayoutUpdate: vi.fn() });
+
+      vi.advanceTimersByTime(POLL_MS * 3);
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(false);
+      expect(cardEl.classList.contains('image-ratio-known')).toBe(false);
+
+      img.dispatchEvent(new Event('load'));
+      expect(img.getAttribute('src')).toBe(stepped);
+      Object.defineProperty(img, 'complete', {
+        configurable: true,
+        value: false,
+      });
+      givePixels(img, 640, 480);
+      vi.advanceTimersByTime(POLL_MS);
+
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(true);
+      expect(img.classList.contains(stepDown.RUNG_PENDING_CLASS)).toBe(false);
+      expect(loader.getCachedAspectRatio(entry)).toBe(0.75);
+      expect(loader.getCachedAspectRatio(stepped)).toBeUndefined();
+    });
+
     it('ends a backdrop watch once its signal aborts, leaving no timer pending', () => {
       const controller = new AbortController();
       const { cardEl, img } = mountPendingBackdrop(
@@ -1536,6 +1816,354 @@ describe('image-loader', () => {
       vi.advanceTimersByTime(POLL_MS);
 
       expect(cardEl.classList.contains('image-has-pixels')).toBe(false);
+    });
+  });
+});
+
+describe('pending external pictures', () => {
+  /** Pins an img's decoded size and whether it finished loading. */
+  function decodeImg(
+    img: HTMLImageElement,
+    width: number,
+    height: number,
+    complete = false
+  ): void {
+    Object.defineProperty(img, 'naturalWidth', {
+      configurable: true,
+      value: width,
+    });
+    Object.defineProperty(img, 'naturalHeight', {
+      configurable: true,
+      value: height,
+    });
+    Object.defineProperty(img, 'complete', {
+      configurable: true,
+      value: complete,
+    });
+  }
+
+  /** A connected cover card whose first frame holds `src`, decoded to `width` x `width / 2`. */
+  function mountCover(
+    src: string,
+    width = 0,
+    cardClass = 'card image-format-cover has-cover'
+  ): { cardEl: HTMLElement; img: HTMLImageElement } {
+    const cardEl = document.body.createDiv(cardClass);
+    const img = cardEl
+      .createDiv('card-cover-wrapper')
+      .createDiv('card-cover')
+      .createDiv('dynamic-views-image-embed')
+      .createEl('img', { attr: { src } });
+    cardEl.createDiv('card-content');
+    decodeImg(img, width, width / 2);
+    return { cardEl, img };
+  }
+
+  let controllers: AbortController[];
+  /** A signal aborted after the test, so no watch keeps the shared poll's timer state. */
+  const nextSignal = (): AbortSignal => {
+    const controller = new AbortController();
+    controllers.push(controller);
+    return controller.signal;
+  };
+
+  beforeEach(() => {
+    controllers = [];
+  });
+
+  afterEach(() => {
+    for (const controller of controllers) controller.abort();
+    document.body.replaceChildren();
+  });
+
+  describe('park rule and the persisted store', () => {
+    let saved: (Record<string, number> | null)[];
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      resetPendingPicturesForTests();
+      saved = [];
+      initAspectRatioPersistence({
+        load: () => ({
+          'https://cdn.example.com/persisted.jpg': 0.5,
+          'app://local/vault/stored.png': 0.6,
+        }),
+        save: (out) => {
+          saved.push(out);
+        },
+      });
+    });
+
+    afterEach(() => {
+      for (const controller of controllers) controller.abort();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    });
+
+    it.each([
+      ['a vault picture', 'app://local/vault/park-vault.png?1', 0, false],
+      [
+        'an external picture with a real width',
+        'https://example.com/park-wide.png',
+        200,
+        false,
+      ],
+      [
+        'an external picture with no width',
+        'https://example.com/park-none.png',
+        0,
+        true,
+      ],
+      // Its 120 wide answer is no picture
+      [
+        'a YouTube stand-in with a width',
+        'https://i.ytimg.com/vi_webp/parkStand01/hqdefault.webp',
+        120,
+        true,
+      ],
+      // A ratio from an earlier app session proves nothing about the host now
+      [
+        'an external picture only in the persisted store',
+        'https://cdn.example.com/persisted.jpg?123',
+        0,
+        true,
+      ],
+    ])('parks %s: %s', (_name, src, width, parks) => {
+      const { cardEl } = mountCover(src, width);
+
+      expect(parkCardPictureIfUnproven(cardEl, nextSignal(), vi.fn())).toBe(
+        parks
+      );
+      expect(isPictureParked(cardEl)).toBe(parks);
+      expect(cardEl.classList.contains(IMAGE_PENDING_CLASS)).toBe(parks);
+    });
+
+    it('does not park an external picture measured this session', () => {
+      const src = 'https://example.com/park-measured.png';
+      const measured = mountCover(src, 200, 'card skip-image-fade');
+      handleImageLoad(measured.img, measured.cardEl);
+      const { cardEl } = mountCover(src);
+
+      expect(parkCardPictureIfUnproven(cardEl, nextSignal(), vi.fn())).toBe(
+        false
+      );
+    });
+
+    it('does not park a card with no picture img, such as a stand-in', () => {
+      const cardEl = document.body.createDiv('card image-format-cover');
+      cardEl.createDiv('card-cover-wrapper').createDiv('card-cover');
+
+      expect(parkCardPictureIfUnproven(cardEl, nextSignal(), vi.fn())).toBe(
+        false
+      );
+    });
+
+    it('answers no persisted ratio for an external ?<digits> URL, and the stored one for a vault resource URL', () => {
+      expect(
+        getCachedAspectRatio('https://cdn.example.com/persisted.jpg?123')
+      ).toBeUndefined();
+      expect(getCachedAspectRatio('app://local/vault/stored.png?456')).toBe(
+        0.6
+      );
+    });
+
+    it('leaves the persisted store untouched for an external ?<digits> load, while this session remembers it', () => {
+      const src = 'https://cdn.example.com/session-only.jpg?789';
+      const { cardEl, img } = mountCover(src, 300, 'card skip-image-fade');
+
+      handleImageLoad(img, cardEl);
+      vi.advanceTimersByTime(2000);
+      flushAspectRatioPersistence();
+
+      expect(saved).toEqual([]);
+      expect(getCachedAspectRatio(src)).toBe(0.5);
+    });
+  });
+
+  describe('proof and failure', () => {
+    // The watch's timer handles are module state, so each test takes a fresh loader and the pending-picture module it shares, as the first-rows watch suite does
+    let loader: typeof import('../../src/core/image-loader');
+    let pending: typeof import('../../src/core/pending-picture');
+    let raf: FakeRaf;
+
+    // Match FIRST_ROWS_POLL_MS in image-loader.ts.
+    const POLL_MS = 100;
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      // After the fake timers, so the frame queue is the one the two-frame adds reach
+      raf = installFakeRaf();
+      vi.resetModules();
+      loader = await import('../../src/core/image-loader');
+      pending = await import('../../src/core/pending-picture');
+    });
+
+    afterEach(() => {
+      for (const controller of controllers) controller.abort();
+      raf.restore();
+      vi.useRealTimers();
+    });
+
+    /** A parked cover card wired through setupImageLoadHandler, with a record of what had happened when its unpark follow-up ran. */
+    function mountParked(src: string, cardClass?: string) {
+      const { cardEl, img } = mountCover(src, 0, cardClass);
+      const signal = nextSignal();
+      const onLayoutUpdate = vi.fn();
+      loader.setupImageLoadHandler(img, cardEl, { signal, onLayoutUpdate });
+      const atUnpark: Array<{
+        ratioKnown: boolean;
+        cachedRatio: number | undefined;
+        restored: boolean;
+        pending: boolean;
+        layoutCalls: number;
+      }> = [];
+      const onUnparked = vi.fn((card: HTMLElement) => {
+        atUnpark.push({
+          ratioKnown: card.classList.contains('image-ratio-known'),
+          cachedRatio: loader.getCachedAspectRatio(src),
+          restored: card.querySelector('.card-cover img') === img,
+          pending: card.classList.contains(IMAGE_PENDING_CLASS),
+          layoutCalls: onLayoutUpdate.mock.calls.length,
+        });
+      });
+      const parked = loader.parkCardPictureIfUnproven(
+        cardEl,
+        signal,
+        onUnparked
+      );
+      return { cardEl, img, onLayoutUpdate, onUnparked, atUnpark, parked };
+    }
+
+    it('lifts a parked card at first rows: the ratio first, then the restore and the follow-up, then the relayout, with the fade two frames out', () => {
+      const src = 'https://example.com/parked-first-rows.png';
+      const { cardEl, img, onLayoutUpdate, onUnparked, atUnpark, parked } =
+        mountParked(src);
+      expect(parked).toBe(true);
+      expect(cardEl.querySelector('.card-cover img')).toBeNull();
+
+      decodeImg(img, 200, 100);
+      vi.advanceTimersByTime(POLL_MS);
+
+      expect(onUnparked).toHaveBeenCalledExactlyOnceWith(cardEl);
+      expect(atUnpark).toEqual([
+        {
+          ratioKnown: true,
+          cachedRatio: 0.5,
+          restored: true,
+          pending: false,
+          layoutCalls: 0,
+        },
+      ]);
+      expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+      expect(pending.isPictureParked(cardEl)).toBe(false);
+      // Back from a display: none box, the element has no before-change style to fade from in this task
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(false);
+      raf.flush();
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(false);
+      raf.flush();
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(true);
+    });
+
+    it('adds image-has-pixels at once on a parked card that skips the fade', () => {
+      const { cardEl, img } = mountParked(
+        'https://example.com/parked-no-fade.png',
+        'card image-format-cover has-cover skip-image-fade'
+      );
+
+      decodeImg(img, 200, 100);
+      vi.advanceTimersByTime(POLL_MS);
+
+      expect(cardEl.querySelector('.card-cover img')).toBe(img);
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(true);
+      expect(raf.pending()).toBe(0);
+    });
+
+    it('unparks on load before the ratio and the relayout', () => {
+      const src = 'https://example.com/parked-load.png';
+      const { cardEl, img, onLayoutUpdate, atUnpark } = mountParked(src);
+
+      decodeImg(img, 300, 150, true);
+      loader.handleImageLoad(img, cardEl, onLayoutUpdate);
+
+      expect(atUnpark).toEqual([
+        {
+          ratioKnown: false,
+          cachedRatio: undefined,
+          restored: true,
+          pending: false,
+          layoutCalls: 0,
+        },
+      ]);
+      expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+      expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    // Without the external gate a persisted-only ?<digits> URL would get image-ratio-known at setup, and both remount early exits would then skip it forever
+    describe('a persisted-only ?<digits> external URL on a remount', () => {
+      const src = 'https://cdn.example.com/remount.jpg?42';
+
+      beforeEach(() => {
+        loader.initAspectRatioPersistence({
+          load: () => ({ 'https://cdn.example.com/remount.jpg': 0.5 }),
+          save: () => {},
+        });
+      });
+
+      /** A remount: skip-image-fade before the handlers, image-ready added by the view after them. */
+      function mountRemount() {
+        const mounted = mountParked(
+          src,
+          'card image-format-cover skip-image-fade'
+        );
+        mounted.cardEl.classList.add('image-ready');
+        return mounted;
+      }
+
+      it('reserves no ratio and parks', () => {
+        const { cardEl, parked } = mountRemount();
+
+        expect(cardEl.classList.contains('image-ratio-known')).toBe(false);
+        expect(parked).toBe(true);
+      });
+
+      it('unparks at first rows', () => {
+        const { cardEl, img, onUnparked } = mountRemount();
+
+        decodeImg(img, 200, 100);
+        vi.advanceTimersByTime(POLL_MS);
+
+        expect(onUnparked).toHaveBeenCalledExactlyOnceWith(cardEl);
+        expect(cardEl.querySelector('.card-cover img')).toBe(img);
+      });
+
+      it('unparks at load', () => {
+        const { cardEl, img, onUnparked } = mountRemount();
+
+        decodeImg(img, 200, 100, true);
+        img.dispatchEvent(new Event('load'));
+
+        expect(onUnparked).toHaveBeenCalledExactlyOnceWith(cardEl);
+        expect(cardEl.querySelector('.card-cover img')).toBe(img);
+      });
+    });
+
+    it('releases a parked card’s picture at once on failure, its structure already imageless', () => {
+      const { cardEl, img, onUnparked } = mountParked(
+        'https://example.com/parked-failed.png'
+      );
+      const boxEl = img.closest('.card-cover')!;
+
+      loader.handleAllImagesFailed(cardEl);
+
+      expect(cardEl.classList.contains('no-valid-images')).toBe(true);
+      expect(cardEl.classList.contains(IMAGE_PENDING_CLASS)).toBe(false);
+      expect(pending.isPictureParked(cardEl)).toBe(false);
+      expect(boxEl.isConnected).toBe(false);
+      expect(img.hasAttribute('src')).toBe(false);
+      expect(cardEl.querySelectorAll('.card-cover-placeholder')).toHaveLength(
+        1
+      );
+      expect(onUnparked).not.toHaveBeenCalled();
     });
   });
 });

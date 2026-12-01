@@ -2,8 +2,8 @@
  * A view whose FIRST update lands while its pane is hidden — a base inside a
  * collapsed callout — must still render once the pane gets a size.
  *
- * The bail sets pendingHiddenRender, and the only thing that used to read it was
- * the container observer — which the skipped full render is what creates. Both
+ * The bail sets pendingHiddenRender, which the container observer alone cannot
+ * replay — the skipped full render is what creates that observer. Both
  * views' processDataUpdate are driven off the prototype with createViewStub as
  * `this`, up to and including the bail: every read before it is synchronous, so
  * the async wrapper has done its work by the time the call returns.
@@ -13,28 +13,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { DynamicViewsGridView } from '../../src/bases/grid-view';
 import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
 import { createViewStub, type ViewStub } from '../helpers/view-stub';
-
-/** jsdom has no ResizeObserver; this one records its callback so tests deliver entries by hand. */
-class StubResizeObserver {
-  static instances: StubResizeObserver[] = [];
-  observed: Element[] = [];
-  disconnected = false;
-  constructor(public callback: (entries: ResizeObserverEntry[]) => void) {
-    StubResizeObserver.instances.push(this);
-  }
-  observe(el: Element): void {
-    this.observed.push(el);
-  }
-  unobserve(): void {}
-  disconnect(): void {
-    this.disconnected = true;
-  }
-  deliver(width: number, height: number): void {
-    this.callback([
-      { contentRect: { width, height } } as unknown as ResizeObserverEntry,
-    ]);
-  }
-}
+import { StubResizeObserver } from '../helpers/resize-observer';
 
 interface HiddenStub extends ViewStub {
   onDataUpdated: Mock<() => void>;

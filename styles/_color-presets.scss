@@ -1,8 +1,9 @@
 @use 'sass:list';
+@use 'sass:map';
 
-// Shared color-preset list, card color defaults, the Property arms' gating rule, and the dark-veil card selectors with the stock dark palette they fall back to.
+// Shared color-preset list, card color defaults, the Property arms' gating rule, the dark-veil and light-veil card selectors, both themes' preset palettes with their stock values, and the probed scale rungs with their stock values.
 //
-// The preset list is consumed by the card background loop, the shadow color preset loop and its gate (all three in card/_core.scss), the border hue arms (card/_border-colors.scss), both mixins and the card preset palette in _property-colors.scss, and the view background preset loop and both of its gates (_grid-masonry-shared.scss). Every consumer must offer the same colors in the same order, so the list lives here rather than being repeated — adding a color is then a one-line change that reaches all of them. The dark-veil selectors and stock dark palette are consumed by the card preset palette in _property-colors.scss.
+// The preset list is consumed by the card background loop, the shadow color preset loop and its gate (all three in card/_core.scss), the border hue arms (card/_border-colors.scss), both mixins and the card preset palette in _property-colors.scss, and the view background preset loop and both of its gates (_grid-masonry-shared.scss). Every consumer must offer the same colors in the same order, so the list lives here rather than being repeated — adding a color is then a one-line change that reaches all of them. The dark-veil and light-veil selectors are consumed by the tint-dark and tint-light text re-point arms in card/_poster.scss and card/_backdrop.scss and by the veil re-points in _property-colors.scss, palette-color() by those re-points, and scale-rung() by overlay-text-colors() in card/_backdrop.scss and the same re-points.
 //
 // Mirrors THEME_COLOR_PRESETS in src/core/preset-values.ts, with accent first. No compile step links the two, so a theme color added there needs its name added here too, or the setting offers it and paints nothing.
 //
@@ -30,21 +31,80 @@ $hue-presets: ();
 $card-background-default: var(--dynamic-views-background-primary);
 $card-border-default: var(--dynamic-views-background-modifier-border);
 
-// Cards whose text sits over a dark veil whatever the app's mode is: the forced Dark tint of each over-image format. Mirrors the tint-dark text re-point arms in card/_poster.scss and card/_backdrop.scss character for character, so a format or mode added there needs its selector here. tint-adapt needs none: it is dark only under body.theme-dark, where the live palette is already dark.
+// Cards whose text sits over a dark veil whatever the app's mode is: the forced Dark tint of each over-image format, one selector per format and mode. The tint-dark text re-point arms in card/_poster.scss and card/_backdrop.scss interpolate these same selectors, so the dark-veil re-point in _property-colors.scss always reaches exactly the cards they re-point. tint-adapt needs none: it is dark only under body.theme-dark, where the live palette is already dark.
+$dark-veil-poster-fade: '.dynamic-views.tint-dark.poster-mode-fade .card.image-format-poster.has-poster';
+// Icon and text cards excepted: the overlay tint is an img filter, and their surface has no img to dim (see card/_poster.scss).
+$dark-veil-poster-overlay: '.dynamic-views.tint-dark.poster-mode-overlay .card.image-format-poster.has-poster:not(.has-image-icon):not(.has-image-text)';
+$dark-veil-backdrop: '.dynamic-views.tint-dark .card.image-format-backdrop.has-backdrop';
 $dark-veil-cards:
-  '.dynamic-views.tint-dark.poster-mode-fade .card.image-format-poster.has-poster',
-  '.dynamic-views.tint-dark.poster-mode-overlay .card.image-format-poster.has-poster:not(.has-image-icon):not(.has-image-emoji)',
-  '.dynamic-views.tint-dark .card.image-format-backdrop.has-backdrop';
+  $dark-veil-poster-fade, $dark-veil-poster-overlay, $dark-veil-backdrop;
 
-// Stock dark-theme values (Obsidian 1.15.1 theme-dark) of the presets, keyed as in $preset-colors: the fallbacks for the probe's --dynamic-views-dark-* values, rendered before its first run. Values quoted so Sass emits them as written instead of re-serializing a color.
-$dark-stock-palette: (
-  'accent': 'hsl(255, 89.76%, 75.9%)',
-  'red': '#fb464c',
-  'orange': '#e9973f',
-  'yellow': '#e0de71',
-  'green': '#44cf6e',
-  'cyan': '#53dfdd',
-  'blue': '#027aff',
-  'purple': '#a882ff',
-  'pink': '#fa99cd',
+// The mirror of the dark-veil selectors: cards whose text sits over a light veil whatever the app's mode is, the forced Light tint of each over-image format. The tint-light text re-point arms in card/_poster.scss and card/_backdrop.scss interpolate these, and the light-veil re-point in _property-colors.scss reads them. tint-adapt needs none: it is light only under body.theme-light, where the live palette is already light.
+$light-veil-poster-fade: '.dynamic-views.tint-light.poster-mode-fade .card.image-format-poster.has-poster';
+// Icon and text cards excepted, as on the dark veil.
+$light-veil-poster-overlay: '.dynamic-views.tint-light.poster-mode-overlay .card.image-format-poster.has-poster:not(.has-image-icon):not(.has-image-text)';
+$light-veil-backdrop: '.dynamic-views.tint-light .card.image-format-backdrop.has-backdrop';
+$light-veil-cards:
+  $light-veil-poster-fade, $light-veil-poster-overlay, $light-veil-backdrop;
+
+// Stock values (Obsidian 1.15.1) of the presets, keyed by theme and as in $preset-colors: the fallbacks for the probe's --dynamic-views-{light,dark}-* palette values, rendered before its first run. Values quoted so Sass emits them as written instead of re-serializing a color.
+$stock-palette: (
+  'light': (
+    'accent': 'hsl(258, 88%, 66%)',
+    'red': '#e93147',
+    'orange': '#ec7500',
+    'yellow': '#e0ac00',
+    'green': '#08b94e',
+    'cyan': '#00bfbc',
+    'blue': '#086ddd',
+    'purple': '#7852ee',
+    'pink': '#d53984',
+  ),
+  'dark': (
+    'accent': 'hsl(255, 89.76%, 75.9%)',
+    'red': '#fb464c',
+    'orange': '#e9973f',
+    'yellow': '#e0de71',
+    'green': '#44cf6e',
+    'cyan': '#53dfdd',
+    'blue': '#027aff',
+    'purple': '#a882ff',
+    'pink': '#fa99cd',
+  ),
 );
+
+// One theme's published preset color, falling back to its stock value: the accent text color for accent, the hue color for the rest.
+@function palette-color($theme, $preset) {
+  $name: 'color-#{$preset}';
+  @if $preset == 'accent' {
+    $name: 'text-accent';
+  }
+  @return var(
+    --dynamic-views-#{$theme}-#{$name},
+    #{map.get($stock-palette, $theme, $preset)}
+  );
+}
+
+// Stock values (Obsidian 1.15.1) of the --color-base-* rungs color-scale-probe.ts publishes, keyed by theme and rung: what renders before the probe's first run. Values quoted so Sass emits them as written.
+$stock-scale: (
+  'light': (
+    '10': '#fafafa',
+    '30': '#e4e4e4',
+    '50': '#ababab',
+    '70': '#5c5c5c',
+  ),
+  'dark': (
+    '10': '#232323',
+    '30': '#333333',
+    '50': '#666666',
+    '70': '#b3b3b3',
+  ),
+);
+
+// One theme's published rung, falling back to its stock value. Only the rungs color-scale-probe.ts publishes have one.
+@function scale-rung($theme, $rung) {
+  @return var(
+    --dynamic-views-scale-#{$theme}-#{$rung},
+    #{map.get($stock-scale, $theme, $rung)}
+  );
+}

@@ -1,5 +1,15 @@
 /* Shared image styles across formats */
 
+/* A YouTube rung not yet proven real (src/core/youtube-step-down.ts): hidden, since the 120x90 "missing" stand-in can paint before any listener sees its load. Unscoped, so it reaches poster and backdrop images and the image viewer's clone, which sits on body outside .dynamic-views and would otherwise show a dead video's stand-in after the final error. `visibility`, which no opacity rule or frame keyframe touches. */
+img.dynamic-views-rung-pending {
+  visibility: hidden;
+}
+
+/* Obsidian's startup snapshot (an inert copy of the last session's window, shown until the workspace is ready) allows only app: and data: pictures, so any other source paints the broken-image glyph there until the live view replaces it. `body[inert]` is set only on the snapshot's body. `visibility` keeps each box, so nothing moves when the live view takes over. */
+body[inert] .dynamic-views img:not([src^='app:'], [src^='data:']) {
+  visibility: hidden;
+}
+
 /* Skip image fade-in while a render redraws cards already on screen (data or config change, shuffle); handleImageLoad marks cached pictures ready under it */
 .dynamic-views-redraw-no-fade .card.image-format-cover .card-cover img,
 .dynamic-views-redraw-no-fade .card .card-thumbnail img,
@@ -21,11 +31,22 @@
   opacity: 1 !important;
 }
 
-/* The dim sits on the image's wrapper, never the img, whose own opacity carries the fade-in, the multi-image frame swap and the !important skip-fade states; a color, icon or emoji surface (.image-color, .image-icon, .image-emoji) is not an image and never dims; backdrops never dim because their overlay already darkens the image; .interact is the union of hover, press and reveal (setInteractSource in src/core/hover-and-touch.ts), so one gate restores full strength on desktop and touch. */
+/* TEMP: image fade-in disabled. Drops opacity from every card image's transition list so a loaded picture appears at once; transform, scale and filter keep their transitions (hover zoom, poster tint). `document.body.classList.toggle('dvfade')` in a window's console turns the fade-in back on there */
+body:not(.dvfade) .dynamic-views .card.image-format-cover .card-cover img,
+body:not(.dvfade) .dynamic-views .card .card-thumbnail img,
+body:not(.dvfade)
+  .dynamic-views
+  .card:is(.image-format-backdrop, .image-format-poster)
+  :is(.card-backdrop, .card-poster)
+  img {
+  transition-property: transform, scale, filter !important;
+}
+
+/* The dim sits on the image's wrapper, never the img, whose own opacity carries the fade-in, the multi-image frame swap and the !important skip-fade states; a color, icon or text surface (.image-color, .image-icon, .image-text) is not an image and never dims; backdrops never dim because their overlay already darkens the image; .interact is the union of hover, press and reveal (setInteractSource in src/core/hover-and-touch.ts), so one gate restores full strength on desktop and touch. */
 body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
   :is(.card-thumbnail, .card-cover) .dynamic-views-image-embed,
   &.image-format-poster
-    .card-poster:not(.image-color, .image-icon, .image-emoji) {
+    .card-poster:not(.image-color, .image-icon, .image-text) {
     opacity: 0.7;
     transition: opacity var(--dynamic-views-anim-duration-moderate);
   }
@@ -35,7 +56,7 @@ body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
   &:is(.interact, .poster-revealed, .poster-hover-active, .viewer-active) {
     :is(.card-thumbnail, .card-cover) .dynamic-views-image-embed,
     &.image-format-poster
-      .card-poster:not(.image-color, .image-icon, .image-emoji) {
+      .card-poster:not(.image-color, .image-icon, .image-text) {
       opacity: 1;
     }
   }
@@ -74,13 +95,13 @@ body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
     }
 
     .card-poster img {
-      /* Snippet hook for where the image sits in its box, replacing the removed Crop alignment setting */
-      object-position: var(--dynamic-views-poster-object-position, center);
+      /* Snippet hook for which part of a cropped image stays in view */
+      object-position: var(--dynamic-views-poster-crop-position, center);
     }
 
     .card-backdrop img {
-      /* Snippet hook for where the image sits in its box, replacing the removed Crop alignment setting */
-      object-position: var(--dynamic-views-backdrop-object-position, center);
+      /* Snippet hook for which part of the image stays in view; backdrops always crop */
+      object-position: var(--dynamic-views-backdrop-crop-position, center);
     }
 
     /* Lifts the fade at the first of first rows (image-has-pixels) or load (image-ready) */

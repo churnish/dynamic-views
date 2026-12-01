@@ -102,12 +102,12 @@ export const TAIL_EDGE_SLACK_PX = 20;
 /** Brute-force ceiling: 7! = 5,040 candidates of O(columns) work. Wider edges only occur on ultrawide panes, where the bottom row does not read as a row anyway. */
 export const MAX_TAIL_PERMUTATION_COLUMNS = 7;
 
-// Full assignment enumeration is columns^columns (6^6 = 46,656 — sub-ms warm); 7^7 = 823k extrapolates to ~440ms cold-JIT (measured 2.7ms per 5k candidates) — a visible hitch on the ultrawide panes where 7 columns actually occurs — so 7 falls back to one-per-column permutations
+// Full assignment enumeration is columns^columns (6^6 = 46,656 — ~0.9ms per group in the Electron renderer, paid once per group per full layout or column-count change); 7^7 = 823k extrapolates to ~440ms cold-JIT (measured 2.7ms per 5k candidates) — a visible hitch on the ultrawide panes where 7 columns actually occurs — so 7 falls back to one-per-column permutations
 export const MAX_TAIL_EXHAUSTIVE_COLUMNS = 6;
 /** Fraction of the median card height at which a hole reads as a vacant card slot — the justified-gallery widow threshold. */
 export const TAIL_WELL_RATIO = 0.75;
 
-/** Interior columns ending a card-scale gap above BOTH neighbours — the vacant slot the tail pass exists to eliminate. */
+/** Interior columns ending a card-scale gap above BOTH neighbors — the vacant slot the tail pass exists to eliminate. */
 function countMidWells(bottoms: number[], wellThreshold: number): number {
   let wells = 0;
   for (let i = 1; i < bottoms.length - 1; i++) {
@@ -136,12 +136,9 @@ function countAscendingSteps(bottoms: number[]): number {
 }
 
 /**
- * Assign the final `columns` cards one-per-column by exhaustive permutation search.
- * Returns the column index for each tail card, or null when the pass does not apply
- * (tail size mismatch, single column, above the brute-force ceiling, or plain greedy
- * wins outright). Selection is lexicographic with first-found winning every tie, so
- * the result is deterministic: fewest card-scale mid-wells, then minimum spread, then
- * fewest ascending steps.
+ * Assign the final `columns` cards to columns for a level bottom edge. Returns the column index for each tail card, or null when the pass does not apply (tail size mismatch, single column, above the brute-force ceiling, or plain greedy wins outright).
+ *
+ * Selection is deterministic: fewest card-scale mid-wells, then any spread within `TAIL_EDGE_SLACK_PX` of the minimum, then fewest ascending steps, with the reading-order tail winning ties and the first candidate enumerated otherwise. The exhaustive tier (up to `MAX_TAIL_EXHAUSTIVE_COLUMNS`) enumerates any-column assignments; the permutation tier enumerates one card per column, where the reading-order tail is kept only if it uses each column once.
  */
 export function assignBalancedTail(
   columnHeights: number[],
@@ -162,34 +159,53 @@ export function assignBalancedTail(
   // Any-column assignments beat one-per-column permutations (a tiny last card stacking onto the shallowest column is often the flattest edge) — permutations only where the exhaustive space explodes
   const exhaustive = columns <= MAX_TAIL_EXHAUSTIVE_COLUMNS;
 
+  // Reading-order tail: each card in turn into the leftmost column within slack of the shortest, so near-tied columns fill left to right and the last row reads in card order
+  const readingOrder = new Array(columns).fill(0) as number[];
+  const readingBottoms = [...columnHeights];
+  const columnUsed = new Array(columns).fill(false) as boolean[];
+  let readingOrderOnePerColumn = true;
+  for (let cardIndex = 0; cardIndex < columns; cardIndex++) {
+    const reach = Math.min(...readingBottoms) + TAIL_EDGE_SLACK_PX;
+    let column = 0;
+    while (readingBottoms[column] > reach) column++;
+    readingOrder[cardIndex] = column;
+    if (columnUsed[column]) readingOrderOnePerColumn = false;
+    columnUsed[column] = true;
+    readingBottoms[column] += tailHeights[cardIndex] + gap;
+  }
+  const readingOrderInSpace = exhaustive || readingOrderOnePerColumn;
+  const readingOrderWells = countMidWells(readingBottoms, wellThreshold);
+  const readingOrderSpread = spreadOf(readingBottoms);
+  const readingOrderSteps = countAscendingSteps(readingBottoms);
+
+  // Seeding from the reading-order tail lets the buffer skip candidates it already beats
+  let minWells = readingOrderInSpace ? readingOrderWells : Infinity;
+  let minSpread = readingOrderInSpace ? readingOrderSpread : Infinity;
+
+  // Candidates near the running minimum, filtered against the final minimum after the search; each assignment is encoded as Σ column × columns^cardIndex
+  const bufferedCodes: number[] = [];
+  const bufferedWells: number[] = [];
+  const bufferedSpreads: number[] = [];
+  const bufferedSteps: number[] = [];
+
   const bottoms = [...columnHeights];
   const taken = new Array(columns).fill(false) as boolean[];
-  const candidate = new Array(columns).fill(0) as number[];
 
-  let bestAssignment: number[] = [];
-  let bestWells = Infinity;
-  let bestSpread = Infinity;
-  let bestSteps = Infinity;
-
-  const consider = (): void => {
-    const wells = countMidWells(bottoms, wellThreshold);
-    if (wells > bestWells) return;
-    const spread = spreadOf(bottoms);
-    if (wells === bestWells && spread > bestSpread) return;
-    const steps = countAscendingSteps(bottoms);
-    // Ascending steps only break a tie — the reading-flow objective never overrides wells or spread
-    if (wells === bestWells && spread === bestSpread && steps >= bestSteps) {
-      return;
-    }
-    bestWells = wells;
-    bestSpread = spread;
-    bestSteps = steps;
-    bestAssignment = candidate.slice();
-  };
-
-  const search = (cardIndex: number): void => {
+  const search = (cardIndex: number, code: number, weight: number): void => {
     if (cardIndex === columns) {
-      consider();
+      const wells = countMidWells(bottoms, wellThreshold);
+      if (wells > minWells) return;
+      const spread = spreadOf(bottoms);
+      if (wells < minWells || spread < minSpread) {
+        minWells = wells;
+        minSpread = spread;
+      }
+      if (spread <= minSpread + TAIL_EDGE_SLACK_PX) {
+        bufferedCodes.push(code);
+        bufferedWells.push(wells);
+        bufferedSpreads.push(spread);
+        bufferedSteps.push(countAscendingSteps(bottoms));
+      }
       return;
     }
     for (let column = 0; column < columns; column++) {
@@ -197,16 +213,49 @@ export function assignBalancedTail(
         if (taken[column]) continue;
         taken[column] = true;
       }
-      candidate[cardIndex] = column;
       bottoms[column] += tailHeights[cardIndex] + gap;
-      search(cardIndex + 1);
+      search(cardIndex + 1, code + column * weight, weight * columns);
       bottoms[column] -= tailHeights[cardIndex] + gap;
       if (!exhaustive) taken[column] = false;
     }
   };
-  search(0);
+  search(0, 0, 1);
 
-  if (bestAssignment.length === 0) return null;
+  // Steps decide among spreads up to TAIL_EDGE_SLACK_PX apart, which read as equally level
+  let chosen = -1;
+  for (let i = 0; i < bufferedCodes.length; i++) {
+    if (
+      bufferedWells[i] !== minWells ||
+      bufferedSpreads[i] > minSpread + TAIL_EDGE_SLACK_PX
+    ) {
+      continue;
+    }
+    if (chosen === -1 || bufferedSteps[i] < bufferedSteps[chosen]) chosen = i;
+  }
+  const readingOrderQualifies =
+    readingOrderInSpace &&
+    readingOrderWells === minWells &&
+    readingOrderSpread <= minSpread + TAIL_EDGE_SLACK_PX;
+
+  let assignment: number[];
+  let chosenSpread: number;
+  if (
+    readingOrderQualifies &&
+    (chosen === -1 || readingOrderSteps <= bufferedSteps[chosen])
+  ) {
+    assignment = readingOrder;
+    chosenSpread = readingOrderSpread;
+  } else if (chosen !== -1) {
+    assignment = new Array(columns).fill(0) as number[];
+    let code = bufferedCodes[chosen];
+    for (let cardIndex = 0; cardIndex < columns; cardIndex++) {
+      assignment[cardIndex] = code % columns;
+      code = Math.floor(code / columns);
+    }
+    chosenSpread = bufferedSpreads[chosen];
+  } else {
+    return null;
+  }
 
   // Permutation tier only: a strict tail that stacks two cards in one column is outside the one-per-column space and can win — the exhaustive tier contains every greedy outcome, so the guard cannot fire there
   if (!exhaustive) {
@@ -215,14 +264,14 @@ export function assignBalancedTail(
       strictBottoms[findShortestColumn(strictBottoms)] += tailHeight + gap;
     }
     if (
-      bestSpread - spreadOf(strictBottoms) > TAIL_EDGE_SLACK_PX &&
-      countMidWells(strictBottoms, wellThreshold) <= bestWells
+      chosenSpread - spreadOf(strictBottoms) > TAIL_EDGE_SLACK_PX &&
+      countMidWells(strictBottoms, wellThreshold) <= minWells
     ) {
       return null;
     }
   }
 
-  return bestAssignment;
+  return assignment;
 }
 
 /** Where `placeCards` put each card: its position, and the column it went to. */
@@ -232,9 +281,9 @@ interface CardPlacement {
 }
 
 /**
- * Place the first `count` cards onto `columnHeights`, advancing it in place: each card into the shortest column, or, at end of data, the last `columns` cards by `assignBalancedTail`'s exhaustive assignment. The one placement loop behind both the full and the incremental layout.
+ * Place the first `count` cards onto `columnHeights`, advancing it in place: each card into the shortest column, or, at end of data, the last `columns` cards by `assignBalancedTail`'s exhaustive assignment. The one placement loop behind the full and incremental layouts and the resize frame's column assignment (`assignMasonryColumns`).
  *
- * `columns` sizes the tail, while `assignBalancedTail` sizes its search by `columnHeights.length` — kept apart so a caller whose two disagree falls back to greedy, as each layout did on its own.
+ * `columns` sizes the tail, while `assignBalancedTail` sizes its search by `columnHeights.length` — kept apart so a caller whose two disagree falls back to greedy.
  */
 function placeCards(params: {
   heights: readonly number[];
@@ -286,6 +335,25 @@ function placeCards(params: {
   }
 
   return { positions, columnAssignments };
+}
+
+/** Column for each card under greedy placement, the last `columns` balanced at end of data — for callers that write positions themselves. */
+export function assignMasonryColumns(params: {
+  heights: readonly number[];
+  columns: number;
+  gap: number;
+  balancedTail: boolean;
+}): number[] {
+  const { heights, columns, gap, balancedTail } = params;
+  return placeCards({
+    heights,
+    count: heights.length,
+    columnHeights: new Array(columns).fill(0) as number[],
+    columns,
+    cardWidth: 0,
+    gap,
+    balancedTail,
+  }).columnAssignments;
 }
 
 /**

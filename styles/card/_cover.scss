@@ -86,17 +86,11 @@
    ============================================ */
 
 .dynamic-views {
-  /* Cover-only cards: zero padding, reset wrapper margins */
+  /* Cover-only cards: zero padding, reset wrapper margins. A URL button sits on the card's corner over the cover and does not make a card content; a Left glyph does, so has-promoted-markers keeps its padding (measured padding 0 without it, the glyph flush in its corner). */
   .card.image-format-cover:is(.card-cover-top, .card-cover-bottom):not(
       .has-card-content,
-      .has-title-area
-    ),
-  /* A header holding only the URL button is painted over the cover instead of sitting
-     below it (see card/_title-area.scss), so the card is cover-only in every visual
-     sense and takes the same full-bleed treatment. */
-  .card.image-format-cover:is(.card-cover-top, .card-cover-bottom).has-cover.has-url-icon:not(
-      .has-card-content,
-      .has-title-block
+      .has-title-block,
+      .has-promoted-markers
     ) {
     padding: 0;
   }
@@ -104,13 +98,9 @@
   /* Reset negative margins since padding is 0 */
   .card.image-format-cover:is(.card-cover-top, .card-cover-bottom):not(
       .has-card-content,
-      .has-title-area
+      .has-title-block,
+      .has-promoted-markers
     )
-    .card-cover-wrapper,
-  .card.image-format-cover:is(
-      .card-cover-top,
-      .card-cover-bottom
-    ).has-cover.has-url-icon:not(.has-card-content, .has-title-block)
     .card-cover-wrapper {
     margin: 0;
   }
@@ -127,15 +117,18 @@
     );
   }
 
+  /* Side covers are logical, so in a right-to-left view they mirror with the URL button, which card/_url-button.scss pins at the card's inline end. Physical, the button left the cover in right-to-left (a white glyph on a white card) or landed on a cover-left image, and a cover-right card's content sat under its own cover (measured). */
   /* Cover-left: wrapper positioned at edges */
   .card.card-cover-left.image-format-cover .card-cover-wrapper {
-    border-radius: var(--cover-inner-radius) var(--cover-non-edge-radius)
-      var(--cover-non-edge-radius) var(--cover-inner-radius);
+    border-start-start-radius: var(--cover-inner-radius);
+    border-start-end-radius: var(--cover-non-edge-radius);
+    border-end-end-radius: var(--cover-non-edge-radius);
+    border-end-start-radius: var(--cover-inner-radius);
     position: absolute;
     top: var(--cover-inset-computed);
-    left: var(--cover-inset-computed);
+    inset-inline-start: var(--cover-inset-computed);
     bottom: var(--cover-inset-computed);
-    right: auto !important;
+    inset-inline-end: auto !important;
     width: calc(
       var(--side-cover-ratio) * 100% - var(--dynamic-views-cover-inset, 0px)
     );
@@ -143,13 +136,15 @@
 
   /* Cover-right: wrapper positioned at edges */
   .card.card-cover-right.image-format-cover .card-cover-wrapper {
-    border-radius: var(--cover-non-edge-radius) var(--cover-inner-radius)
-      var(--cover-inner-radius) var(--cover-non-edge-radius);
+    border-start-start-radius: var(--cover-non-edge-radius);
+    border-start-end-radius: var(--cover-inner-radius);
+    border-end-end-radius: var(--cover-inner-radius);
+    border-end-start-radius: var(--cover-non-edge-radius);
     position: absolute;
     top: var(--cover-inset-computed);
-    right: var(--cover-inset-computed);
+    inset-inline-end: var(--cover-inset-computed);
     bottom: var(--cover-inset-computed);
-    left: auto !important;
+    inset-inline-start: auto !important;
     width: calc(
       var(--side-cover-ratio) * 100% - var(--dynamic-views-cover-inset, 0px)
     );
@@ -166,7 +161,7 @@
    resolves against the wrapper's PREVIOUS-pass height mid-resize and stacks
    onto the fresh border-box padding — covers double-count (measured +588px)
    and clip to a top strip during drags. Same for the three rules below.
-   No !important: every other Masonry cover-height rule is gated on .image-fit-contain and so can never match a crop cover, and no JS writes padding-top inline — keep the other rules contain-gated rather than re-adding the override. */
+   No !important: every other Masonry cover-height rule is gated on .image-fit-contain and so can never match a crop cover, and no JS writes padding-top inline — keep the other rules contain-gated rather than adding the override. */
 [data-view-type='dynamic-views-masonry']
   .dynamic-views:not(.image-fit-contain)
   .card.card-cover-top.image-format-cover

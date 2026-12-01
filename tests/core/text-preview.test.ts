@@ -376,9 +376,9 @@ More content`;
     });
 
     it('should strip non-standard numbered task checkboxes', () => {
-      const input = '1. [-] Numbered cancelled';
+      const input = '1. [-] Numbered canceled';
       const result = sanitizeForTextPreview(input);
-      expect(result).toBe('1. Numbered cancelled');
+      expect(result).toBe('1. Numbered canceled');
     });
 
     it('should strip bare task checkboxes without list markers', () => {
@@ -438,9 +438,9 @@ Some other content`;
       const input = `- >smile
 - > hello
 - [ ] >hi
-- [-] >cancelled quote`;
+- [-] >canceled quote`;
       const result = sanitizeForTextPreview(input);
-      expect(result).toBe('smile hello hi cancelled quote');
+      expect(result).toBe('smile hello hi canceled quote');
     });
 
     it('should strip blockquote markers with varied indentation in lists', () => {

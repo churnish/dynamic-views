@@ -1,8 +1,8 @@
 /**
  * Per-view classes for the open file action.
  *
- * The regime is read by CSS, not JS, so it travels as a class. It used to be a
- * body class, but the regime is per view rather than per document: a view whose
+ * The regime is read by CSS, not JS, so it travels as a class — not a body
+ * class, since the regime is per view rather than per document: a view whose
  * title property is unset renders no title link and opens on the card whatever
  * the plugin setting says. The class therefore lands on the view's own
  * container, and two views in one window can carry different regimes.

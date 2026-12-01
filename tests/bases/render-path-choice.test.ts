@@ -1,7 +1,7 @@
 /**
- * Which path both views' processDataUpdate takes for a config change: a Property color transition, a property shown or hidden, or a reorder forced through the full render takes the full render with the deep scroll and content caches kept, and a property reorder takes updatePropertyOrder only when the order is the one render input that moved. A fold drawn surgically leaves the next update on the early return or the in-place path, and a fold set changed without being drawn takes the full render, even after a later surgical toggle of another group. An update arriving while a full render loads waits for it and replays once it has drawn. A last suite runs Masonry's full render to its scroll restore, for where the end-of-view line lands.
+ * Which path both views' processDataUpdate takes for a config change: a Property color transition, a property shown or hidden, or a reorder forced through the full render takes the full render with the deep scroll and content caches kept, and a property reorder takes updatePropertyOrder only when the order is the one render input that moved. A fold drawn surgically leaves the next update on the early return or the in-place path, and a fold set changed without being drawn takes the full render, even after a later surgical toggle of another group. A heading click runs the shared fold handlers for real, with each view's card work a spy: a collapse claims its fold, an expand claims its unfold once drawn, claims it without drawing below a group the render budget cut short, and claims nothing when it bails during its content load, toggles during that load queue the update whose full render draws them, and a batch append heads a folded group the first render's budget left out. An update arriving while a full render loads waits for it and replays once it has drawn. An early return over an underfilled pane starts its batch in the update's own task. A suite runs Masonry's full render to its scroll restore, for where the end-of-view line lands. A last suite races folds against the three loads — a pending full render's, a batch's, an expand's: a toggle during any of them only flips the state and is drawn by the update it queues, every card once, in display order, after its load.
  *
- * Driven off the prototype with createViewStub as `this`, as hidden-render-replay.test.ts is, with the content load and the card data mocked and every tail step that measures or observes a spy, so a full render draws in jsdom. A case's first update draws in full, leaving claims for the next to compare against. Once `haltAtSort` is set, createViewStub's sortState throws on the first read past the batch reset, so the update under test stops there, into the render's own catch. updatePropertyOrder, updateCardsInPlace and consumeOrderingChange are spies: the first marks the reorder fast path, the second the in-place path, the third the full render. The waiting-update cases hold the content load instead, and read each update's path off chooseRenderPath.
+ * Driven off the prototype with createViewStub as `this`, as hidden-render-replay.test.ts is, with the content load and the card data mocked and every tail step that measures or observes a spy, so a full render draws in jsdom. A case's first update draws in full, leaving claims for the next to compare against. Once `haltAtSort` is set, createViewStub's sortState throws on the first read past the batch reset, so the update under test stops there, into the render's own catch. updatePropertyOrder, updateCardsInPlace and consumeOrderingChange are spies: the first marks the reorder fast path, the second the in-place path, the third the full render. The waiting-update cases hold the content load instead, and read each update's path off chooseRenderPath. The race suite runs each view's own batch, expand and evict paths, group index and totals, and each card records whether a settled load covered it before it was drawn.
  */
 
 import {
@@ -19,11 +19,13 @@ import {
   chooseRenderPath,
   type RenderPath,
 } from '../../src/bases/change-detection';
+import type { GroupExpansion } from '../../src/bases/card-view-shared';
 import { DynamicViewsGridView } from '../../src/bases/grid-view';
 import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
 import { PLUGIN_SETTINGS, VIEW_DEFAULTS } from '../../src/constants';
 import { ScrollPreservation } from '../../src/core/scroll-preservation';
 import type { ResolvedSettings, ViewKind } from '../../src/types';
+import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
 import {
   createViewStub,
   INITIAL_COUNT,
@@ -32,21 +34,33 @@ import {
   type ViewStub,
 } from '../helpers/view-stub';
 
-/** Every full render's content load: settled at once, unless `hold` is set, which keeps each one waiting until the test settles it. */
+/** Every content load: settled at once, unless `hold` is set, which keeps each one with entries waiting until the test settles it. A load of no entries settles at once either way, as the real one does within microtasks. `loaded` gathers the path of every entry a settled load covered. */
 const contentLoads = vi.hoisted(() => ({
   hold: false,
   waiting: [] as { resolve: () => void; reject: (error: Error) => void }[],
+  loaded: new Set<string>(),
 }));
 
 vi.mock('../../src/bases/utils', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/bases/utils')>()),
-  loadContentForEntries: vi.fn(() =>
-    contentLoads.hold
-      ? new Promise<void>((resolve, reject) => {
-          contentLoads.waiting.push({ resolve, reject });
-        })
-      : Promise.resolve()
-  ),
+  loadContentForEntries: vi.fn((entries: BasesEntry[]) => {
+    const record = () => {
+      for (const entry of entries) contentLoads.loaded.add(entry.file.path);
+    };
+    if (!contentLoads.hold || entries.length === 0) {
+      record();
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      contentLoads.waiting.push({
+        resolve: () => {
+          record();
+          resolve();
+        },
+        reject,
+      });
+    });
+  }),
 }));
 
 // The stub's entries carry only a path and an mtime, which is all the spied renderer reads
@@ -94,7 +108,11 @@ interface RenderPathStub extends ViewStub {
   appendBatch: ReturnType<typeof vi.fn>;
   onDataUpdated: Mock<() => void>;
   invalidateRender(): void;
-  claimDrawnFoldSet(collapseKey: string, folded: boolean): void;
+  toggleGroupCollapse(collapseKey: string, headerEl: HTMLElement): void;
+  evictGroupItems: ReturnType<typeof vi.fn>;
+  drawExpandedGroup: Mock<
+    (groupEl: HTMLElement, expansion: GroupExpansion) => void
+  >;
   checkAndLoadMore(settings: ResolvedSettings): void;
   shuffle(files: TFile[]): void;
 }
@@ -105,6 +123,8 @@ function makeEntry(path: string): BasesEntry {
 
 /** createViewStub's view over two notes, with what the full render's tail reads. `settings`, `order` and `shuffleGeneration` are read live, so a test changes them between updates. */
 function renderPathStub(proto: object, viewKind: ViewKind): RenderPathStub {
+  // Loads settled for an earlier case's view must not mark this one's cards loaded
+  contentLoads.loaded.clear();
   const view = createViewStub(proto, { viewKind });
   // jsdom lays nothing out, so scrollTop needs a backing value of its own to show whether the render reset it
   let scrollTop = 0;
@@ -133,7 +153,6 @@ function renderPathStub(proto: object, viewKind: ViewKind): RenderPathStub {
     },
     scrollRestoreState: null,
     deferredMountState: null,
-    containerRef: { current: null },
     lastColumnCount: 0,
     lastLayoutColumnCount: 0,
     orderingKey: () => 'file.name:ASC',
@@ -143,7 +162,7 @@ function renderPathStub(proto: object, viewKind: ViewKind): RenderPathStub {
     updateCardsInPlace: vi.fn(() => Promise.resolve()),
     consumeOrderingChange: vi.fn(() => false),
     // The full render's tail: each card a bare element in its slot, every step that measures or observes a spy
-    focusState: { cardIndex: 0, hoveredEl: null },
+    cardNavMemory: { lastFocusedPath: null, hoveredCard: null },
     keyboardNav: null,
     focusCleanup: null,
     groupContainers: new Map(),
@@ -155,10 +174,13 @@ function renderPathStub(proto: object, viewKind: ViewKind): RenderPathStub {
       stub.virtualItems = [];
     }),
     cardRenderer: { cleanup: vi.fn(), clipPosterCards: vi.fn() },
-    renderCard: vi.fn((slot: HTMLElement) => ({
-      el: slot.createDiv('card'),
-      cleanup: vi.fn(),
-    })),
+    // Each card records its note and whether a settled load covered it before it was drawn
+    renderCard: vi.fn((slot: HTMLElement, card: { path: string }) => {
+      const el = slot.createDiv('card');
+      el.dataset.path = card.path;
+      el.dataset.loaded = String(contentLoads.loaded.has(card.path));
+      return { el, cleanup: vi.fn() };
+    }),
     rebuildGroupIndex: vi.fn(),
     updateCachedGroupOffsets: vi.fn(),
     seedRowRatiosForItems: vi.fn(),
@@ -177,6 +199,9 @@ function renderPathStub(proto: object, viewKind: ViewKind): RenderPathStub {
     restoreEphemeralScroll: vi.fn(() => false),
     recordIdleTopLeft: vi.fn(),
     appendBatch: vi.fn(() => Promise.resolve()),
+    // A heading click's card work, per view; the shared fold handlers around it run for real
+    evictGroupItems: vi.fn(),
+    drawExpandedGroup: vi.fn(),
     // As the views' own does, past the CSS fast path
     onDataUpdated: vi.fn(() => queueMicrotask(() => stub.processDataUpdate())),
   }) as unknown as RenderPathStub;
@@ -245,6 +270,22 @@ function inGroups(view: RenderPathStub, first: 'A' | 'B'): void {
   view.config.groupBy = { property: 'note.group' };
 }
 
+/** The heading the last full render drew for the group `key`. */
+function headingOf(view: RenderPathStub, key: string): HTMLElement {
+  const heading = view.containerEl
+    .querySelector(`.dynamic-views-group[data-group-key="${key}"]`)
+    ?.parentElement?.querySelector<HTMLElement>('.bases-group-heading');
+  if (!heading) throw new Error(`no heading for ${key}`);
+  return heading;
+}
+
+/** A click on group `key`'s heading, through the view's own toggleGroupCollapse, with any expand it starts let run past its content load. The pane is connected first: an expand bails on a group no longer in the document. */
+async function clickHeading(view: RenderPathStub, key: string): Promise<void> {
+  if (!view.scrollEl.isConnected) document.body.appendChild(view.scrollEl);
+  view.toggleGroupCollapse(key, headingOf(view, key));
+  await settle();
+}
+
 /** Asserts the deep scroll, the batch count and both cache maps survived the update. */
 function expectScrollAndCachesKept(
   view: RenderPathStub,
@@ -274,6 +315,8 @@ describe.each(VIEWS)('%s render path choice', (_name, proto, viewKind) => {
       expect(call).toEqual(['Dynamic Views: render failed', RENDER_HALT]);
     }
     consoleError.mockRestore();
+    // A heading click connects the pane
+    document.body.empty();
   });
 
   // The control: proves the harness reaches the batch reset, so the test below it is not passing vacuously
@@ -467,8 +510,7 @@ describe.each(VIEWS)('%s render path choice', (_name, proto, viewKind) => {
     const earlyReturnRestore = withDrawnCards(view);
     await settledDeepView(view);
 
-    view.collapsedGroups.add('A');
-    view.claimDrawnFoldSet('A', true);
+    await clickHeading(view, 'A');
     await update(view);
 
     expect(earlyReturnRestore).toHaveBeenCalledTimes(1);
@@ -481,8 +523,7 @@ describe.each(VIEWS)('%s render path choice', (_name, proto, viewKind) => {
     inGroups(view, 'A');
     await settledDeepView(view);
 
-    view.collapsedGroups.add('A');
-    view.claimDrawnFoldSet('A', true);
+    await clickHeading(view, 'A');
     editNote(view, 'b.md');
     await update(view);
 
@@ -495,8 +536,7 @@ describe.each(VIEWS)('%s render path choice', (_name, proto, viewKind) => {
     inGroups(view, 'A');
     await settledDeepView(view);
 
-    view.collapsedGroups.add('A');
-    view.claimDrawnFoldSet('A', true);
+    await clickHeading(view, 'A');
     view.order = ['note.b', 'note.a'];
     await update(view);
 
@@ -536,28 +576,19 @@ describe.each(VIEWS)('%s render path choice', (_name, proto, viewKind) => {
       'a collapse left undrawn, then a collapse',
       [],
       (view: RenderPathStub) => view.collapsedGroups.add('A'),
-      (view: RenderPathStub) => {
-        view.collapsedGroups.add('B');
-        view.claimDrawnFoldSet('B', true);
-      },
+      (view: RenderPathStub) => clickHeading(view, 'B'),
     ],
     [
       'an expand that bailed, then a collapse',
       ['A'],
       (view: RenderPathStub) => view.collapsedGroups.delete('A'),
-      (view: RenderPathStub) => {
-        view.collapsedGroups.add('B');
-        view.claimDrawnFoldSet('B', true);
-      },
+      (view: RenderPathStub) => clickHeading(view, 'B'),
     ],
     [
       'a collapse left undrawn, then an expand',
       ['B'],
       (view: RenderPathStub) => view.collapsedGroups.add('A'),
-      (view: RenderPathStub) => {
-        view.collapsedGroups.delete('B');
-        view.claimDrawnFoldSet('B', false);
-      },
+      (view: RenderPathStub) => clickHeading(view, 'B'),
     ],
   ])(
     'takes the full render after %s of another group drawn surgically',
@@ -569,7 +600,7 @@ describe.each(VIEWS)('%s render path choice', (_name, proto, viewKind) => {
       await settledDeepView(view);
 
       undrawnToggle(view);
-      drawnToggle(view);
+      await drawnToggle(view);
       await update(view);
 
       expect(
@@ -583,10 +614,345 @@ describe.each(VIEWS)('%s render path choice', (_name, proto, viewKind) => {
 
   it('claims no fold before a render has claimed a fold set', () => {
     const view = renderPathStub(proto, viewKind);
+    inGroups(view, 'A');
+    const sectionEl = view.containerEl.createDiv('dynamic-views-group-section');
+    const heading = sectionEl.createDiv('bases-group-heading');
+    sectionEl.createDiv('dynamic-views-group');
 
-    view.claimDrawnFoldSet('A', true);
+    view.toggleGroupCollapse('A', heading);
 
-    expect(view.renderState.lastCollapsedHash).toBeNull();
+    expect(view.renderState.lastDrawnFolds).toBeNull();
+  });
+});
+
+/** Groups of `count` notes each, keyed and ordered as given and grouped by a property as Bases groups them, with `folded` folded before the first render draws them. */
+function inSizedGroups(
+  view: RenderPathStub,
+  sizes: Record<string, number>,
+  folded: string[]
+): void {
+  const groups: StubGroup[] = Object.entries(sizes).map(([key, count]) => ({
+    hasKey: () => true,
+    key,
+    entries: Array.from({ length: count }, (_, i) =>
+      makeEntry(`${key}-${i}.md`)
+    ),
+  }));
+  view.data.groupedData = groups;
+  view.data.data = groups.flatMap((group) => group.entries);
+  view.config.groupBy = { property: 'note.group' };
+  for (const key of folded) view.collapsedGroups.add(key);
+}
+
+/** A connected view over `sizes`, drawn once in full with `folded` folded, its spies cleared. The first render's budget is INITIAL_COUNT cards. */
+async function foldView(
+  proto: object,
+  viewKind: ViewKind,
+  sizes: Record<string, number>,
+  folded: string[] = []
+): Promise<RenderPathStub> {
+  const view = renderPathStub(proto, viewKind);
+  inSizedGroups(view, sizes, folded);
+  document.body.appendChild(view.scrollEl);
+  await update(view);
+  clearSpies(view);
+  return view;
+}
+
+/** Holds every content load from here, so an expand stops at its own. */
+function holdLoads(): void {
+  contentLoads.hold = true;
+}
+
+/** Lets every held load return in the order they started, then lets the expands waiting on them run. */
+async function releaseLoads(): Promise<void> {
+  contentLoads.hold = false;
+  for (const load of contentLoads.waiting.splice(0)) {
+    load.resolve();
+    await settle();
+  }
+}
+
+/** The expansion the view's drawExpandedGroup was handed, its only call. */
+function drawnExpansion(view: RenderPathStub): GroupExpansion {
+  expect(view.drawExpandedGroup).toHaveBeenCalledTimes(1);
+  return view.drawExpandedGroup.mock.calls[0][1];
+}
+
+/** The group key of every section in the view, in page order, each marked when its heading reads folded. */
+function sectionsShown(view: RenderPathStub): string[] {
+  return Array.from(
+    view.containerEl.querySelectorAll<HTMLElement>(
+      '.dynamic-views-group-section'
+    ),
+    (section) => {
+      const key =
+        section.querySelector<HTMLElement>('.dynamic-views-group')?.dataset
+          .groupKey ?? '?';
+      const folded = section
+        .querySelector('.bases-group-heading')
+        ?.classList.contains('is-collapsed');
+      return folded ? `${key} (folded)` : key;
+    }
+  );
+}
+
+/** The note of every card drawn under group `key`, in page order, across every section the group has. */
+function cardsIn(view: RenderPathStub, key: string): string[] {
+  return Array.from(
+    view.containerEl.querySelectorAll<HTMLElement>(
+      `.dynamic-views-group[data-group-key="${key}"] .card`
+    ),
+    (card) => card.dataset.path ?? '?'
+  );
+}
+
+/** The view's own appendBatch over the window `previousVirtualItemCount` to `currCount`, as infinite scroll starts one. */
+async function appendBatchTo(
+  proto: object,
+  view: RenderPathStub,
+  currCount: number
+): Promise<void> {
+  const append = (
+    proto as {
+      appendBatch(this: RenderPathStub, settings: ResolvedSettings): unknown;
+    }
+  ).appendBatch;
+  view.virtualItemCount = currCount;
+  view.isLoading = true;
+  await append.call(view, view.settings);
+  await settle();
+}
+
+describe.each(VIEWS)('%s group fold handlers', (_name, proto, viewKind) => {
+  let consoleError: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+    contentLoads.hold = false;
+    contentLoads.waiting.length = 0;
+    document.body.empty();
+  });
+
+  it("collapse empties the group, evicts its items under the group's own key and claims its fold", async () => {
+    const view = await foldView(proto, viewKind, { A: 2, B: 2 });
+    const groupEl = headingOf(view, 'B').parentElement!.querySelector(
+      '.dynamic-views-group'
+    )!;
+
+    await clickHeading(view, 'B');
+
+    expect(groupEl.childElementCount).toBe(0);
+    expect(view.evictGroupItems).toHaveBeenCalledExactlyOnceWith('B');
+    expect(view.renderState.lastDrawnFolds).toEqual(new Set(['B']));
+    expect(sectionsShown(view)).toEqual(['A', 'B (folded)']);
+  });
+
+  it('collapse with no group element under its heading evicts and claims nothing', async () => {
+    const view = await foldView(proto, viewKind, { A: 2, B: 2 });
+
+    view.toggleGroupCollapse('B', document.createElement('div'));
+
+    expect(view.collapsedGroups.has('B')).toBe(true);
+    expect(view.evictGroupItems).not.toHaveBeenCalled();
+    expect(view.renderState.lastDrawnFolds).toEqual(new Set());
+  });
+
+  it("expand draws the group's entries into its container and claims the unfold", async () => {
+    const view = await foldView(proto, viewKind, { A: 2, B: 3 }, ['B']);
+    const groupEl = headingOf(view, 'B').parentElement!.querySelector(
+      '.dynamic-views-group'
+    );
+
+    await clickHeading(view, 'B');
+
+    const expansion = drawnExpansion(view);
+    expect(view.drawExpandedGroup.mock.calls[0][0]).toBe(groupEl);
+    expect(expansion.groupKey).toBe('B');
+    expect(expansion.entries.map((entry) => entry.file.path)).toEqual([
+      'B-0.md',
+      'B-1.md',
+      'B-2.md',
+    ]);
+    expect(expansion.cards).toHaveLength(3);
+    expect(view.renderState.lastDrawnFolds).toEqual(new Set());
+  });
+
+  // The flat index of the group's first card, which numbers its cards, comes from the data: a walk over the page counts only the cards virtual scroll has mounted
+  it.each([
+    ['the first group', { A: 3, B: 2, C: 4 }, ['A'], 'A', 0],
+    ['every unfolded group above', { A: 3, B: 2, C: 4 }, ['C'], 'C', 5],
+    ['no folded group above', { A: 3, B: 2, C: 4 }, ['A', 'C'], 'C', 2],
+  ])(
+    'expand numbers its cards from %s',
+    async (_case, sizes, folded, expanded, startIndex) => {
+      const view = await foldView(proto, viewKind, sizes, folded);
+      for (const card of view.containerEl.querySelectorAll('.card')) {
+        card.remove();
+      }
+
+      await clickHeading(view, expanded);
+
+      expect(drawnExpansion(view).startIndex).toBe(startIndex);
+    }
+  );
+
+  // The first render's budget cuts A short at INITIAL_COUNT cards, and the folded heading below it is drawn regardless. Drawing C there would break the flat prefix the batches map their window onto.
+  it('expand below a group the render budget cut short draws nothing, claims the unfold and recounts the total', async () => {
+    const view = await foldView(proto, viewKind, { A: 12, C: 2 }, ['C']);
+
+    await clickHeading(view, 'C');
+
+    expect(view.drawExpandedGroup).not.toHaveBeenCalled();
+    expect(
+      (view as unknown as { recalculateTotalEntries: Mock })
+        .recalculateTotalEntries
+    ).toHaveBeenCalledTimes(1);
+    expect(view.renderState.lastDrawnFolds).toEqual(new Set());
+    expect(sectionsShown(view)).toEqual(['A', 'C']);
+  });
+
+  // The view's own drawing, past the spy: the index each card is rendered with is the one keyboard navigation and the mount order read
+  it('expand renders its cards numbered on from the flat index', async () => {
+    const view = await foldView(proto, viewKind, { A: 3, B: 2 }, ['B']);
+    const drawExpandedGroup = (
+      proto as unknown as {
+        drawExpandedGroup: (
+          groupEl: HTMLElement,
+          expansion: GroupExpansion
+        ) => void;
+      }
+    ).drawExpandedGroup;
+    Object.assign(view, {
+      drawExpandedGroup: vi.fn(drawExpandedGroup),
+      virtualItemsByGroup: new Map(),
+    });
+    const renderCard = (view as unknown as { renderCard: Mock }).renderCard;
+    renderCard.mockClear();
+
+    await clickHeading(view, 'B');
+
+    expect(renderCard.mock.calls.map((call) => call[3])).toEqual([3, 4]);
+    expect(view.renderState.lastDrawnFolds).toEqual(new Set());
+  });
+
+  it.each([
+    [
+      'a new render started',
+      (view: RenderPathStub) => {
+        view.renderState.version++;
+      },
+    ],
+    [
+      'a full render replaced its group',
+      (view: RenderPathStub) => {
+        headingOf(view, 'B').parentElement!.remove();
+      },
+    ],
+  ])(
+    'expand draws and claims nothing when %s during its content load',
+    async (_case, interrupt) => {
+      const view = await foldView(proto, viewKind, { A: 2, B: 2 }, ['B']);
+      holdLoads();
+      await clickHeading(view, 'B');
+
+      interrupt(view);
+      await releaseLoads();
+
+      expect(view.drawExpandedGroup).not.toHaveBeenCalled();
+      expect(view.renderState.lastDrawnFolds).toEqual(new Set(['B']));
+    }
+  );
+
+  it('expand draws nothing when the group is folded again during its content load', async () => {
+    const view = await foldView(proto, viewKind, { A: 2, B: 2 }, ['B']);
+    holdLoads();
+    await clickHeading(view, 'B');
+
+    await clickHeading(view, 'B');
+    await releaseLoads();
+
+    expect(view.drawExpandedGroup).not.toHaveBeenCalled();
+    expect(view.collapsedGroups.has('B')).toBe(true);
+    expect(view.renderState.lastDrawnFolds).toEqual(new Set(['B']));
+    expect(sectionsShown(view)).toEqual(['A', 'B (folded)']);
+  });
+
+  // The second and third toggles only flip the state while the first expand loads, so the expand draws nothing and the update they queue draws the group in its full render
+  it('an unfold, fold and unfold within one content load draw the group once, in the full render they queue', async () => {
+    const view = await foldView(proto, viewKind, { A: 2, B: 2 }, ['B']);
+    holdLoads();
+    await clickHeading(view, 'B');
+    await clickHeading(view, 'B');
+    await clickHeading(view, 'B');
+    expect(contentLoads.waiting).toHaveLength(1);
+    expect(view.pendingDataUpdate).toBe(true);
+    vi.mocked(chooseRenderPath).mockClear();
+
+    await releaseLoads();
+
+    expect(view.drawExpandedGroup).not.toHaveBeenCalled();
+    expect(pathsTaken()).toEqual(['full']);
+    expect(cardsIn(view, 'B')).toEqual(['B-0.md', 'B-1.md']);
+    expect(view.renderState.lastDrawnFolds).toEqual(new Set());
+    expect(sectionsShown(view)).toEqual(['A', 'B']);
+  });
+
+  // The first render stops at the first unfolded group past its budget, so a folded group further down has no heading until a batch reaches it
+  it.each([
+    [
+      'between two unfolded groups',
+      { A: 12, C: 1, B: 1, D: 1 },
+      [15],
+      ['A', 'C', 'B (folded)', 'D'],
+    ],
+    [
+      'last, right below a group ending the window',
+      { A: 12, C: 1, B: 1 },
+      [13],
+      ['A', 'C', 'B (folded)'],
+    ],
+    [
+      'below a group the first batch cuts short',
+      { A: 12, C: 5, B: 1, D: 1 },
+      [15, 18],
+      ['A', 'C', 'B (folded)', 'D'],
+    ],
+    // The first render drew this heading under the group its budget cut short
+    [
+      'already headed by the first render',
+      { A: 12, B: 1, C: 1 },
+      [13],
+      ['A', 'B (folded)', 'C'],
+    ],
+  ])(
+    'a batch heads a folded group %s',
+    async (_case, sizes, windows, sections) => {
+      const view = await foldView(proto, viewKind, sizes, ['B']);
+      view.totalEntries = windows.at(-1)!;
+
+      for (const currCount of windows) {
+        await appendBatchTo(proto, view, currCount);
+      }
+
+      expect(sectionsShown(view)).toEqual(sections);
+    }
+  );
+
+  it('a batch whose window ends inside a group heads no folded group below it', async () => {
+    const view = await foldView(proto, viewKind, { A: 12, C: 5, B: 1, D: 1 }, [
+      'B',
+    ]);
+    view.totalEntries = 18;
+
+    await appendBatchTo(proto, view, 15);
+
+    expect(sectionsShown(view)).toEqual(['A', 'C']);
   });
 });
 
@@ -878,6 +1244,32 @@ describe.each(VIEWS)(
   }
 );
 
+// Both views run it through CardViewShared.endSkipPath, in the update's own task: a frame's wait bought nothing, since the check's reads force no layout after the scroll restore
+describe.each(VIEWS)(
+  '%s early return — fill check',
+  (_name, proto, viewKind) => {
+    afterEach(() => {
+      contentLoads.hold = false;
+      contentLoads.waiting.length = 0;
+      document.body.empty();
+    });
+
+    it("starts a batch over an underfilled pane in the update's own task", async () => {
+      const view = await drawnView(proto, viewKind);
+      underfilledPane(view);
+
+      // No await: everything up to the early return runs synchronously, so a check deferred to a frame or a microtask has not run yet
+      view.lastDataUpdateTime.value = 0;
+      view.processDataUpdate();
+
+      expect(pathsTaken()).toEqual(['skip']);
+      expect(view.appendBatch).toHaveBeenCalledTimes(1);
+      expect(view.isLoading).toBe(true);
+      cancelLateConfigRechecks(view);
+    });
+  }
+);
+
 // Masonry's fill check runs a frame after its render, from setupInfiniteScroll; Grid's runs at the end of the tail itself, so it must find the flag already down
 describe('Grid full render — fill check', () => {
   afterEach(() => {
@@ -949,3 +1341,525 @@ describe('Masonry full render — end-of-view line', () => {
     expect(lineAtRestore()).toBe(true);
   });
 });
+
+/** What a race view exposes past renderPathStub: the loading state and the per-group records its real batch, expand and evict paths keep. */
+interface RaceView extends RenderPathStub {
+  expandLoading: string | null;
+  virtualItemsByGroup: Map<string | undefined, unknown[]>;
+  trailingUpdate: { timeoutId: number | null };
+  unfoldAllGroups(): void;
+}
+
+/** A pane 400px tall over content of `scrollHeight`: UNDERFILLED sits inside the fill threshold, FILLED far outside it. */
+const UNDERFILLED = 500;
+const FILLED = 50_000;
+
+function setPane(view: RenderPathStub, scrollHeight: number): void {
+  Object.defineProperty(view.scrollEl, 'clientHeight', {
+    value: 400,
+    configurable: true,
+  });
+  Object.defineProperty(view.scrollEl, 'scrollHeight', {
+    value: scrollHeight,
+    configurable: true,
+  });
+}
+
+/** `count` notes of group `key`, in order. */
+function notesOf(key: string, count: number): string[] {
+  return Array.from({ length: count }, (_, i) => `${key}-${i}.md`);
+}
+
+function duplicateCards(view: RenderPathStub): string[] {
+  const seen = new Set<string>();
+  const twice: string[] = [];
+  for (const card of view.containerEl.querySelectorAll<HTMLElement>('.card')) {
+    const path = card.dataset.path ?? '?';
+    if (seen.has(path)) twice.push(path);
+    seen.add(path);
+  }
+  return twice;
+}
+
+function cardsDrawnBeforeTheirLoad(view: RenderPathStub): string[] {
+  return Array.from(
+    view.containerEl.querySelectorAll<HTMLElement>(
+      '.card[data-loaded="false"]'
+    ),
+    (card) => card.dataset.path ?? '?'
+  );
+}
+
+function hasEndLine(view: RenderPathStub): boolean {
+  return !!view.containerEl.querySelector('.dynamic-views-end-indicator');
+}
+
+/** Asserts the cards on the page, and the view's items, are the unfolded notes in display order from the first: none drawn twice, none skipped. */
+function expectDrawnInDisplayOrder(view: RenderPathStub): void {
+  const shown = view.data.groupedData
+    .filter((group) => !view.collapsedGroups.has(group.key ?? ''))
+    .flatMap((group) => group.entries.map((entry) => entry.file.path));
+  const onPage = Array.from(
+    view.containerEl.querySelectorAll<HTMLElement>('.card'),
+    (card) => card.dataset.path
+  );
+  expect(onPage).toEqual(shown.slice(0, onPage.length));
+  expect(view.virtualItems.map((item) => item.cardData.path)).toEqual(onPage);
+}
+
+const LOAD_FAILURE = new Error('content load failed');
+
+// The three loads a fold can race — a pending full render's, a batch's, a surgical expand's — driven through each view's own batch, expand and evict paths, its group index and its totals, with every layout read and write jsdom cannot make a spy
+describe.each(VIEWS)(
+  '%s group folds racing loads',
+  (_name, proto, viewKind) => {
+    let raf: FakeRaf;
+    let consoleError: ReturnType<typeof vi.spyOn>;
+    const views: RaceView[] = [];
+
+    /** A connected view over `sizes`, drawn once in full with `folded` folded, its spies cleared. drawExpandedGroup and evictGroupItems are the view's own behind a spy. */
+    async function raceView(
+      sizes: Record<string, number>,
+      folded: string[] = []
+    ): Promise<RaceView> {
+      const view = renderPathStub(proto, viewKind) as unknown as RaceView;
+      inSizedGroups(view, sizes, folded);
+      document.body.appendChild(view.scrollEl);
+      const own = proto as unknown as Record<
+        string,
+        (...args: never[]) => unknown
+      >;
+      const stubbed = view as unknown as Record<string, unknown>;
+      delete stubbed.recalculateTotalEntries;
+      delete stubbed.rebuildGroupIndex;
+      delete stubbed.appendBatch;
+      Object.assign(view, {
+        drawExpandedGroup: vi.fn(own.drawExpandedGroup),
+        evictGroupItems: vi.fn(own.evictGroupItems),
+        placeholderEls: new Map(),
+        groupLayoutResults: new Map(),
+        cardResizeObserver: { observe: vi.fn(), unobserve: vi.fn() },
+        // Masonry's batch layout and the passes after it read layout jsdom does not have
+        setMeasuring: vi.fn(),
+        applyCardPositions: vi.fn(),
+        writeContainerHeight: vi.fn(),
+        updateVirtualItemPositions: vi.fn(),
+        remeasureAndReposition: vi.fn(),
+        correctionBlocked: () => true,
+        syncVirtualScroll: vi.fn(),
+        forgetHovered: vi.fn(),
+        lastLayoutCardWidth: 200,
+        lastLayoutWidth: 800,
+        lastLayoutColumnCount: 4,
+        isEmbedded: false,
+        // As Masonry's own: positions measured in layout, then the end-of-view check a frame out
+        layoutExpandedGroup: vi.fn(() => {
+          window.requestAnimationFrame(() =>
+            (
+              view as unknown as { showEndIndicatorIfComplete(n: number): void }
+            ).showEndIndicatorIfComplete(view.virtualItems.length)
+          );
+          return true;
+        }),
+        // As both views' own: the group records go with the items
+        resetVirtualState: vi.fn(() => {
+          Object.assign(view, { virtualItems: [] });
+          const records = view as unknown as Record<
+            string,
+            Map<unknown, unknown>
+          >;
+          for (const name of [
+            'virtualItemsByGroup',
+            'groupContainers',
+            'placeholderEls',
+            'cachedGroupOffsets',
+            'groupLayoutResults',
+          ]) {
+            records[name].clear();
+          }
+          if (viewKind === 'masonry') {
+            Object.assign(view, {
+              previousVirtualItemCount: 0,
+              lastGroup: { key: undefined, container: null },
+            });
+          }
+        }),
+        // Masonry's ends in a fill check a frame out; Grid's tail runs its own
+        setupInfiniteScroll: vi.fn(() => {
+          if (viewKind !== 'masonry') return;
+          window.requestAnimationFrame(() => {
+            if (view.containerEl.isConnected)
+              view.checkAndLoadMore(view.settings);
+          });
+        }),
+      });
+      // The real scroll listener's fill check
+      view.scrollEl.addEventListener('scroll', () =>
+        view.checkAndLoadMore(view.settings)
+      );
+      await update(view);
+      clearSpies(view);
+      vi.mocked(chooseRenderPath).mockClear();
+      views.push(view);
+      return view;
+    }
+
+    /** Lets microtasks run, then three frames each followed by microtasks: Masonry's batch layout waits two. */
+    async function frames(): Promise<void> {
+      await settle();
+      for (let i = 0; i < 3; i++) {
+        raf.flush();
+        await settle();
+      }
+    }
+
+    /** Lets every load return, the held ones and every one they start, until the view settles. */
+    async function drain(): Promise<void> {
+      contentLoads.hold = false;
+      for (let i = 0; i < 20; i++) {
+        for (const load of contentLoads.waiting.splice(0)) load.resolve();
+        await frames();
+      }
+    }
+
+    function toggle(view: RaceView, key: string): void {
+      view.toggleGroupCollapse(key, headingOf(view, key));
+    }
+
+    /** Starts a batch over an underfilled pane and holds its load. */
+    async function startBatch(view: RaceView): Promise<void> {
+      setPane(view, UNDERFILLED);
+      holdLoads();
+      view.checkAndLoadMore(view.settings);
+      await settle();
+      expect(view.isLoading).toBe(true);
+    }
+
+    beforeEach(() => {
+      raf = installFakeRaf();
+      consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      // Only the cases that fail a load on purpose log, through the render's own catch
+      for (const call of consoleError.mock.calls) {
+        expect(call).toEqual(['Dynamic Views: render failed', LOAD_FAILURE]);
+      }
+      consoleError.mockRestore();
+      for (const view of views.splice(0)) {
+        cancelLateConfigRechecks(view);
+        if (view.trailingUpdate.timeoutId !== null) {
+          window.clearTimeout(view.trailingUpdate.timeoutId);
+        }
+      }
+      raf.restore();
+      contentLoads.hold = false;
+      contentLoads.waiting.length = 0;
+      document.body.empty();
+    });
+
+    it("an unfold during a full render's load is drawn by that render, its content loaded first", async () => {
+      const view = await raceView({ A: 3, B: 3 }, ['B']);
+      holdLoads();
+      await startFullRender(view);
+
+      toggle(view, 'B');
+      await settle();
+
+      expect(view.pendingDataUpdate).toBe(true);
+      expect(view.drawExpandedGroup).not.toHaveBeenCalled();
+      expect(cardsIn(view, 'B')).toEqual([]);
+
+      await drain();
+
+      expect(cardsIn(view, 'B')).toEqual(notesOf('B', 3));
+      expect(cardsDrawnBeforeTheirLoad(view)).toEqual([]);
+      expect(view.drawExpandedGroup).not.toHaveBeenCalled();
+      expect(view.renderState.lastDrawnFolds).toEqual(new Set());
+      // The tail claimed the set it drew, so the queued update has nothing left to draw
+      expect(pathsTaken().slice(0, 2)).toEqual(['full', 'skip']);
+      expectDrawnInDisplayOrder(view);
+    });
+
+    it("a fold during a full render's load is drawn by that render, with nothing evicted from the cards it replaces", async () => {
+      const view = await raceView({ A: 3, B: 3 });
+      holdLoads();
+      await startFullRender(view);
+      const count = view.virtualItemCount;
+
+      toggle(view, 'B');
+      await settle();
+
+      expect(view.evictGroupItems).not.toHaveBeenCalled();
+      expect(view.virtualItemCount).toBe(count);
+      expect(cardsIn(view, 'B')).toEqual(notesOf('B', 3));
+
+      await drain();
+
+      expect(sectionsShown(view)).toEqual(['A', 'B (folded)']);
+      expect(cardsIn(view, 'A')).toEqual(notesOf('A', 3));
+      expect(cardsIn(view, 'B')).toEqual([]);
+      expect(cardsDrawnBeforeTheirLoad(view)).toEqual([]);
+      expect(view.renderState.lastDrawnFolds).toEqual(new Set(['B']));
+      expect(pathsTaken().slice(0, 2)).toEqual(['full', 'skip']);
+    });
+
+    // The first render's budget draws G and 6 of P's 20 notes, then B's folded heading
+    it('an expand below a group the render budget cut short leaves its cards to the batches, which draw both groups once each under one heading', async () => {
+      const view = await raceView({ G: 4, P: 20, B: 3 }, ['B']);
+      setPane(view, FILLED);
+
+      toggle(view, 'B');
+      await frames();
+
+      expect(view.drawExpandedGroup).not.toHaveBeenCalled();
+      expect(cardsIn(view, 'B')).toEqual([]);
+      expect(view.renderState.lastDrawnFolds).toEqual(new Set());
+      expect(view.totalEntries).toBe(27);
+      expect(view.isLoading).toBe(false);
+
+      // The user scrolls near the end of the drawn cards
+      setPane(view, UNDERFILLED);
+      view.scrollEl.dispatchEvent(new Event('scroll'));
+      await drain();
+
+      expect(sectionsShown(view)).toEqual(['G', 'P', 'B']);
+      expect(cardsIn(view, 'P')).toEqual(notesOf('P', 20));
+      expect(cardsIn(view, 'B')).toEqual(notesOf('B', 3));
+      expectDrawnInDisplayOrder(view);
+      expect(hasEndLine(view)).toBe(true);
+    });
+
+    // The batch draws its window under the fold set it read at its start, and the full render its settle replays redraws the window under the new one. A batch the settle chained in the same task instead would draw against the old cards before the replay ran.
+    it.each([
+      ['an unfold', 'B', ['B'], ['G', 'P', 'B', 'C']],
+      ['a fold', 'G', [], ['G (folded)', 'P', 'B', 'C']],
+    ])(
+      "%s during a batch's load is drawn by the full render the batch's settle replays, with no card drawn twice or skipped",
+      async (_toggle, key, folded, sections) => {
+        const view = await raceView({ G: 4, P: 20, B: 3, C: 60 }, folded);
+        await startBatch(view);
+
+        toggle(view, key);
+        await settle();
+
+        expect(view.pendingDataUpdate).toBe(true);
+        expect(view.drawExpandedGroup).not.toHaveBeenCalled();
+        expect(view.evictGroupItems).not.toHaveBeenCalled();
+
+        // The batch settles over a pane still underfilled
+        contentLoads.waiting.shift()!.resolve();
+        await frames();
+
+        expect(pathsTaken()).toEqual(['full']);
+        expect(duplicateCards(view)).toEqual([]);
+        expect(cardsDrawnBeforeTheirLoad(view)).toEqual([]);
+
+        // The next held load is the replay's
+        contentLoads.waiting.shift()!.resolve();
+        await frames();
+
+        expect(duplicateCards(view)).toEqual([]);
+        expectDrawnInDisplayOrder(view);
+
+        await drain();
+
+        expect(sectionsShown(view)).toEqual(sections);
+        expect(duplicateCards(view)).toEqual([]);
+        expect(cardsDrawnBeforeTheirLoad(view)).toEqual([]);
+        expectDrawnInDisplayOrder(view);
+        expect(view.renderState.lastDrawnFolds).toEqual(
+          new Set(view.collapsedGroups)
+        );
+      }
+    );
+
+    it("a second unfold during an expand's load queues the update: the first expand draws nothing, and the full render draws both groups", async () => {
+      const view = await raceView({ A: 3, X: 2, B: 2, C: 60 }, ['X', 'B']);
+      holdLoads();
+      toggle(view, 'X');
+      await settle();
+      expect(view.expandLoading).toBe('X');
+
+      toggle(view, 'B');
+      await settle();
+
+      expect(view.pendingDataUpdate).toBe(true);
+      expect(contentLoads.waiting).toHaveLength(1);
+
+      setPane(view, UNDERFILLED);
+      contentLoads.waiting.shift()!.resolve();
+      await frames();
+
+      expect(view.drawExpandedGroup).not.toHaveBeenCalled();
+      expect(view.expandLoading).toBeNull();
+      expect(duplicateCards(view)).toEqual([]);
+
+      setPane(view, FILLED);
+      await drain();
+
+      expect(cardsIn(view, 'X')).toEqual(notesOf('X', 2));
+      expect(cardsIn(view, 'B')).toEqual(notesOf('B', 2));
+      expectDrawnInDisplayOrder(view);
+      expect(view.renderState.lastDrawnFolds).toEqual(new Set());
+    });
+
+    it("starts no batch during an expand's load, and the expand's end starts it with no scroll event", async () => {
+      const view = await raceView({ A: 3, B: 3, C: 60 }, ['B']);
+      setPane(view, FILLED);
+      let scrollEvents = 0;
+      view.scrollEl.addEventListener('scroll', () => scrollEvents++);
+      holdLoads();
+      toggle(view, 'B');
+      await settle();
+
+      setPane(view, UNDERFILLED);
+      view.checkAndLoadMore(view.settings);
+
+      expect(view.isLoading).toBe(false);
+
+      // Loads stay held, so the batch the expand's end starts waits on its own
+      contentLoads.waiting.shift()!.resolve();
+      await frames();
+
+      expect(cardsIn(view, 'B')).toEqual(notesOf('B', 3));
+      expect(view.isLoading).toBe(true);
+      expect(scrollEvents).toBe(0);
+
+      await drain();
+
+      expect(duplicateCards(view)).toEqual([]);
+      expectDrawnInDisplayOrder(view);
+    });
+
+    // Without the forced render, the cleared set equals the claimed empty one, and the update returns early with X's heading folded over its cards
+    it('unfold all after a fold queued during a batch redraws the folded heading unfolded', async () => {
+      const view = await raceView({ A: 3, X: 4, P: 60 });
+      await startBatch(view);
+      toggle(view, 'X');
+      await settle();
+      expect(sectionsShown(view)).toContain('X (folded)');
+
+      view.lastDataUpdateTime.value = 0;
+      view.unfoldAllGroups();
+      await settle();
+      setPane(view, FILLED);
+      await drain();
+
+      expect(sectionsShown(view)).toEqual(['A', 'X', 'P']);
+      expect(cardsIn(view, 'X')).toEqual(notesOf('X', 4));
+      expectDrawnInDisplayOrder(view);
+    });
+
+    it.each([
+      ['a fold', [], ['A', 'B (folded)', 'C'], []],
+      ['an unfold', ['B'], ['A', 'B', 'C'], notesOf('B', 3)],
+    ])(
+      '%s during a full render whose load throws is drawn by that render’s own replay',
+      async (_toggle, folded, sections, cardsOfB) => {
+        const view = await raceView({ A: 3, B: 3, C: 30 }, folded);
+        setPane(view, FILLED);
+        holdLoads();
+        await startFullRender(view);
+        toggle(view, 'B');
+        await settle();
+
+        contentLoads.hold = false;
+        contentLoads.waiting.shift()!.reject(LOAD_FAILURE);
+        await drain();
+
+        expect(consoleError).toHaveBeenCalledWith(
+          'Dynamic Views: render failed',
+          LOAD_FAILURE
+        );
+        expect(sectionsShown(view)).toEqual(sections);
+        expect(cardsIn(view, 'B')).toEqual(cardsOfB);
+        expectDrawnInDisplayOrder(view);
+        expect(view.renderState.lastDrawnFolds).toEqual(
+          new Set(view.collapsedGroups)
+        );
+      }
+    );
+
+    // Two throws leave B's heading folded over its old cards with nothing queued, so the click unfolds a group that still holds drawn items
+    it('an unfold after a fold flipped under two full renders that threw draws no card twice', async () => {
+      const view = await raceView({ A: 3, B: 3 });
+      holdLoads();
+      await startFullRender(view);
+      toggle(view, 'B');
+      await settle();
+      contentLoads.waiting.shift()!.reject(LOAD_FAILURE);
+      await settle();
+      contentLoads.waiting.shift()!.reject(LOAD_FAILURE);
+      await settle();
+      expect(view.renderState.fullRenderPending).toBe(false);
+      expect(view.pendingDataUpdate).toBe(false);
+      contentLoads.hold = false;
+
+      toggle(view, 'B');
+      await frames();
+
+      expect(view.drawExpandedGroup).not.toHaveBeenCalled();
+      expect(cardsIn(view, 'B')).toEqual(notesOf('B', 3));
+      expect(duplicateCards(view)).toEqual([]);
+    });
+
+    it('a result change during a batch draws no card twice', async () => {
+      const view = await raceView({ G: 4, P: 20, C: 60 });
+      await startBatch(view);
+      // Bases hands the view a new result: one more note at the head of the first group
+      const [first, ...rest] = view.data.groupedData;
+      const groupedData = [
+        { ...first, entries: [makeEntry('G-new.md'), ...first.entries] },
+        ...rest,
+      ];
+      view.data = {
+        groupedData,
+        data: groupedData.flatMap((group) => group.entries),
+      };
+      view.lastDataUpdateTime.value = 0;
+      view.onDataUpdated();
+      await settle();
+      expect(view.pendingDataUpdate).toBe(true);
+
+      // The batch settles over a pane still underfilled, then the next held load returns: the replay's, or a batch chained against the old result
+      contentLoads.waiting.shift()!.resolve();
+      await frames();
+      contentLoads.waiting.shift()!.resolve();
+      await frames();
+
+      expect(duplicateCards(view)).toEqual([]);
+
+      setPane(view, FILLED);
+      await drain();
+
+      expect(cardsIn(view, 'G')[0]).toBe('G-new.md');
+      expect(duplicateCards(view)).toEqual([]);
+      expectDrawnInDisplayOrder(view);
+    });
+
+    // Every group folded leaves no result, so no line until the expand
+    it('an expand that completes the view shows the end-of-view line', async () => {
+      const view = await raceView({ A: 3, B: 2 }, ['A', 'B']);
+      setPane(view, FILLED);
+      expect(hasEndLine(view)).toBe(false);
+
+      toggle(view, 'A');
+      await frames();
+
+      expect(cardsIn(view, 'A')).toEqual(notesOf('A', 3));
+      expect(hasEndLine(view)).toBe(true);
+    });
+
+    it('a collapse that leaves every remaining note drawn shows the end-of-view line', async () => {
+      const view = await raceView({ A: 3, B: 20 });
+      setPane(view, FILLED);
+      expect(hasEndLine(view)).toBe(false);
+
+      toggle(view, 'B');
+      await frames();
+
+      expect(hasEndLine(view)).toBe(true);
+    });
+  }
+);

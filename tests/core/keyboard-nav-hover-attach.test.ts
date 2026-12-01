@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setupHoverKeyboardNavigation } from '../../src/core/keyboard-nav';
+import { makeCard, rect } from '../helpers/scroll-port';
 
 /**
- * setupHoverKeyboardNavigation used to poll for its container ref via a
- * zero-delay setTimeout — a view Bases never feeds data to (e.g. the hidden
- * editor copy of an embedded base) never renders one, so the poll ran
- * forever. It now binds only once the view calls reattach() after creating
- * its container, and never polls.
+ * setupHoverKeyboardNavigation binds only once the view calls reattach() after
+ * creating its container, and never polls for its container ref: a view Bases
+ * never feeds data to (e.g. the hidden editor copy of an embedded base) never
+ * renders one, so a poll would run forever.
  */
 function buildGridContainer(): HTMLElement {
   const container = document.createElement('div');
@@ -16,11 +16,7 @@ function buildGridContainer(): HTMLElement {
 }
 
 function buildHoveredCard(parent: HTMLElement): HTMLElement {
-  const card = document.createElement('div');
-  card.className = 'card';
-  card.tabIndex = -1;
-  parent.appendChild(card);
-  return card;
+  return makeCard(parent, rect(0, 0, 80, 60));
 }
 
 function pressArrowRight(): void {
@@ -52,9 +48,7 @@ describe('setupHoverKeyboardNavigation container attach', () => {
     );
     expect(vi.getTimerCount()).toBe(0);
 
-    hoveredCard = document.createElement('div');
-    hoveredCard.className = 'card';
-    document.body.appendChild(hoveredCard);
+    hoveredCard = buildHoveredCard(document.body);
 
     pressArrowRight();
 

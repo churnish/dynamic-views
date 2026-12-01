@@ -15,7 +15,7 @@
  *
  * Carrying folds across a rename would need a stable per-view key. The plugin
  * once minted one (`{hash} {viewName}` ids, with rename detection and state
- * migration behind them); it was retired in favour of matching native.
+ * migration behind them); it was retired in favor of matching native.
  * Reintroducing an id to save a fold trades that whole mechanism back for a
  * divergence from native — deliberately declined.
  */

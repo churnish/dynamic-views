@@ -77,7 +77,7 @@ Obsidian calls `onDataUpdated()` on the view instance whenever the `.base` file 
 
 ## CSS fast-path
 
-`applyCssOnlySettings()` runs synchronously inside `onDataUpdated()`, before the microtask-deferred `processDataUpdate()`. This provides instant visual feedback for settings that only affect CSS custom properties. Both views run it through `CardViewShared.applyCssFastPath()`, which also runs the follow-up passes a changed write needs (the clamp and gradient rows below); Grid diffs the image ratio around that call for its row equalization.
+`applyCssOnlySettings()` runs synchronously inside `onDataUpdated()`, before the microtask-deferred `processDataUpdate()`. This provides instant visual feedback for settings that only affect CSS custom properties. Both views run it through `CardViewShared.applyCssFastPath()`, which also runs the follow-up pass a changed write needs (the clamp below); Grid diffs the image ratio around that call for its row equalization.
 
 **CSS-only settings** (`CSS_ONLY_SETTINGS_KEYS`, exported from `change-detection.ts`, built from `constants.ts`'s `NON_COLOR_CSS_ONLY_SETTINGS_KEYS`):
 
@@ -90,14 +90,13 @@ Obsidian calls `onDataUpdated()` on the view instance whenever the `.base` file 
 | `tint` | `.tint-dark` / `.tint-light` / `.tint-adapt` class toggle |
 | `imageFit` | `.image-fit-crop` / `.image-fit-contain` class toggle |
 | `subtitlePosition` | `.dynamic-views-subtitle-position-above` / `-below` class toggle, which flips flex `order` inside `.card-title-block` |
-| `rightSidePropertyPosition` | `.dynamic-views-paired-property-left` / `-column` / `-right` class toggle, which re-lays out every pair. `applyCssFastPath()` diffs it across `applyCssOnlySettings()` and runs a gradient pass when it moved, since no render follows to re-read which rows overflow |
 | `showShadowOnHoverOnly` | `.dynamic-views-card-shadow-hover-only` class toggle, which drops the resting shadow from every card not interacting. The fast path tests the raw value against `true`, so an absent key writes the class off, the default |
 
 These are excluded from the settings hash so they don't trigger a full DOM rebuild.
 
 `applyCssOnlySettings()` also handles `titleLines` (sets `--dynamic-views-title-lines` + `title-single-line` class), `subtitleLines` (sets `--dynamic-views-subtitle-lines` + `subtitle-single-line` class) and `interactToShowDetails` (toggles `poster-static` class with clipping logic). These are NOT in `CSS_ONLY_SETTINGS_KEYS` — they remain in the render hash and trigger a full re-render too, but the CSS is applied eagerly for instant visual feedback.
 
-**Enum keys take the default**: the five display-mode enums substitute the default for an absent key, where the color keys skip it and keep the previous class. Sparse storage drops a key set back to its default, and the follow-up passes (the poster re-clip and the gradient pass) key off this function's writes, so a skipped key would leave the change to `applyViewContainerStyles()`, which runs neither. The cost is the default for one update on a stale duplicate read.
+**Enum keys take the default**: the four display-mode enums substitute the default for an absent key, where the color keys skip it and keep the previous class. Sparse storage drops a key set back to its default, and the poster re-clip keys off this function's writes, so a skipped key would leave the change to `applyViewContainerStyles()`, which does not run it. The cost is the default for one update on a stale duplicate read.
 
 **Text preview clamp**: a `textPreviewLines` change re-runs `initializeTextPreviewClamp()` over the container in the same task (`applyCssFastPath()`), and any other fast-path update skips it. A clamp pass skips content-hidden cards, recording each whose preview holds paragraphs (`markStaleTextPreviewClamp()` in `content-visibility.ts`), and the card's reveal clamps it (`CardViewShared.unhideCard()`, then `catchUpRevealedPasses()`), ahead of its gradients and poster clip. The plugin settings path's `remeasureTextMetrics()` (below) is caught up the same way.
 

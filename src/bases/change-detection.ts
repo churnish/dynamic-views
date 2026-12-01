@@ -18,6 +18,7 @@ import {
   VIEW_COLOR_SETTINGS,
 } from '../core/view-colors';
 import { serializeGroupKey } from './utils';
+import { titleSplitRow } from '../core/data-transform';
 
 /**
  * Settings that only change CSS custom properties — applied instantly via
@@ -191,31 +192,62 @@ export interface RenderHashes {
   renderHash: string;
   /** renderHash without the property order: unchanged across a pure property reorder, moved by any other render input sharing its update. */
   renderHashExcludingOrder: string;
-  /** The fold set as serializeCollapsedGroups() writes it. In no render hash: the surgical collapse and expand draw one group's fold without a full render and record that group alone in lastCollapsedHash, which both views compare beside renderHash, so the next note edit keeps the in-place path. */
-  collapsedHash: string;
 }
 
-/** The fold set as one order-independent string — what computeRenderHashes() returns as collapsedHash and what toggleSerializedFold() writes back for a surgical collapse or expand, so the two always compare like with like. Each key is ended by a null byte rather than joined by one: getCollapseKey() sanitizes control characters out of every key, so the string parses back unambiguously, and a set holding only the empty-string key differs from the empty set. */
-export function serializeCollapsedGroups(
-  collapsedGroups: ReadonlySet<string>
-): string {
-  return Array.from(collapsedGroups)
-    .sort()
-    .map((key) => `${key}\0`)
-    .join('');
+/** Whether `drawn`, the fold set the cards show (lastDrawnFolds), holds exactly the folds in `live` — what both views compare beside renderHash, since the fold set is in no render hash: a surgical collapse or expand draws one group's fold without a full render and records that group alone, so the next note edit keeps the in-place path, and an expand below a group the render budget cut short records its unfold with the cards left to the batches. A toggle while a full render is pending or a batch or an expand is loading records nothing, and this sends its queued update to the full render unless a pending render's tail has already drawn and claimed it. False before any render has claimed a set. */
+export function sameFoldSet(
+  live: ReadonlySet<string>,
+  drawn: ReadonlySet<string> | null
+): boolean {
+  if (drawn === null || drawn.size !== live.size) return false;
+  for (const key of live) {
+    if (!drawn.has(key)) return false;
+  }
+  return true;
 }
 
-/** `drawn`, a fold set as serializeCollapsedGroups() wrote it, with the one group `collapseKey` folded or unfolded — what a surgical collapse or expand claims. Applied to the claimed set rather than serializing collapsedGroups afresh, so a fold another toggle changed without drawing stays unclaimed. */
-export function toggleSerializedFold(
-  drawn: string,
-  collapseKey: string,
-  folded: boolean
+/**
+ * Which rows sit above the title and which above the text preview, as two order-independent sets: what renderHashExcludingOrder carries so a reorder that moves a row across either takes the full render.
+ *
+ * The property reorder fast path redraws only the rows (`rerenderProperties`), which neither creates nor removes `.card-lead` nor moves `.card-previews`, so a move across the title would leave rows on the wrong side of it. A move across the text preview changes card height — with side by side on (+24.9px measured), with a URL property at phone sizes through the URL button's block reserve and the text rewrapping (0 or +15px), and with names above, where the body's 8px gap gives way to the container's 12px (4px, up to 19px at phone sizes with a URL) — and unmounted cards would keep stale heights; a full render for every such move is simpler than gating it.
+ *
+ * The subtitle's place decides nothing, so a move of it across the title keeps the fast path; the text preview's name stays in the first set, since it moves the previews into or out of the lead. The second set leaves out the title, subtitle and text preview properties, read off the settings: `getPropertiesRenderedElsewhere` lives in shared-renderer.ts, which imports this module.
+ */
+export function titleSplitKey(
+  settings: ResolvedSettings,
+  sortMethod: string,
+  visibleProperties: readonly string[]
 ): string {
-  // Every key ends in a null byte, so the last piece is the empty tail — the only piece when the set is empty
-  const keys = new Set(drawn.split('\0').slice(0, -1));
-  if (folded) keys.add(collapseKey);
-  else keys.delete(collapseKey);
-  return serializeCollapsedGroups(keys);
+  const { rows, titleRow } = titleSplitRow(
+    settings,
+    sortMethod,
+    visibleProperties
+  );
+  const aboveTitle =
+    titleRow <= 0
+      ? ''
+      : rows
+          .slice(0, titleRow)
+          .filter((name) => name !== settings.subtitleProperty)
+          .sort()
+          .join('\0');
+  const previewRow = settings.textPreviewProperty
+    ? rows.indexOf(settings.textPreviewProperty)
+    : -1;
+  const aboveTextPreview =
+    previewRow === -1
+      ? ''
+      : rows
+          .slice(0, previewRow)
+          .filter(
+            (name) =>
+              name !== settings.titleProperty &&
+              name !== settings.subtitleProperty &&
+              name !== settings.textPreviewProperty
+          )
+          .sort()
+          .join('\0');
+  return aboveTitle + '\0\0' + aboveTextPreview;
 }
 
 // Use null byte delimiter (cannot appear in file paths) to avoid hash collisions
@@ -226,7 +258,6 @@ export function computeRenderHashes(params: {
   groupByProperty: string | undefined;
   // key is optional to match BasesEntryGroup — hasKey() gates every read
   groupedData: Array<{ hasKey(): boolean; key?: unknown }>;
-  collapsedGroups: ReadonlySet<string>;
   isShuffled: boolean;
   // CardViewShared's count of shuffle-order writes: a reshuffle moves the hash without an O(n) string of every path
   shuffleGeneration: number;
@@ -247,7 +278,6 @@ export function computeRenderHashes(params: {
     sortMethod,
     groupByProperty,
     groupedData,
-    collapsedGroups,
     isShuffled,
     shuffleGeneration,
     orderingKey,
@@ -315,12 +345,15 @@ export function computeRenderHashes(params: {
   // duplicated that work for nothing.
   const renderHash = settingsHash + '\0\0' + renderInputsBeyondSettings;
   // What both views' property reorder fast path compares: updatePropertyOrder redraws only property rows, so it may run only when the order is the one render input that moved. The labels ride here though settingsHashExcludingOrder leaves them out: a rename sharing an update with a reorder must keep it off that path.
+  // The title split rides here only: renderHash already carries the whole order, and a reorder across the title or the text preview must leave this path (titleSplitKey).
   const renderHashExcludingOrder =
     settingsHashExcludingOrder +
     '\0\0' +
     propertyLabels +
     '\0\0' +
-    renderInputsBeyondSettings;
+    renderInputsBeyondSettings +
+    '\0\0' +
+    titleSplitKey(settings, sortMethod, visibleProperties);
 
   return {
     settingsHash,
@@ -328,7 +361,6 @@ export function computeRenderHashes(params: {
     settingsHashExcludingOrder,
     renderHash,
     renderHashExcludingOrder,
-    collapsedHash: serializeCollapsedGroups(collapsedGroups),
   };
 }
 
@@ -467,7 +499,7 @@ export interface RenderPathInputs {
   hashUnchanged: boolean;
   /** renderHashExcludingOrder equals lastRenderHashExcludingOrder, which invalidateRender() clears. */
   hashExcludingOrderUnchanged: boolean;
-  /** collapsedHash equals lastCollapsedHash. The fold set rides in no render hash, since a surgical collapse or expand draws it without a full render, and every path short of the full render keeps the drawn groups, so each requires it. */
+  /** sameFoldSet(collapsedGroups, lastDrawnFolds). The fold set rides in no render hash, since a surgical collapse or expand draws it without a full render, and every path short of the full render keeps the drawn groups, so each requires it. */
   foldSetDrawn: boolean;
   /** changedPaths is non-empty, read after addFormulaResultChanges so a formula result that moved with no edit counts. */
   hasChangedPaths: boolean;
@@ -511,10 +543,10 @@ export function chooseRenderPath(i: RenderPathInputs): RenderPath {
   ) {
     return 'in-place';
   }
-  // The property order is the one render input that moved. Card heights are invariant under a reorder, so neither a full render nor a layout pass is needed.
+  // The property order is the one render input that moved, within the rows above the title, and within the rows above the text preview: a move across either changes the card's structure or height (rows on the wrong side of the title, side by side pairs, the URL button's block reserve at phone sizes, names-above gaps), which renderHashExcludingOrder carries through titleSplitKey. Within those, card heights hold, so neither a full render nor a layout pass is needed.
   // Compared on renderHashExcludingOrder, not the order-excluding settings hash: updatePropertyOrder redraws only the property rows of mounted cards and then claims renderHash, so any other input sharing the update — a display setting, a Property color, a shuffle, a group order change — would be lost. A title or subtitle property change needs no term of its own: both ride in renderHashExcludingOrder.
   // invertPairingForProperty makes pairing position-dependent.
-  // orderUnchanged, not just the path set: updatePropertyOrder keeps the cards where they are, and commitMtimes has already recorded a new entry order. A forced full render (popout move, fold-all, hidden replay) needs no term of its own: invalidateRender() cleared lastRenderHashExcludingOrder, so the comparison fails. A fold set not drawn does, since collapsedHash rides in no render hash.
+  // orderUnchanged, not just the path set: updatePropertyOrder keeps the cards where they are, and commitMtimes has already recorded a new entry order. A forced full render (popout move, fold-all, a hidden replay at a new width or with no cards yet) needs no term of its own: invalidateRender() cleared lastRenderHashExcludingOrder, so the comparison fails. A fold set not drawn does, since the fold set rides in no render hash.
   if (
     i.settingsChanged &&
     i.propertySetUnchanged &&

@@ -1,55 +1,41 @@
+@use 'sass:string';
+@use '../color-presets' as *;
+
 /* Shared mixin: overlay text color overrides for fullbleed image formats.
    Light overlay → dark text, dark overlay → light text.
    The pairs sit close together on purpose: over a photograph every preset is
    pushed toward the contrast ceiling, because legibility outranks separating one
    preset from the next. Do NOT widen them to match the theme's scale — that was
    tried and it dropped Faint from 18.4:1 to 2.3:1 against the veil.
-   The ICON is the deliberate exception and reads --dynamic-views-icon-* instead: the theme's own three-step ladder in every format, on a dark-veil card in light mode the title's Normal and the dark theme's Muted and Faint (see _property-colors.scss). */
+   The title icon reads its own ladder instead, see the icon-color include in _property-colors.scss. */
 /* Normal and Muted are base-10 and base-30 of the OPPOSITE theme's
    --color-base-* scale: a dark veil takes the light scale's light end, a light
    veil the dark scale's dark end. Two rungs apart rather than one because the
-   scale is dense at its extremes — the previous pair sat 1.0 apart in CIEDE2000
-   on a dark tint, below the ~1.0 threshold where the eye separates two colors
-   at all, so Normal and Muted text read as one color over an image. base-30 for
-   the light tint resolves to #333333, which is what overlay already shipped, so
-   this raises the other three surfaces to meet the one that already worked.
+   scale is dense at its extremes — a closer pair (#fafafa and #f5f5f5) sat 1.0
+   apart in CIEDE2000 on a dark tint, below the ~1.0 threshold where the eye
+   separates two colors at all, so Normal and Muted text read as one color over
+   an image. base-30 for the light tint resolves to #333333.
    Faint is its own value, not a reference to Muted: overriding --text-muted in a
    snippet must leave Faint alone.
    The rungs arrive from color-scale-probe.ts, which captures both scales so a
-   theme redefining its palette is honoured. The hex fallbacks are the stock
-   values, and are what renders before the first probe runs. */
+   theme redefining its palette is honored. The fallbacks are the stock
+   values in $stock-scale (_color-presets.scss), and are what renders before
+   the first probe runs. */
+// $theme is the veil's: 'light' for a white veil, anything else for a dark one. Each value goes on both names, the theme's and the plugin's wrapper, because the wrapper substitutes on body and would not follow the theme's name re-pointed here (see docs/patterns/css-variable-wrapping.md).
 @mixin overlay-text-colors($theme) {
+  $scale: 'light';
   @if $theme == 'light' {
-    --text-normal: var(--dynamic-views-scale-dark-10, #232323);
-    --text-muted: var(--dynamic-views-scale-dark-30, #333333);
-    --text-faint: color-mix(
-      in srgb,
-      var(--dynamic-views-scale-dark-30, #333333) 70%,
-      transparent
-    );
-    --dynamic-views-text-normal: var(--dynamic-views-scale-dark-10, #232323);
-    --dynamic-views-text-muted: var(--dynamic-views-scale-dark-30, #333333);
-    --dynamic-views-text-faint: color-mix(
-      in srgb,
-      var(--dynamic-views-scale-dark-30, #333333) 70%,
-      transparent
-    );
-  } @else {
-    --text-normal: var(--dynamic-views-scale-light-10, #fafafa);
-    --text-muted: var(--dynamic-views-scale-light-30, #e4e4e4);
-    --text-faint: color-mix(
-      in srgb,
-      var(--dynamic-views-scale-light-30, #e4e4e4) 70%,
-      transparent
-    );
-    --dynamic-views-text-normal: var(--dynamic-views-scale-light-10, #fafafa);
-    --dynamic-views-text-muted: var(--dynamic-views-scale-light-30, #e4e4e4);
-    --dynamic-views-text-faint: color-mix(
-      in srgb,
-      var(--dynamic-views-scale-light-30, #e4e4e4) 70%,
-      transparent
-    );
+    $scale: 'dark';
   }
+  $normal: scale-rung($scale, '10');
+  $muted: scale-rung($scale, '30');
+  $faint: string.unquote('color-mix(in srgb, #{$muted} 70%, transparent)');
+  --text-normal: #{$normal};
+  --text-muted: #{$muted};
+  --text-faint: #{$faint};
+  --dynamic-views-text-normal: #{$normal};
+  --dynamic-views-text-muted: #{$muted};
+  --dynamic-views-text-faint: #{$faint};
 }
 
 /* Backdrop image setup */
@@ -92,29 +78,29 @@
   }
 }
 
-/* An icon, emoji, text or html surface is the "image" the scrim below covers,
+/* An icon, text or html surface is the "image" the scrim below covers,
    so it paints the dimmed image background a poster or cover paints behind its
    value. Without it the surface was transparent: the scrim darkened only the
    glyph, and the text it re-points turned near-white on a white card. */
 .dynamic-views .card.image-format-backdrop.has-backdrop {
   .card-backdrop.image-icon,
-  .card-backdrop.image-emoji {
+  .card-backdrop.image-text {
     background-color: var(--dynamic-views-image-background-dimmed);
   }
 }
 
-/* Overlay via img filter — eliminates ::after compositing layer that caused
+/* Overlay via img filter, not an ::after, whose compositing layer caused
    jagged corner clipping in Chromium. Dark uses brightness(); light uses
    invert-brightness-invert (mathematically identical to a white overlay).
-   An icon, emoji, text or html value takes the same scrim on its whole surface,
+   An icon, text or html value takes the same scrim on its whole surface,
    the dimmed background with the value drawn on it, so it sits behind the card's
-   text as an image does: drawn centred across the card at full strength, it
+   text as an image does: drawn centered across the card at full strength, it
    collided with the title on every short card. */
 
 /* Dark overlay: Dark tint (forced) + Adapt under a dark theme */
 .dynamic-views.tint-dark .card.image-format-backdrop .card-backdrop img,
 .dynamic-views.tint-dark .card.image-format-backdrop .card-backdrop.image-icon,
-.dynamic-views.tint-dark .card.image-format-backdrop .card-backdrop.image-emoji,
+.dynamic-views.tint-dark .card.image-format-backdrop .card-backdrop.image-text,
 body.theme-dark
   .dynamic-views.tint-adapt
   .card.image-format-backdrop
@@ -127,7 +113,7 @@ body.theme-dark
 body.theme-dark
   .dynamic-views.tint-adapt
   .card.image-format-backdrop
-  .card-backdrop.image-emoji {
+  .card-backdrop.image-text {
   filter: brightness(
       calc(1 - var(--dynamic-views-backdrop-overlay-dark, 60) * 0.01)
     )
@@ -137,9 +123,7 @@ body.theme-dark
 /* Light overlay: Light tint (forced) + Adapt under a light theme */
 .dynamic-views.tint-light .card.image-format-backdrop .card-backdrop img,
 .dynamic-views.tint-light .card.image-format-backdrop .card-backdrop.image-icon,
-.dynamic-views.tint-light
-  .card.image-format-backdrop
-  .card-backdrop.image-emoji,
+.dynamic-views.tint-light .card.image-format-backdrop .card-backdrop.image-text,
 body.theme-light
   .dynamic-views.tint-adapt
   .card.image-format-backdrop
@@ -152,16 +136,16 @@ body.theme-light
 body.theme-light
   .dynamic-views.tint-adapt
   .card.image-format-backdrop
-  .card-backdrop.image-emoji {
+  .card-backdrop.image-text {
   filter: invert(1)
     brightness(calc(1 - var(--dynamic-views-backdrop-overlay-light, 70) * 0.01))
     invert(1) blur(var(--dynamic-views-backdrop-overlay-blur, 0px));
 }
 
 /* Backdrop text color overrides (light overlay → dark text). Every backdrop
-   tints its own surface, icon, emoji and text ones included (the scrim above),
+   tints its own surface, icon and text ones included (the scrim above),
    so the re-pointing holds for all of them. */
-.dynamic-views.tint-light .card.image-format-backdrop.has-backdrop,
+#{$light-veil-backdrop},
 body.theme-light
   .dynamic-views.tint-adapt
   .card.image-format-backdrop.has-backdrop {
@@ -169,7 +153,7 @@ body.theme-light
 }
 
 /* Backdrop text color overrides (dark overlay → light text). */
-.dynamic-views.tint-dark .card.image-format-backdrop.has-backdrop,
+#{$dark-veil-backdrop},
 body.theme-dark
   .dynamic-views.tint-adapt
   .card.image-format-backdrop.has-backdrop {

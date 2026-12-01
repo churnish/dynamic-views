@@ -8,7 +8,12 @@
   }
 }
 
-/* Show placeholder for top/bottom covers in Grid. At (0,6,0) it clears the hide above but yields the height to the trim-state rules in _grid-view.scss and card/_cover-elements.scss — the height comes from the trim-state rules, and the trimmed one no longer shares this formula; the others still match it, since equalizeRowRatios clears the row variable wherever they apply. */
+/* During a card's own drag WebKit paints its text at 0.25 alpha (a DraggedContent document marker) but no backgrounds or pictures, so the image area backgrounds (cover, thumbnail, poster, backdrop and this placeholder, which all read --dynamic-views-image-background-dimmed) fade with the text to match. Class set by createCardDragHandler in drag.ts, on iOS and iPadOS only. */
+.dynamic-views .card.dynamic-views-drag-source {
+  --dynamic-views-image-background-alpha: 0.25;
+}
+
+/* Show placeholder for top/bottom covers in Grid. At (0,6,0) it clears the hide above but yields the height to the trim-state rules in _grid-view.scss and card/_cover-elements.scss — the height comes from the trim-state rules, and the trimmed one has a formula of its own; the others match this one, since equalizeRowRatios clears the row variable wherever they apply. */
 .dynamic-views
   .dynamic-views-grid
   .card:is(.card-cover-top, .card-cover-bottom).image-format-cover

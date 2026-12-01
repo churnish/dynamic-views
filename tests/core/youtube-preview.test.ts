@@ -7,6 +7,14 @@ import {
   resolveYouTubeThumbnail,
   clearYouTubeThumbnailCache,
   youtubeRungKey,
+  isThumbnailKnownDead,
+  isThumbnailStandIn,
+  isYouTubeThumbnailUrl,
+  isYouTubeVideoId,
+  nextThumbnailUrl,
+  nextUnknownThumbnailUrl,
+  recordMissingRung,
+  startThumbnailUrl,
 } from '../../src/core/youtube-preview';
 import { youtubeThumbnailUrl } from '../helpers/thumbnail-urls';
 
@@ -17,8 +25,9 @@ const found = (id: string, rung: string) => ({
 });
 
 describe('youtube-preview', () => {
-  // Resolved thumbnails persist for the life of the module, so fixtures reusing
-  // a video ID would otherwise inherit the previous test's answer
+  // Resolved thumbnails and rungs recorded missing persist for the life of the
+  // module, so fixtures reusing a video ID would otherwise inherit the previous
+  // test's answer
   beforeEach(() => {
     clearYouTubeThumbnailCache();
   });
@@ -382,7 +391,7 @@ describe('youtube-preview', () => {
       expect((global as any).__imageInstances.length).toBe(2);
     });
 
-    it('should end found at a valid narrower rung after a failed wider one, and keep it memoised', async () => {
+    it('should end found at a valid narrower rung after a failed wider one, and keep it memoized', async () => {
       const first = resolveYouTubeThumbnail('dQw4w9WgXcQ', 384);
       (global as any).__imageInstances[0].onerror();
       await Promise.resolve();
@@ -448,6 +457,185 @@ describe('youtube-preview', () => {
       ).toBeNull();
       expect(getVideoIdFromThumbnailUrl('not-a-url')).toBeNull();
       expect(getVideoIdFromThumbnailUrl('')).toBeNull();
+    });
+  });
+
+  describe('isYouTubeVideoId', () => {
+    it('admits the ID alphabet and nothing else', () => {
+      expect(isYouTubeVideoId('dQw4w9WgXcQ')).toBe(true);
+      expect(isYouTubeVideoId('a-b_C9')).toBe(true);
+      expect(isYouTubeVideoId('abc/def')).toBe(false);
+      expect(isYouTubeVideoId('dQw4w9WgXcQ?t=10')).toBe(false);
+      expect(isYouTubeVideoId('')).toBe(false);
+    });
+  });
+
+  // The rungs buildThumbnailUrl writes, and nothing a user could write themselves
+  describe('isYouTubeThumbnailUrl', () => {
+    it.each(['maxresdefault', 'sddefault', 'hqdefault', 'mqdefault'])(
+      'recognizes the %s rung',
+      (rung) => {
+        expect(
+          isYouTubeThumbnailUrl(youtubeThumbnailUrl('dQw4w9WgXcQ', rung))
+        ).toBe(true);
+      }
+    );
+
+    it.each([
+      ['the 120x90 rung', youtubeThumbnailUrl('dQw4w9WgXcQ', 'default')],
+      [
+        'a user-written JPEG URL',
+        'https://img.youtube.com/vi/dQw4w9WgXcQ/default.jpg',
+      ],
+      [
+        'the JPEG path on the WebP host',
+        'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+      ],
+      ['an ordinary image', 'https://example.com/hqdefault.webp'],
+    ])('rejects %s', (_, url) => {
+      expect(isYouTubeThumbnailUrl(url)).toBe(false);
+    });
+  });
+
+  describe('nextThumbnailUrl', () => {
+    it('steps each rung to the next smaller one, and ends after mqdefault', () => {
+      const id = 'dQw4w9WgXcQ';
+      expect(nextThumbnailUrl(youtubeThumbnailUrl(id, 'maxresdefault'))).toBe(
+        youtubeThumbnailUrl(id, 'sddefault')
+      );
+      expect(nextThumbnailUrl(youtubeThumbnailUrl(id, 'sddefault'))).toBe(
+        youtubeThumbnailUrl(id, 'hqdefault')
+      );
+      expect(nextThumbnailUrl(youtubeThumbnailUrl(id, 'hqdefault'))).toBe(
+        youtubeThumbnailUrl(id, 'mqdefault')
+      );
+      expect(nextThumbnailUrl(youtubeThumbnailUrl(id, 'mqdefault'))).toBeNull();
+    });
+
+    it('is null for a URL off the ladder', () => {
+      expect(nextThumbnailUrl('https://example.com/a.png')).toBeNull();
+    });
+  });
+
+  describe('isThumbnailStandIn', () => {
+    /** An img holding `src` that decoded `width` wide. */
+    const decoded = (src: string, width: number): HTMLImageElement => {
+      const img = document.createElement('img');
+      img.setAttribute('src', src);
+      Object.defineProperty(img, 'naturalWidth', { value: width });
+      return img;
+    };
+
+    it('is true for 120 wide on a ladder URL', () => {
+      expect(isThumbnailStandIn(decoded(youtubeThumbnailUrl('a'), 120))).toBe(
+        true
+      );
+    });
+
+    it('is false for 120 wide off the ladder, a real rung, and nothing decoded yet', () => {
+      expect(
+        isThumbnailStandIn(decoded('https://example.com/a.png', 120))
+      ).toBe(false);
+      expect(isThumbnailStandIn(decoded(youtubeThumbnailUrl('a'), 320))).toBe(
+        false
+      );
+      expect(isThumbnailStandIn(decoded(youtubeThumbnailUrl('a'), 0))).toBe(
+        false
+      );
+    });
+  });
+
+  // The missing-rung memo: a rung that answered the stand-in is skipped from then on, for any ladder of the same video
+  describe('startThumbnailUrl', () => {
+    const id = 'dQw4w9WgXcQ';
+
+    it('leaves an entry with nothing recorded, and a URL off the ladder, unchanged', () => {
+      expect(startThumbnailUrl(youtubeThumbnailUrl(id))).toBe(
+        youtubeThumbnailUrl(id)
+      );
+      expect(startThumbnailUrl('https://example.com/a.png')).toBe(
+        'https://example.com/a.png'
+      );
+    });
+
+    it('skips each recorded rung', () => {
+      recordMissingRung(youtubeThumbnailUrl(id, 'maxresdefault'));
+      recordMissingRung(youtubeThumbnailUrl(id, 'sddefault'));
+
+      expect(startThumbnailUrl(youtubeThumbnailUrl(id))).toBe(
+        youtubeThumbnailUrl(id, 'hqdefault')
+      );
+    });
+
+    it('applies a rung recorded by one ladder to another, and never starts above the entry’s own rung', () => {
+      // Recorded through a wide ladder, read through a narrow one
+      recordMissingRung(youtubeThumbnailUrl(id, 'hqdefault'));
+      expect(startThumbnailUrl(youtubeThumbnailUrl(id, 'hqdefault'))).toBe(
+        youtubeThumbnailUrl(id, 'mqdefault')
+      );
+      // A narrow ladder's record never lowers a wide one's start
+      expect(startThumbnailUrl(youtubeThumbnailUrl(id, 'maxresdefault'))).toBe(
+        youtubeThumbnailUrl(id, 'maxresdefault')
+      );
+    });
+
+    it('answers mqdefault once every rung from the entry down is recorded, so a dead video costs one request', () => {
+      for (const rung of ['sddefault', 'hqdefault', 'mqdefault']) {
+        recordMissingRung(youtubeThumbnailUrl(id, rung));
+      }
+
+      expect(startThumbnailUrl(youtubeThumbnailUrl(id, 'sddefault'))).toBe(
+        youtubeThumbnailUrl(id, 'mqdefault')
+      );
+    });
+
+    it('keeps each video’s record to itself', () => {
+      recordMissingRung(youtubeThumbnailUrl(id));
+
+      expect(startThumbnailUrl(youtubeThumbnailUrl('other'))).toBe(
+        youtubeThumbnailUrl('other')
+      );
+    });
+  });
+
+  describe('nextUnknownThumbnailUrl', () => {
+    const id = 'dQw4w9WgXcQ';
+
+    it('passes recorded rungs, and is null once every smaller one is recorded', () => {
+      recordMissingRung(youtubeThumbnailUrl(id, 'sddefault'));
+      expect(nextUnknownThumbnailUrl(youtubeThumbnailUrl(id))).toBe(
+        youtubeThumbnailUrl(id, 'hqdefault')
+      );
+
+      recordMissingRung(youtubeThumbnailUrl(id, 'hqdefault'));
+      recordMissingRung(youtubeThumbnailUrl(id, 'mqdefault'));
+      expect(nextUnknownThumbnailUrl(youtubeThumbnailUrl(id))).toBeNull();
+    });
+  });
+
+  describe('isThumbnailKnownDead', () => {
+    const id = 'dQw4w9WgXcQ';
+
+    it('holds once mqdefault is recorded, from any rung of the video', () => {
+      recordMissingRung(youtubeThumbnailUrl(id, 'maxresdefault'));
+      expect(isThumbnailKnownDead(youtubeThumbnailUrl(id))).toBe(false);
+
+      recordMissingRung(youtubeThumbnailUrl(id, 'mqdefault'));
+      expect(isThumbnailKnownDead(youtubeThumbnailUrl(id))).toBe(true);
+      expect(isThumbnailKnownDead(youtubeThumbnailUrl(id, 'hqdefault'))).toBe(
+        true
+      );
+    });
+  });
+
+  describe('clearYouTubeThumbnailCache', () => {
+    it('forgets every rung recorded missing', () => {
+      const url = youtubeThumbnailUrl('dQw4w9WgXcQ');
+      recordMissingRung(url);
+
+      clearYouTubeThumbnailCache();
+
+      expect(startThumbnailUrl(url)).toBe(url);
     });
   });
 

@@ -571,7 +571,7 @@ describe('hasCardImage', () => {
   });
 
   it('is true for an emoji with no URL', () => {
-    expect(hasCardImage({ imageEmoji: '🎉' })).toBe(true);
+    expect(hasCardImage({ imageText: '🎉' })).toBe(true);
   });
 
   it('is true for an html value with no URL', () => {

@@ -27,16 +27,21 @@ import {
   scheduleAllImagesFailed,
   setKnownAspectRatio,
   forgetBrokenUrls,
+  createReserveRefill,
+  parkCardPictureIfUnproven,
+  type ReserveRefill,
 } from '../core/image-loader';
 import { showFileContextMenu } from '../core/context-menu';
 import {
   initializeScrollGradientsForCards,
-  updateScrollGradient,
-  setupScrollGradients,
   setupVerticalScrollGradient,
   updateVerticalScrollGradient,
 } from '../core/scroll-gradient';
-import { getTimestampIcon, isTimestampProperty } from '../core/render-utils';
+import {
+  getTimestampIcon,
+  isTimestampProperty,
+  resolveListSeparator,
+} from '../core/render-utils';
 import {
   createCardDragHandler,
   createExternalLinkDragHandler,
@@ -67,7 +72,12 @@ import {
   noteImageViewerTriggerPress,
   cleanupAllViewers,
   setViewerImageSet,
+  setViewerScrubHandle,
 } from '../core/image-viewer';
+import {
+  createViewerHost,
+  type ViewerHost,
+} from '../core/image-viewer-session';
 import { applyIconOpticalOffset } from '../core/icon-alignment';
 import {
   applyCardColorOverrides,
@@ -117,31 +127,29 @@ import {
   createPreloadBrokenHandler,
   createPreloadState,
   setupImagePreload,
+  type PreloadState,
 } from '../core/multi-image/preload';
 import {
   createSlideNavigator,
   setupSwipeGestures,
 } from '../core/multi-image/slide';
-import {
-  cancelHoverZoom,
-  setupHoverZoomEligibility,
-} from '../core/multi-image/hover-zoom';
+import { setupHoverZoomEligibility } from '../core/multi-image/hover-zoom';
 import {
   canHover,
   canHoverInput,
   canPrimaryHover,
   isHoverPointer,
   setInteractSource,
-  setupHoverIntent,
+  setupCardHoverIntent,
   setupTouchPress,
+  subscribeCardHoverIntent,
 } from '../core/hover-and-touch';
 import { parseCssTimeMs } from '../utils/css-time';
 import {
-  setupFrameRecovery,
-  setupTouchSwipeNavigation,
   computeScrubIndex,
   applyScrubImage,
-  type TouchSwipeHandle,
+  SCRUB_HOVER_CLASS,
+  setupScrubSurface,
 } from '../core/multi-image/scrub';
 import {
   observeVisibilityReset,
@@ -149,6 +157,8 @@ import {
 } from '../core/multi-image/steps';
 import {
   assignFrame,
+  FRAME_CURRENT_CLASS,
+  FRAME_NEXT_CLASS,
   frameRaw,
   roleElements,
 } from '../core/multi-image/frame-state';
@@ -161,7 +171,7 @@ import {
   releaseKeyboardNavHold,
   setCardRingHeld,
   setKeyboardNavActive,
-  type VirtualCardRect,
+  type ArrowNavigationInputs,
 } from '../core/keyboard-nav';
 import {
   CHECKBOX_MARKER_PREFIX,
@@ -192,6 +202,7 @@ import {
   isFileProperty,
   isPathProperty,
   isFolderProperty,
+  isNoteProperty,
   shouldCollapseField,
   computeInvertPairs,
 } from '../core/property-helpers';
@@ -207,7 +218,7 @@ import {
 } from '../core/poster';
 
 /** Hover parent type — Obsidian stores the active HoverPopover here and auto-dismisses on replacement. */
-/* `hide()`, NOT `unload()`: Obsidian's popover runs `onHide()` and then `unload()` from inside `hide()`, and `onHide` is what clears `parent.hoverPopover` — guarded on `=== this`, so a popover only ever releases its own slot. Calling `unload()` directly skips that, leaving the parent pointing at a dead popover, which every `if (hoverParent.hoverPopover)` check then reads as "a preview is live" for the rest of the view's life. Verified against app.js, where `onShow` dismisses a previous popover the same way. */
+/* `hide()`, NOT `unload()`: Obsidian's popover runs `onHide()` and then `unload()` from inside `hide()`, and `onHide` is what clears `parent.hoverPopover` — only while it still points at this popover, so a popover only ever releases its own slot. Calling `unload()` directly skips that, leaving the parent pointing at a dead popover, which every `if (hoverParent.hoverPopover)` check then reads as "a preview is live" for the rest of the view's life. Obsidian dismisses a previous popover the same way when it shows a new one. */
 type HoverParent = { hoverPopover: { hide(): void } | null };
 
 type InkRect = { left: number; top: number; right: number; bottom: number };
@@ -266,25 +277,64 @@ function measureTitleInkRects(link: HTMLElement): InkRect[] {
 
 export type { CardHandle } from '../core/card-data';
 
-/** renderCard's keyboard navigation option minus the two indices that differ per card — the part a view builds once and hands every card it renders. */
-export type CardKeyboardNavHooks = Omit<
-  NonNullable<Parameters<SharedCardRenderer['renderCard']>[4]>,
-  'index' | 'focusableCardIndex'
->;
+/** The keyboard navigation hooks a view builds once and hands every card it renders, CardViewShared's keyboardNavHooks: renderCard's keyboard option adds only the card's own index. */
+export interface CardKeyboardNavHooks {
+  /** The keyboard-nav container, read at each use because every full render replaces it. */
+  containerRef: { current: HTMLElement | null };
+  /** A card took focus. Hands over its note's path, which the view records as the last-focused note, whose card keeps the tab stop while it shows in the pane. */
+  onFocusChange: (path: string) => void;
+  onHoverStart?: (el: HTMLElement) => void;
+  onHoverEnd?: () => void;
+  /** What an arrow press on this card navigates with, read at the press. Hands over the index the card rendered at, because a group collapse renumbers items after a card's closure captured `index`, so the view resolves the card's current one off its own item. Null when the card is no longer among the view's items. */
+  getArrowNavigationInputs: (
+    cardEl: HTMLElement,
+    renderedIndex: number
+  ) => ArrowNavigationInputs | null;
+  /** A delete has been requested for this path, or null when one was abandoned. Path rather than index: an index captured in a card closure goes stale, and a path is unique across the view's items — one file cannot occupy two groups, even under a list-valued groupBy. */
+  onCardDeleteRequested: (path: string | null) => void;
+  /** The file has left the index, so the record is the next render's to consume. Separate from the request because the view owns the record and these hooks are the renderer's only channel to it. */
+  onCardDeleteSettled: (path: string) => void;
+}
+
+/** renderCard's keyboard navigation option: the view's shared hooks and the card's own index. */
+type CardKeyboardNav = CardKeyboardNavHooks & {
+  /** The item index the card renders at. */
+  index: number;
+};
+
+/** One of a mode setting's allowed values. */
+type ModeValue<K extends ValidatedViewKey> =
+  (typeof VALID_VIEW_VALUES)[K][number];
+
+/** A mode setting's container classes, with the prefix spelled once: every class it can carry, the class for one value, and the value an element's class names. */
+interface ModeClassGroup<K extends ValidatedViewKey> {
+  /** Every class the setting can carry, for swapExclusiveClass to remove. */
+  readonly classes: readonly string[];
+  classFor(value: ModeValue<K>): string;
+  /** The value `el` carries a class for, or null before any is written. A classList read, so it forces no layout. */
+  read(el: HTMLElement): ModeValue<K> | null;
+}
 
 /**
- * Every class a mode setting can carry, derived from its allowed-value list.
+ * A mode setting's class group, derived from its allowed-value list.
  *
- * swapExclusiveClass removes only what the group names, so an option added to
- * the enum but missed in a hand-written copy would leave the outgoing class
- * beside the incoming one. Built once at module load — these are not per-render.
+ * swapExclusiveClass removes only what the group names, so an option added to the enum but missed in a hand-written copy would leave the outgoing class beside the incoming one. Built once at module load — these are not per-render.
  */
-function modeClassGroup(
-  key: ValidatedViewKey,
+function modeClassGroup<K extends ValidatedViewKey>(
+  key: K,
   prefix: string
-): readonly string[] {
-  const values: readonly string[] = VALID_VIEW_VALUES[key];
-  return values.map((value) => `${prefix}${value}`);
+): ModeClassGroup<K> {
+  const values: readonly ModeValue<K>[] = VALID_VIEW_VALUES[key];
+  const classFor = (value: ModeValue<K>): string => `${prefix}${value}`;
+  const classes = values.map(classFor);
+  return {
+    classes,
+    classFor,
+    read: (el) => {
+      const index = classes.findIndex((cls) => el.classList.contains(cls));
+      return index === -1 ? null : values[index];
+    },
+  };
 }
 
 const POSTER_MODE_CLASSES = modeClassGroup('imageDisplayMode', 'poster-mode-');
@@ -297,10 +347,6 @@ const SUBTITLE_POSITION_CLASSES = modeClassGroup(
 const ICON_POSITION_CLASSES = modeClassGroup(
   'iconPosition',
   'dynamic-views-icon-position-'
-);
-const PAIRED_PROPERTY_POSITION_CLASSES = modeClassGroup(
-  'rightSidePropertyPosition',
-  'dynamic-views-paired-property-'
 );
 
 /** Obsidian's own inset variable — the plugin's SCSS seeds it, per-view gap overrides it */
@@ -359,7 +405,6 @@ interface LineAndModeValues {
   tint?: 'dark' | 'light' | 'adapt';
   imageFit?: 'crop' | 'contain';
   subtitlePosition?: 'above' | 'below';
-  rightSidePropertyPosition?: ViewDefaults['rightSidePropertyPosition'];
   showShadowOnHoverOnly?: boolean;
   /* Full-render path only: each position parents the marker row differently, so
      a class written ahead of the rebuild would describe DOM that does not exist
@@ -422,48 +467,19 @@ function applyLineAndModeVariables(
     );
   }
 
-  // Every swap below runs on every onDataUpdated(), so swapExclusiveClass compares
-  // before touching classList — an unconditional remove+add would invalidate
-  // style for every card below.
-  if (values.imageDisplayMode !== undefined) {
-    swapExclusiveClass(
-      el,
-      POSTER_MODE_CLASSES,
-      `poster-mode-${values.imageDisplayMode}`
-    );
-  }
-
-  if (values.tint !== undefined) {
-    swapExclusiveClass(el, TINT_CLASSES, `tint-${values.tint}`);
-  }
-
-  if (values.imageFit !== undefined) {
-    swapExclusiveClass(el, IMAGE_FIT_CLASSES, `image-fit-${values.imageFit}`);
-  }
-
-  if (values.subtitlePosition !== undefined) {
-    swapExclusiveClass(
-      el,
-      SUBTITLE_POSITION_CLASSES,
-      `dynamic-views-subtitle-position-${values.subtitlePosition}`
-    );
-  }
-
-  if (values.rightSidePropertyPosition !== undefined) {
-    swapExclusiveClass(
-      el,
-      PAIRED_PROPERTY_POSITION_CLASSES,
-      `dynamic-views-paired-property-${values.rightSidePropertyPosition}`
-    );
-  }
-
-  if (values.iconPosition !== undefined) {
-    swapExclusiveClass(
-      el,
-      ICON_POSITION_CLASSES,
-      `dynamic-views-icon-position-${values.iconPosition}`
-    );
-  }
+  // Every swap below runs on every onDataUpdated(), so swapExclusiveClass compares before touching classList — an unconditional remove+add would invalidate style for every card below.
+  const swapModeClass = <K extends ValidatedViewKey>(
+    group: ModeClassGroup<K>,
+    value: ModeValue<K> | undefined
+  ): void => {
+    if (value !== undefined)
+      swapExclusiveClass(el, group.classes, group.classFor(value));
+  };
+  swapModeClass(POSTER_MODE_CLASSES, values.imageDisplayMode);
+  swapModeClass(TINT_CLASSES, values.tint);
+  swapModeClass(IMAGE_FIT_CLASSES, values.imageFit);
+  swapModeClass(SUBTITLE_POSITION_CLASSES, values.subtitlePosition);
+  swapModeClass(ICON_POSITION_CLASSES, values.iconPosition);
 
   // A forced toggle writes no class attribute when the class already matches, so an unchanged pass leaves the tree clean like the swaps above.
   if (values.showShadowOnHoverOnly !== undefined) {
@@ -492,23 +508,20 @@ function appendDate(parent: HTMLElement, formatted: string): void {
  * font size. The icon arm needs only one element because an SVG sizes on
  * width/height percentages instead.
  */
-function buildImageEmoji(
+function buildImageText(
   surfaceEl: HTMLElement,
   text: string,
   fillContent: (span: HTMLElement) => void
 ): void {
-  const box = surfaceEl.createSpan('dynamic-views-image-emoji');
+  const box = surfaceEl.createSpan('dynamic-views-image-text');
   const geometry = getEmojiGlyphGeometry(surfaceEl);
   // The text is sized to fill the box, so a long one has to be divided down by its measured width or it overflows: it wraps, stacks into a column, and sits left because a wrapped line is not what `place-items: center` centers. Floored at one em, below which the height cap always wins anyway.
   box.style.setProperty(
-    '--dynamic-views-image-emoji-advance',
+    '--dynamic-views-image-text-advance',
     String(Math.max(1, Number(measureTextAdvance(surfaceEl, text).toFixed(3))))
   );
   // The font the width was measured in, so the text that draws is the one measured whatever font the card inherits.
-  box.style.setProperty(
-    '--dynamic-views-image-emoji-font',
-    geometry.fontFamily
-  );
+  box.style.setProperty('--dynamic-views-image-text-font', geometry.fontFamily);
   // The calibrated font size over the reference size: below 1 where the emoji font draws its square larger than the em, as Noto does at 1.10em, so the square matches the Lucide glyph beside it.
   box.style.setProperty(
     '--dynamic-views-emoji-scale',
@@ -517,9 +530,9 @@ function buildImageEmoji(
   fillContent(box.createSpan());
 }
 
-/** What fills a card's image box when its image property resolved to something other than an image — each value validated when the card's content loaded. `emoji` is any plain text, `html` an html value's raw HTML. */
+/** What fills a card's image box when its image property resolved to something other than an image — each value validated when the card's content loaded. `text` is any plain text, `html` an html value's raw HTML. */
 interface ImageStandIn {
-  kind: 'color' | 'icon' | 'emoji' | 'html';
+  kind: 'color' | 'icon' | 'text' | 'html';
   value: string;
 }
 
@@ -527,14 +540,14 @@ interface ImageStandIn {
 function resolveImageStandIn(card: CardData): ImageStandIn | null {
   if (card.imageColor) return { kind: 'color', value: card.imageColor };
   if (card.imageIcon) return { kind: 'icon', value: card.imageIcon };
-  if (card.imageEmoji) return { kind: 'emoji', value: card.imageEmoji };
+  if (card.imageText) return { kind: 'text', value: card.imageText };
   if (card.imageHtml) return { kind: 'html', value: card.imageHtml };
   return null;
 }
 
-/** Whether a stand-in draws text, plain or html: both share the `image-emoji` surface and the card's `has-image-emoji` class, so every rule that treats the image area's text as text covers both. */
+/** Whether a stand-in draws text, plain or html: both share the `image-text` surface and the card's `has-image-text` class, so every rule that treats the image area's text as text covers both. */
 function isTextStandIn(standIn: ImageStandIn | null): boolean {
-  return standIn?.kind === 'emoji' || standIn?.kind === 'html';
+  return standIn?.kind === 'text' || standIn?.kind === 'html';
 }
 
 /** Build a stand-in surface — `surfaceClass` names the format's own box, `card-cover`, `card-thumbnail`, `card-poster` or `card-backdrop` — marked with its kind and filled. It takes exactly the box an image would, with no img and none of the affordances one carries. */
@@ -544,7 +557,7 @@ function buildImageStandIn(
   standIn: ImageStandIn,
   app: App
 ): HTMLElement {
-  const surfaceKind = isTextStandIn(standIn) ? 'emoji' : standIn.kind;
+  const surfaceKind = isTextStandIn(standIn) ? 'text' : standIn.kind;
   const surfaceEl = parent.createDiv(`${surfaceClass} image-${surfaceKind}`);
   switch (standIn.kind) {
     case 'color':
@@ -553,14 +566,14 @@ function buildImageStandIn(
     case 'icon':
       setIcon(surfaceEl, standIn.value);
       break;
-    case 'emoji':
-      buildImageEmoji(surfaceEl, standIn.value, (span) =>
+    case 'text':
+      buildImageText(surfaceEl, standIn.value, (span) =>
         span.setText(standIn.value)
       );
       break;
     // Without media: the surface's img rules (opacity 0 until .image-ready, absolute, full-surface size) would hide or blow up any picture in the value (measured: opacity 0, 167px wide, in all four formats)
     case 'html':
-      buildImageEmoji(surfaceEl, analyzeHtmlValue(standIn.value).text, (span) =>
+      buildImageText(surfaceEl, analyzeHtmlValue(standIn.value).text, (span) =>
         renderHtmlValue(span, standIn.value, app, { media: false })
       );
       break;
@@ -579,21 +592,6 @@ function appendImage(
   return img;
 }
 
-/** Current poster display mode from container classes. `null` means neither class is set yet (first call). */
-function readPosterDisplayMode(el: HTMLElement): 'fade' | 'overlay' | null {
-  if (el.classList.contains('poster-mode-overlay')) return 'overlay';
-  if (el.classList.contains('poster-mode-fade')) return 'fade';
-  return null;
-}
-
-/** The right-side property position `el` carries as a class, or `''` before any is written. A classList read, so it forces no layout; read from the class group the swap writes, so the class names have one spelling. Exported because both views diff it across `applyCssOnlySettings` to decide whether the row fades need a pass. */
-export function readPairedPropertyPosition(el: HTMLElement): string {
-  const index = PAIRED_PROPERTY_POSITION_CLASSES.findIndex((cls) =>
-    el.classList.contains(cls)
-  );
-  return index === -1 ? '' : VALID_VIEW_VALUES.rightSidePropertyPosition[index];
-}
-
 /**
  * Apply per-view CSS classes and variables from settings to the view container, so two views in one window can carry different values.
  *
@@ -604,8 +602,7 @@ export function applyViewContainerStyles(
   settings: ResolvedSettings,
   template?: SettingsTemplate
 ): void {
-  // Line counts, image sizing, and display-mode classes — shared with the CSS
-  // fast-path so both entry points leave the container in the same state.
+  // Line counts, image sizing, and display-mode classes — shared with the CSS fast-path so both entry points leave the container in the same state.
   applyLineAndModeVariables(container, {
     titleLines: settings.titleLines,
     subtitleLines: settings.subtitleLines,
@@ -617,32 +614,21 @@ export function applyViewContainerStyles(
     tint: settings.tint,
     imageFit: settings.imageFit,
     subtitlePosition: settings.subtitlePosition,
-    rightSidePropertyPosition: settings.rightSidePropertyPosition,
     showShadowOnHoverOnly: settings.showShadowOnHoverOnly,
-    // Through the same resolver the cards use, so the class never says `title`
-    // over a view whose cards all stacked their glyph instead. titleProperty is
-    // the view-level stand-in for the per-card hasTitle: readBasesSettings blanks
-    // it whenever no title can render, and an empty value still renders its
-    // marker, so the two only ever diverge onto `top`, whose arms are the same
-    // ones `title` leaves in place.
+    // Through the same resolver the cards use, so the class never says `title` over a view whose cards all stacked their glyph instead. titleProperty is the view-level stand-in for the per-card hasTitle: readBasesSettings blanks it whenever no title can render, and an empty value still renders its marker, so the two only ever diverge onto `top`, whose arms are the same ones `title` leaves in place.
     iconPosition: resolveIconPosition(
       settings.iconPosition,
       !!settings.titleProperty
     ),
   });
 
-  // Not the raw setting: the JS regime is `settings.openFilesFromTitle && !!displayTitle`
-  // per card (see renderCard), and resolveTitleDisplay leaves displayTitle empty
-  // only when titleProperty is unset — which is a view-level fact. A titleless
-  // view renders no title link at all, so it must get the open-on-card text
-  // selection, cursors and hover affordance however the plugin setting is set.
+  // Not the raw setting: the JS regime is `settings.openFilesFromTitle && !!displayTitle` per card (see renderCard), and resolveTitleDisplay leaves displayTitle empty only when titleProperty is unset — which is a view-level fact. A titleless view renders no title link at all, so it must get the open-on-card text selection, cursors and hover affordance however the plugin setting is set.
   applyOpenFileActionClass(
     container,
     settings.openFilesFromTitle && !!settings.titleProperty
   );
 
-  // Declared here rather than in the edge-inset block below: the color, chrome
-  // and inset writes all need them, and the first two run before that block.
+  // Declared here rather than in the edge-inset block below: the color, embed marker and inset writes all need them, and the first two run before that block.
   const scrollEl = container.closest<HTMLElement>('.bases-view');
   const embedEl = getBasesEmbedWrapper(container);
 
@@ -657,8 +643,7 @@ export function applyViewContainerStyles(
   }
 
   if (scrollEl) {
-    // View background paints the scroller, not the container — the container is
-    // only as tall as its cards, so a short list would leave the pane unpainted.
+    // View background paints the scroller, not the container — the container is only as tall as its cards, so a short list would leave the pane unpainted.
     applyColorSetting(
       scrollEl,
       VIEW_BACKGROUND_SETTING,
@@ -680,35 +665,14 @@ export function applyViewContainerStyles(
       }
     }
 
-    // Height of the embed chrome above the scroller — toolbar, search row, error
-    // row. The drag-drop overlay is painted on the wrapper, because an absolutely
-    // positioned one inside the scroller scrolls away with the content, and the
-    // wrapper spans that chrome as well as the scroller. Offsetting the overlay
-    // by this keeps it off the toolbar. Measured rather than assumed: the search
-    // and error rows collapse to zero height until they have something to show.
+    // The drag-drop overlay's chrome offset is measured at drag time, by measureEmbedChrome
     if (embedEl) {
-      const chrome = Math.max(
-        0,
-        Math.round(
-          scrollEl.getBoundingClientRect().top -
-            embedEl.getBoundingClientRect().top
-        )
-      );
-      const value = `${chrome}px`;
-      if (embedEl.style.getPropertyValue(EMBED_CHROME_VAR) !== value) {
-        embedEl.style.setProperty(EMBED_CHROME_VAR, value);
-      }
-      // Marks the wrapper as hosting one of this plugin's views. The wrapper
-      // carries nothing identifying the view type, and the alternative — :has()
-      // on the child — re-evaluates on every drag state change.
-      // The embedded height cap is a stylesheet rule keyed on it (_grid-masonry-shared.scss), fed by EMBEDDED_HEIGHT_VAR above.
+      // Marks the wrapper as hosting one of this plugin's views. The wrapper carries nothing identifying the view type, and the alternative — :has() on the child — re-evaluates on every drag state change. The embedded height cap is a stylesheet rule keyed on it (_grid-masonry-shared.scss), fed by EMBEDDED_HEIGHT_VAR above.
       embedEl.addClass(EMBED_HOST_CLASS);
     }
   }
 
-  // Gap feeds both the CSS `gap` rules and getCardSpacing()'s layout math, so it
-  // is written once here. Compare before writing: an unchanged gap needs no style
-  // write, and only a changed one leaves getCardSpacing()'s cached answer stale.
+  // Gap feeds both the CSS `gap` rules and getCardSpacing()'s layout math, so it is written once here. Compare before writing: an unchanged gap needs no style write, and only a changed one leaves getCardSpacing()'s cached answer stale.
   const gapVar = Platform.isPhone
     ? '--dynamic-views-card-spacing-phone'
     : '--dynamic-views-card-spacing-desktop';
@@ -718,34 +682,16 @@ export function applyViewContainerStyles(
     clearCardSpacingCache(container);
   }
 
-  // Platform-resolved alias. The -desktop/-phone pair above is what the `gap`
-  // declarations and getCardSpacing() read; consumers that only need the resolved
-  // number use this instead of duplicating every rule behind an .is-phone variant.
+  // Platform-resolved alias. The -desktop/-phone pair above is what the `gap` declarations and getCardSpacing() read; consumers that only need the resolved number use this instead of duplicating every rule behind an .is-phone variant.
   if (container.style.getPropertyValue(CARD_GAP_VAR) !== gapValue) {
     container.style.setProperty(CARD_GAP_VAR, gapValue);
   }
 
-  // Edge inset follows the gap so spacing reads evenly from card to card and from
-  // card to pane edge, but floored at the standard inset — gaps below it would
-  // otherwise crowd the cards against the pane, and the gap reaches 0.
-  //
-  // The floor is resolved to a plain length HERE rather than written as a CSS
-  // `max()`: Masonry feeds this variable to overflow-clip-margin, which accepts
-  // only a plain length and rejects calc()/max() outright — computing 0 and
-  // clipping card shadows at the container edge instead of letting them reach
-  // past the pane edge. Verified in Chromium: even calc(12px) is rejected. The floor is read from the token rather than hardcoded so it stays
-  // tied to --size-4-3, and the dataset guard keeps that to one computed-style
-  // read per gap change rather than one per render.
-  //
-  // Scoped to the scroll element because --bases-view-padding lives there.
-  // Skipped inside embeds: an embedded .bases-view takes its inset from
-  // --bases-embed-padding, which _grid-masonry-shared.scss owns for the scroll
-  // fade, so writing the gap would desync it from the group heading, whose width
-  // and negative margins cancel the inset by reading the same variable — at gap
-  // 64 that overflowed the heading 51px on each side.
+  // Edge inset follows the gap so spacing reads evenly from card to card and from card to pane edge, but floored at the standard inset — gaps below it would otherwise crowd the cards against the pane, and the gap reaches 0.
+  // The floor is resolved to a plain length HERE rather than written as a CSS `max()`: Masonry feeds this variable to overflow-clip-margin, which accepts only a plain length and rejects calc()/max() outright — computing 0 and clipping card shadows at the container edge instead of letting them reach past the pane edge. Verified in Chromium: even calc(12px) is rejected. The floor is read from the token rather than hardcoded so it stays tied to --size-4-3, and the dataset guard keeps that to one computed-style read per gap change rather than one per render.
+  // Scoped to the scroll element because --bases-view-padding lives there. Skipped inside embeds: an embedded .bases-view takes its inset from --bases-embed-padding, which _grid-masonry-shared.scss owns for the scroll fade, so writing the gap would desync it from the group heading, whose width and negative margins cancel the inset by reading the same variable — at gap 64 that overflowed the heading 51px on each side.
   const gapPx = Platform.isPhone ? PHONE_CARD_GAP : settings.cardGap;
-  // Written for embeds too, unlike the inset below: it feeds only scroll-padding,
-  // so it cannot desync the embed chrome the way --bases-view-padding would.
+  // Written for embeds too, unlike the inset below: it feeds only scroll-padding, so it cannot desync the embed chrome the way --bases-view-padding would.
   if (scrollEl) scrollEl.style.setProperty(SCROLL_PADDING_VAR, `${gapPx}px`);
   if (scrollEl && !embedEl && scrollEl.dataset.dynamicViewsGap !== gapValue) {
     const chromeInset =
@@ -761,10 +707,30 @@ export function applyViewContainerStyles(
     scrollEl.dataset.dynamicViewsGap = gapValue;
   }
 
-  // Stays here rather than in applyLineAndModeVariables: the CSS fast-path pairs
-  // this toggle with clip/reset transitions that have no counterpart on the
-  // full-render path, where cards are rebuilt from scratch anyway.
+  // Stays here rather than in applyLineAndModeVariables: the CSS fast-path pairs this toggle with clip/reset transitions that have no counterpart on the full-render path, where cards are rebuilt from scratch anyway.
   container.classList.toggle('poster-static', !settings.interactToShowDetails);
+}
+
+/**
+ * Writes the height of the embed chrome above the scroller — toolbar, search row, error row — onto the embed wrapper. A no-op outside an embed.
+ *
+ * The drag-drop overlay is painted on the wrapper, because an absolutely positioned one inside the scroller scrolls away with the content, and the wrapper spans that chrome as well as the scroller; offsetting the overlay by this keeps it off the toolbar. Measured rather than assumed: the search and error rows collapse to zero height until they have something to show.
+ *
+ * Called when a drag enters the view, the one moment the overlay can appear. Not per render: there the two reads come after Bases has refreshed the embed, so they can force a layout of the whole hosting note on every update, for a value only a drag reads.
+ */
+export function measureEmbedChrome(scrollEl: HTMLElement): void {
+  const embedEl = getBasesEmbedWrapper(scrollEl);
+  if (!embedEl) return;
+  const chrome = Math.max(
+    0,
+    Math.round(
+      scrollEl.getBoundingClientRect().top - embedEl.getBoundingClientRect().top
+    )
+  );
+  const value = `${chrome}px`;
+  if (embedEl.style.getPropertyValue(EMBED_CHROME_VAR) !== value) {
+    embedEl.style.setProperty(EMBED_CHROME_VAR, value);
+  }
 }
 
 /**
@@ -822,37 +788,21 @@ export function applyCssOnlySettings(
 ): void {
   if (!config || !containerEl) return;
 
-  // No fallback given: an unreadable key resolves to undefined rather than a
-  // substituted default. See createConfigGetters' own doc for why — this CSS
-  // fast path leaves the previous value in place on a stale duplicate config
-  // read instead of flashing a default (see staleConfigFallback).
+  // No fallback given: an unreadable key resolves to undefined rather than a substituted default. See createConfigGetters' own doc for why — this CSS fast path leaves the previous value in place on a stale duplicate config read instead of flashing a default (see staleConfigFallback).
   const { getString, getNumber } = createConfigGetters(config);
 
-  // Skipping an unreadable setting leaves the previous class in place until
-  // applyViewContainerStyles writes the validated value. Substituting the
-  // default instead would flash it: Obsidian fires duplicate onDataUpdated()
-  // calls whose config reads come back empty (see staleConfigFallback).
+  // Skipping an unreadable setting leaves the previous class in place until applyViewContainerStyles writes the validated value. Substituting the default instead would flash it: Obsidian fires duplicate onDataUpdated() calls whose config reads come back empty (see staleConfigFallback).
   const applyColorFromConfig = (
     el: HTMLElement,
     setting: ViewColorSetting
   ): void => {
     const value = getString(setting.key);
     if (value === undefined) return;
-    // config.get() has no schema-default fallback, so a Custom field the user
-    // never wrote reads back undefined rather than ''. applyColorSetting only
-    // reads `custom` when `value` is 'custom' anyway, so an unset field must
-    // fall back to '' here rather than aborting the whole preset update.
+    // config.get() has no schema-default fallback, so a Custom field the user never wrote reads back undefined rather than ''. applyColorSetting only reads `custom` when `value` is 'custom' anyway, so an unset field must fall back to '' here rather than aborting the whole preset update.
     const custom = setting.customKey
       ? (getString(setting.customKey) ?? '')
       : '';
-    // Out-of-enum values take the same "leave the previous class alone" path as
-    // unreadable ones. A hand-edited .base file can carry anything, and the raw
-    // string becomes a class name: one containing a space throws
-    // InvalidCharacterError out of classList.add, synchronously inside
-    // onDataUpdated and before the render is queued — so the render never runs,
-    // repairConfig() never repairs the value, and the view stays blank for
-    // good. Anything else outside the enum would stick as a class the removal
-    // loop, which walks that same enum, can never reach.
+    // Out-of-enum values take the same "leave the previous class alone" path as unreadable ones. A hand-edited .base file can carry anything, and the raw string becomes a class name: one containing a space throws InvalidCharacterError out of classList.add, synchronously inside onDataUpdated and before the render is queued — so the render never runs, repairConfig() never repairs the value, and the view stays blank for good. Anything else outside the enum would stick as a class the removal loop, which walks that same enum, can never reach.
     const allowed: readonly string[] = VALID_VIEW_VALUES[setting.key];
     if (!allowed.includes(value)) return;
     applyColorSetting(el, setting, value, custom, template);
@@ -865,9 +815,8 @@ export function applyCssOnlySettings(
   const bgScrollEl = containerEl.closest<HTMLElement>('.bases-view');
   if (bgScrollEl) applyColorFromConfig(bgScrollEl, VIEW_BACKGROUND_SETTING);
 
-  // Same repair the cleanup path resets an invalid stored value through,
-  // falling back to VIEW_DEFAULTS so the fallback here can never drift from
-  // the declared default.
+  // Same repair the cleanup path resets an invalid stored value through, falling back to VIEW_DEFAULTS so the fallback here can never drift from the declared default.
+  // Unlike the color keys above, an unreadable key here takes the default rather than leaving the previous class: sparse storage drops a key set back to its default, so absent means default, and the re-clip below keys off this function's writes, so a skipped key would leave the change to applyViewContainerStyles, which does not run it. The color keys run no pass, so skipping costs them nothing. The cost here is the default for one update on a stale duplicate read.
   const imageDisplayMode = repairEnumValue(
     'imageDisplayMode',
     config.get('imageDisplayMode')
@@ -884,13 +833,9 @@ export function applyCssOnlySettings(
     'subtitlePosition',
     config.get('subtitlePosition')
   ) as ViewDefaults['subtitlePosition'];
-  const rightSidePropertyPosition = repairEnumValue(
-    'rightSidePropertyPosition',
-    config.get('rightSidePropertyPosition')
-  ) as ViewDefaults['rightSidePropertyPosition'];
 
-  // Read before the swap — the re-clip decision below needs the outgoing mode.
-  const prevMode = readPosterDisplayMode(containerEl);
+  // Read before the swap — the re-clip decision below needs the outgoing mode; null before the first write.
+  const prevMode = POSTER_MODE_CLASSES.read(containerEl);
 
   const textPreviewLines = getNumber('textPreviewLines');
   applyLineAndModeVariables(containerEl, {
@@ -904,21 +849,17 @@ export function applyCssOnlySettings(
     tint,
     imageFit,
     subtitlePosition,
-    rightSidePropertyPosition,
     // Tested against `true`, as interactToShowDetails is below: an absent key writes the class off, the default.
     showShadowOnHoverOnly: config.get('showShadowOnHoverOnly') === true,
   });
 
-  // Recorded outside the poster-static branch too, so re-entering static mode
-  // doesn't fire one spurious batch on the first update after the toggle.
+  // Recorded outside the poster-static branch too, so re-entering static mode doesn't fire one spurious batch on the first update after the toggle.
   if (
     textPreviewLines !== undefined &&
     lastClippedTextPreviewLines.get(containerEl) !== textPreviewLines
   ) {
     lastClippedTextPreviewLines.set(containerEl, textPreviewLines);
-    // Imageless Grid cards are clipped outside static mode too, so their re-clip
-    // cannot hang off the poster-static gate — textPreviewLines is CSS-only and
-    // never re-renders, so a skipped batch leaves a stale clamp forever.
+    // Imageless Grid cards are clipped outside static mode too, so their re-clip cannot hang off the poster-static gate — textPreviewLines is CSS-only and never re-renders, so a skipped batch leaves a stale clamp forever.
     const wasStaticBeforeToggle =
       containerEl.classList.contains('poster-static');
     const cards = [
@@ -949,7 +890,7 @@ export function applyCssOnlySettings(
       resetPosterClipping([...posterCards]);
     }
   } else if (isStatic && prevMode !== null && imageDisplayMode !== prevMode) {
-    // Display mode changed while static — content area size differs (fade has max-height: 70%)
+    // Display mode changed while static — content area size differs (fade has max-height: 70%, lower under a URL button so the content top stays below the button box)
     const win = getOwnerWindow(containerEl);
     win.requestAnimationFrame(() => {
       const posterCards = containerEl.querySelectorAll<HTMLElement>(
@@ -957,21 +898,6 @@ export function applyCssOnlySettings(
       );
       clipPosterStaticOverflowBatch([...posterCards]);
     });
-  }
-
-  // Placement follows the mode in BOTH interaction models, so this sits outside
-  // the isStatic branch above. imageDisplayMode is CSS-only and never
-  // re-renders, so without this pass the button keeps whichever side it was
-  // rendered on when the mode changes.
-  if (prevMode !== null && imageDisplayMode !== prevMode) {
-    const posterCards = [
-      ...containerEl.querySelectorAll<HTMLElement>(
-        '.card.image-format-poster.has-poster'
-      ),
-    ];
-    for (const cardEl of posterCards) {
-      syncPosterUrlButtonPlacement(cardEl, imageDisplayMode === 'fade');
-    }
   }
 }
 
@@ -1075,15 +1001,14 @@ function syncCompactAndStackClasses(
   return changed;
 }
 
-/**
- * Marks the element a promoted marker row hangs off. Under `Left` the row is
- * positioned against it, so it carries the containing block and the
- * reservation for the glyph's height — see card/_title-area.scss.
- */
-const MARKER_HOST_CLASS = 'marker-host';
+/** The URL clearance marks `syncUrlClearanceMarks` writes: the first visible element of a card with a URL button, which the stylesheet reserves room beside the button on — see card/_url-button.scss. */
+const URL_CLEAR_CLASS = 'url-clear';
+const URL_CLEAR_PAIR_CLASS = 'url-clear-pair';
+const URL_PREVIEWS_FIRST_CLASS = 'url-previews-first';
+const URL_PREVIEWS_THUMB_CLASS = 'url-previews-thumb';
 
 /**
- * Derive the card's structural classes from its current DOM (replaces CSS
+ * Derive the card's structural classes from its current DOM (rather than CSS
  * `:has()` selectors, which invalidate upward across every card).
  *
  * Runs at render time and again after every in-place content update, so every
@@ -1093,52 +1018,37 @@ const MARKER_HOST_CLASS = 'marker-host';
  *
  * `bodyEl` is nullable only for cards whose body never existed; callers that
  * have a card in hand must look it up rather than pass `null`, or
- * `has-body-content` goes stale and the body stays `display: none`.
+ * `has-body-content` goes stale and the body stays `display: none`. The card's
+ * `.card-lead`, when it has one, is looked up here.
  */
 export function syncStructuralClasses(
   cardEl: HTMLElement,
   bodyEl: HTMLElement | null
 ): void {
-  // has-body-content: body has visible properties or previews.
-  // Drives card-body display:none when empty (prevents gap below subtitle).
-  bodyEl?.classList.toggle(
-    'has-body-content',
-    !!bodyEl.querySelector(VISIBLE_BODY_SELECTOR)
-  );
+  // has-body-content: the body, or the lead above the title, has visible properties or previews.
+  // Drives display:none on an empty one (prevents a gap beside the title area).
+  const leadEl = cardEl.querySelector<HTMLElement>('.card-lead');
+  for (const containerEl of [leadEl, bodyEl]) {
+    containerEl?.classList.toggle(
+      'has-body-content',
+      !!containerEl.querySelector(VISIBLE_BODY_SELECTOR)
+    );
+  }
   // has-card-content: card-level flag for cover padding CSS rules.
   cardEl.classList.toggle(
     'has-card-content',
     !!cardEl.querySelector(VISIBLE_BODY_SELECTOR)
   );
+  // The body's only: a lead's bottom rows sit above the title, away from the card's bottom, which is what the readers align.
   cardEl.classList.toggle(
     'has-properties-bottom',
-    !!cardEl.querySelector('.card-properties-bottom')
+    !!cardEl.querySelector('.card-body > .card-properties-bottom')
   );
-  // Prevents cover-only padding reset from zeroing padding on title-only cards.
-  cardEl.classList.toggle(
-    'has-title-area',
-    !!cardEl.querySelector('.card-title-area')
-  );
-  // Gates the poster header's icon containment strips and the give-backs that pay
-  // them back — see card/_title-area.scss.
-  // Derived from the DOM rather than from hasValidUrl: a valid URL on a card with
-  // neither a header nor a pinned slot renders no icon, and the class must track
-  // the icon. The query is card-wide because the icon does not always sit in the
-  // header — a poster card with an image parents it to .card instead. One query
-  // answers both classes: a second `:scope >` pass walked the same subtree again.
+  // Gates the URL clearance rules in card/_url-button.scss, and the cover-only arm that keeps the glyph white over the cover.
+  // Derived from the DOM rather than from hasValidUrl, so it tracks the icon updateUrlButton adds and removes in place.
   const urlIcon = cardEl.querySelector<HTMLElement>(URL_ICON_SELECTOR);
   cardEl.classList.toggle('has-url-icon', !!urlIcon);
-  // Whether the icon is pinned to the card rather than sitting in the header.
-  // Derived from the icon's actual parent, not from has-poster: image failure
-  // strips has-poster at runtime without moving the icon, which would flip the
-  // header's spacing arms back on for a button that is no longer in the header.
-  cardEl.classList.toggle(
-    'has-pinned-url-button',
-    urlIcon?.parentElement === cardEl
-  );
-  // Distinguishes a title area holding only the URL button from one that also carries
-  // text. The icon alone is the case that collapses onto the cover; a title or
-  // subtitle must keep the content area in flow or it would be hidden with it.
+  // A title, a subtitle or a Top marker row: what a cover-only card's padding reset and the URL button's over-cover look must not apply to.
   cardEl.classList.toggle(
     'has-title-block',
     !!cardEl.querySelector('.card-title-block')
@@ -1156,70 +1066,96 @@ export function syncStructuralClasses(
   // which arms read this, so Top sets it and reads nothing from it.
   const markerRowEl = cardEl.querySelector<HTMLElement>('.card-title-markers');
   cardEl.classList.toggle('has-promoted-markers', !!markerRowEl);
-  // The host: the element the row is positioned against under Left.
-  // Only .card-body reads the class — .card-content carries its arms whenever the
-  // card has a gutter row at all — but it is written wherever the row actually
-  // hangs, so the DOM states which box is acting as the host rather than leaving a
-  // reader to infer it. Toggled across both candidates because a card element is
-  // reused between updates, and a body the row has since left would go on
-  // reserving height for a glyph it no longer holds. The title block is not a
-  // candidate: `Top` parents the row there, but that position never positions it.
   const contentEl = cardEl.querySelector<HTMLElement>('.card-content');
-  for (const candidate of [bodyEl, contentEl]) {
-    candidate?.classList.toggle(
-      MARKER_HOST_CLASS,
-      candidate === markerRowEl?.parentElement
-    );
+  syncUrlClearanceMarks(cardEl, contentEl, !!urlIcon);
+}
+
+/**
+ * Mark the card's first visible element for the room the stylesheet reserves beside the pinned URL button, so no first row, preview or title runs under it.
+ *
+ * Structure only: no layout read and no layout class read. The stylesheet decides from the layout classes it already reads (`compact-mode`, `thumbnail-stack`) what the mark reserves, so a layout change needs no resync — marks chosen from layout classes went stale on the five `compact-mode` writers, which re-render nothing. Marking one element, not a container, is what a pure-selector clearance could not do: it padded a hidden placeholder and whole containers (every row narrowed, a title under a lead narrowed, a stacked thumbnail shrunk to 52px).
+ *
+ * The candidates, first in DOM order: the Top marker row a lead puts first in `.card-content`, or the title area; the first row or pair of a lead's or a body's first property container, where that container shows at all (`has-body-content`); a `.card-previews` that shows (not `thumbnail-placeholder-only`). The marker row, the title area and a row take `url-clear`, a pair `url-clear-pair`, and previews mark the card `url-previews-first`, plus `url-previews-thumb` when their host holds a thumbnail, and their text wrapper `url-clear`.
+ */
+function syncUrlClearanceMarks(
+  cardEl: HTMLElement,
+  contentEl: HTMLElement | null,
+  hasUrlIcon: boolean
+): void {
+  for (const cls of [URL_CLEAR_CLASS, URL_CLEAR_PAIR_CLASS]) {
+    for (const el of cardEl.querySelectorAll(`.${cls}`)) {
+      el.classList.remove(cls);
+    }
+  }
+  cardEl.classList.remove(URL_PREVIEWS_FIRST_CLASS, URL_PREVIEWS_THUMB_CLASS);
+  if (!hasUrlIcon || !contentEl) return;
+
+  for (const sectionEl of contentEl.children) {
+    if (
+      sectionEl.classList.contains('card-title-area') ||
+      // Only a Top row, which ensureMarkerRow puts first; a Left row is appended after the body and sits out of flow in the gutter, away from the button
+      (sectionEl.classList.contains('card-title-markers') &&
+        !sectionEl.previousElementSibling)
+    ) {
+      sectionEl.classList.add(URL_CLEAR_CLASS);
+      return;
+    }
+    const isContainer =
+      sectionEl.classList.contains('card-lead') ||
+      sectionEl.classList.contains('card-body');
+    if (!isContainer || !sectionEl.classList.contains('has-body-content')) {
+      continue;
+    }
+    for (const childEl of sectionEl.children) {
+      const { classList } = childEl;
+      if (
+        classList.contains('card-properties-top') ||
+        classList.contains('card-properties-bottom')
+      ) {
+        const rowEl = childEl.firstElementChild;
+        if (!rowEl) continue;
+        rowEl.classList.add(
+          rowEl.classList.contains('property-pair')
+            ? URL_CLEAR_PAIR_CLASS
+            : URL_CLEAR_CLASS
+        );
+        return;
+      }
+      // Thumbnail placeholders never show, so a box holding only one is not the card's first visible element
+      if (
+        classList.contains('card-previews') &&
+        !classList.contains('thumbnail-placeholder-only')
+      ) {
+        cardEl.classList.add(URL_PREVIEWS_FIRST_CLASS);
+        // The host, not the box: a stacked thumbnail is the box's sibling
+        if (sectionEl.querySelector('.card-thumbnail')) {
+          cardEl.classList.add(URL_PREVIEWS_THUMB_CLASS);
+        }
+        childEl
+          .querySelector('.card-text-preview-wrapper')
+          ?.classList.add(URL_CLEAR_CLASS);
+        return;
+      }
+    }
   }
 }
 
-/** `syncStructuralClasses` for a card whose DOM changed after its render — a failed image's placeholder swap, a moved URL button, an in-place content update — looking up the body it reads. */
-function resyncCardStructure(cardEl: HTMLElement): void {
+/** `syncStructuralClasses` for a card whose DOM changed after its render — a failed image's placeholder swap, an added or removed URL button, an in-place content update, a property reorder — looking up the body it reads. */
+export function resyncCardStructure(cardEl: HTMLElement): void {
   syncStructuralClasses(
     cardEl,
     cardEl.querySelector<HTMLElement>('.card-body')
   );
 }
 
-/** Move a poster card's URL button between the title area and the card itself.
- *  Fade bottom-aligns the title area, so the button is pinned to the card to reach
- *  its top-right; overlay's title area already sits at the card's top edge and keeps
- *  it. imageDisplayMode is CSS-only, so this runs on the mode switch too — the
- *  render path alone would strand the button on the side it started. */
-export function syncPosterUrlButtonPlacement(
-  cardEl: HTMLElement,
-  pinned: boolean
-): void {
-  const icon = cardEl.querySelector<HTMLElement>(URL_ICON_SELECTOR);
-  if (!icon) return;
-  const isPinned = icon.parentElement === cardEl;
-  if (isPinned === pinned) return;
-
-  if (pinned) {
-    const titleAreaEl = icon.closest<HTMLElement>('.card-title-area');
-    cardEl.appendChild(icon);
-    // Mirrors updateUrlButton's removal path: a title area the button was the sole
-    // occupant of would otherwise keep holding its gap open.
-    if (titleAreaEl && titleAreaEl.childElementCount === 0)
-      titleAreaEl.remove();
-  } else {
-    const titleAreaEl =
-      cardEl.querySelector<HTMLElement>('.card-title-area') ??
-      prependTitleArea(cardEl);
-    if (!titleAreaEl) return;
-    titleAreaEl.appendChild(icon);
-  }
-  resyncCardStructure(cardEl);
-}
-
 /**
  * Insert an empty `.card-title-area` as the first child of `.card-content`.
  *
- * Needed when a URL appears on a card that rendered without a title area — the
- * case whenever the Title property is unset, since `readBasesSettings` then blanks
- * the subtitle property too and `createTitleArea` has nothing to render. A bare
- * title area is complete there: `.card-title-block` only exists when a title or
- * subtitle does.
+ * Needed when a `Top` marker row appears on a card that rendered without a title
+ * area — the case whenever the Title property is unset, since `readBasesSettings`
+ * then blanks the subtitle property too and `createTitleArea` has nothing to
+ * render. Such a card has no `.card-lead` either (no title cuts its rows), so the
+ * first child is the right place. `ensureMarkerRow` adds the block the row goes in.
  *
  * Returns null when the card has no `.card-content`. Unreachable in practice —
  * every card renders one unconditionally — so this is defense, not a live case.
@@ -1352,15 +1288,13 @@ function fillTitleGlyph(
       appendSymbolGlyph(iconEl, glyph.value);
       break;
     case 'run':
-      appendGlyphRun(iconEl, glyph.value);
+      appendGlyphRun(iconEl, (run) => run.setText(glyph.value));
       break;
-    case 'htmlRun': {
-      // Created from the value's text, so the run's measured font and scale are written as for plain text, then filled with the formatted text instead
-      const runEl = appendGlyphRun(iconEl, analyzeHtmlValue(glyph.value).text);
-      runEl.empty();
-      renderHtmlValue(runEl, glyph.value, app, { media: false });
+    case 'htmlRun':
+      appendGlyphRun(iconEl, (run) =>
+        renderHtmlValue(run, glyph.value, app, { media: false })
+      );
       break;
-    }
     case 'color':
       appendColorSwatch(iconEl, glyph.value);
       break;
@@ -1388,7 +1322,7 @@ function fillTitleGlyph(
  *
  * The caller resolves the glyph through `resolvePromotedMarkers`. Every kind —
  * Lucide icon, emoji, symbol, text or html run, color or image — draws into the one
- * `.card-title-icon` span, so the emoji is no longer an element of its own and
+ * `.card-title-icon` span, so the emoji is not an element of its own and
  * there is never a second glyph to gate.
  *
  * Shared by the title's two build sites and by the promoted marker slot, so all
@@ -1434,7 +1368,7 @@ function appendTitleMarkers(
  * A titleless card falls back to `Top`, the default and the position `Title` most
  * resembles — the alternative is a glyph that renders nowhere. The other two name
  * a side of the card and are meaningful with or without a title, which is why the
- * setting's row is no longer hidden on a titleless view.
+ * setting's row is not hidden on a titleless view.
  *
  * The one authority for that fallback. The container's position class, the
  * marker row's ancestry and whether a text value draws whole all derive from
@@ -1491,66 +1425,16 @@ function resolvePromotedMarkers(
 }
 
 /**
- * The element a `Left` marker row hangs off: the box whose padding box starts
- * where the card's first text does.
- *
- * That is the whole point of the choice. The row is pinned one cap clamp below
- * its host's padding box, so a host whose top the first text does not share makes
- * the offset a sum of the boxes stacked above it instead — which is what left a
- * titleless card's glyph 23px above its text, floating in the row of a
- * button-only header.
- *
- * `.card-content` whenever the card has a title. Its first child is the title
- * area, which carries no margin and no block padding outside poster mode, so the
- * two tops coincide and the clamp lands on the title. `.card-body` takes over when
- * there is no title, because a title area holding only the URL button is header
- * the content box's top no longer describes.
- *
- * Neither the title area nor the title block can host, both measured: the area is
- * the containing block a cover card's absolutely positioned URL button resolves
- * against, and positioning it drops that button out of the card's corner; the
- * block sits inside the area, which poster clips, and a one-line poster title
- * cuts the glyph's bottom 17px off.
- *
- * `.card-body` only when it has visible content. An empty body is `display: none`
- * (see card/_previews.scss), which would take the glyph with it — so a card whose
- * only content is the glyph falls back to `.card-content`, where the row sits at
- * the gutter's own edge and aligns to nothing, there being no text to align to.
- */
-function resolveMarkerHost(contentEl: HTMLElement): HTMLElement {
-  if (contentEl.querySelector('.card-title-block')) return contentEl;
-  const bodyEl = contentEl.querySelector<HTMLElement>('.card-body');
-  if (bodyEl?.querySelector(VISIBLE_BODY_SELECTOR)) return bodyEl;
-  return contentEl;
-}
-
-/**
- * The card's promoted marker row, built if it does not exist yet and re-homed if
- * the element that should hold it has changed.
+ * The card's promoted marker row, built if it does not exist yet.
  *
  * The one authority for which parent the row hangs off, so the render path and
  * the in-place update path cannot place it differently.
  *
- * `Left` is taken out of flow by the CSS and pinned against the box whose top
- * the card's first text shares — see `resolveMarkerHost`. That is
- * `.card-content` for most cards, and `.card-body` on a titleless one.
+ * `Left` is taken out of flow by the CSS and pinned against `.card-content`, the box whose top the card's first text shares (see the host comment in card/_title-area.scss). The row is appended, so `.card-body` stays `.card-content`'s first child on a titleless card, which the stylesheet's bottom-row rule keys on.
  *
- * `Top` is the deliberate asymmetry: it stays inside `.card-title-block`, where
- * its spacing was tuned against a container that declares no gap. Moving it to
- * `.card-content` would silently add that box's `--size-2-3` gap under the
- * glyph. It prepends at two levels — first child of the block so the glyph
- * renders above the title rather than under it, and the block precedes the URL
- * button so the markers stay left of it.
- * `prependTitleArea` creates unconditionally — the reuse lives in the `??` at
- * each call site — and without it a titleless card that already carries a
- * button-only header would gain a second one: two flex gaps, with the button
- * stranded in the second.
+ * `Top` on a card with a `.card-lead` hangs on `.card-content` right before the lead: nothing on the text side may sit above the Top glyph, and the lead precedes the title area, so no row inside the title area can rise above it. The row's block-end padding there gives up the `--size-2-3` gap that follows it (card/_title-area.scss). An existing row is moved there too, so the row is ahead of the lead whatever path built it.
  *
- * Switching position rebuilds the card (`iconPosition` is in the render hash), so
- * the re-home below never crosses positions. It is there for the boundary that
- * moves without a rebuild: an edit that empties a card's body hands the host back
- * from `.card-body` to `.card-content`, and a row left behind would be hidden
- * along with the body.
+ * `Top` on any other card stays inside `.card-title-block`, where its spacing was tuned against a container that declares no gap. It prepends at two levels — first child of the block so the glyph renders above the title rather than under it, and the block first in the title area. `prependTitleArea` creates unconditionally — the reuse lives in the `??` at the call site.
  *
  * Returns null only when the card has no `.card-content` to hang the row off.
  */
@@ -1564,13 +1448,16 @@ function ensureMarkerRow(
   // `title` reaches here only on a titleless card, which has no title line to
   // sit in and so takes the stacked position's ancestry.
   const stacked = iconPosition === 'top' || iconPosition === 'title';
-  if (!stacked) {
-    const hostEl = resolveMarkerHost(contentEl);
-    if (existing) {
-      if (existing.parentElement !== hostEl) hostEl.appendChild(existing);
-      return existing;
-    }
-    return hostEl.createDiv({ cls: 'card-title-markers' });
+  if (!stacked)
+    return existing ?? contentEl.createDiv({ cls: 'card-title-markers' });
+  // The lead's element, not whether it shows: a lead whose rows all collapse is display: none, and the row keeps its place for the update that shows them, the spacing being the same either way.
+  const leadEl = contentEl.querySelector<HTMLElement>(':scope > .card-lead');
+  if (leadEl) {
+    const rowEl =
+      existing ?? contentEl.createDiv({ cls: 'card-title-markers' });
+    if (rowEl.nextElementSibling !== leadEl)
+      contentEl.insertBefore(rowEl, leadEl);
+    return rowEl;
   }
   if (existing) return existing;
   const titleAreaEl =
@@ -1621,6 +1508,48 @@ export function getPropertiesRenderedElsewhere(
   return excluded;
 }
 
+/** The text preview property's index in the card's rows, or -1 when none is set or the rows do not hold it: where the rows split above and below the text preview. */
+function textPreviewIndexOf(
+  card: CardData,
+  settings: Pick<ResolvedSettings, 'textPreviewProperty'>
+): number {
+  return settings.textPreviewProperty
+    ? card.properties.findIndex((p) => p.name === settings.textPreviewProperty)
+    : -1;
+}
+
+/**
+ * Whether a card gets a `.card-lead` above its title: the title cuts its rows (`card.titleRow` above 0) and something above the cut would draw — a row the card does not show elsewhere, or the text preview.
+ *
+ * Collapsed rows still count: the hide-empty and hide-missing decisions follow the values, which an in-place update changes without re-rendering, and a lead with nothing visible is hidden by the stylesheet (`has-body-content`).
+ */
+function leadNeeded(
+  card: CardData,
+  settings: Pick<ResolvedSettings, 'textPreviewProperty'>,
+  context: Pick<CardRenderContext, 'renderedElsewhere'>
+): boolean {
+  const titleRow = card.titleRow;
+  if (titleRow <= 0) return false;
+  for (let i = 0; i < titleRow && i < card.properties.length; i++) {
+    const { name } = card.properties[i];
+    if (name && !context.renderedElsewhere.has(name)) return true;
+  }
+  const previewIndex = textPreviewIndexOf(card, settings);
+  return previewIndex >= 0 && previewIndex < titleRow;
+}
+
+/** The element `.card-previews` is built in: the lead when the text preview property sits above the title, the body otherwise. A thumbnail with no text preview property stays in the body. */
+function previewsHostFor(
+  leadEl: HTMLElement | null,
+  bodyEl: HTMLElement,
+  titleRow: number,
+  textPreviewIndex: number
+): HTMLElement {
+  return leadEl && textPreviewIndex >= 0 && textPreviewIndex < titleRow
+    ? leadEl
+    : bodyEl;
+}
+
 /** What the card size observer needs to re-derive one card's size-dependent state. Captured at render time, because a delivery hands the observer nothing but the card element. */
 interface CardSizeState {
   /** The card's render signal, aborted when the card is torn down. */
@@ -1628,10 +1557,11 @@ interface CardSizeState {
   /** The thumbnail whose width decides stacking — null when the format and position never stack. */
   thumbnailEl: HTMLElement | null;
   previewsEl: HTMLElement | null;
-  bodyEl: HTMLElement;
+  /** The previews' host, `.card-lead` when the text preview sits above the title and `.card-body` otherwise (`previewsHostFor()`): stacking moves the thumbnail out of `.card-previews` into it. */
+  hostEl: HTMLElement;
   /** Whether stacking may move the thumbnail. Only with a text preview beside it — without one, `.card-previews` would be left empty. */
   canMoveThumbnail: boolean;
-  /** Whether the thumbnail currently sits in `.card-body` rather than `.card-previews`. */
+  /** Whether the thumbnail currently sits in the previews' host rather than in `.card-previews`. */
   isStacked: boolean;
   /** The card size the last poster clip ran at, so a delivery at an unchanged size skips the clip. */
   lastClipWidth: number;
@@ -1662,10 +1592,10 @@ interface CardRenderContext {
   readonly canHover: boolean;
   /** `canPrimaryHover()` — whether a poster with interact-to-show-details waits for hover intent before it reveals. */
   readonly canPrimaryHover: boolean;
-  /** `computeInvertPairs()` output and the property names and text preview index it was computed for. */
+  /** `computeInvertPairs()` output and the drawn rows' names and the cuts, as property indices, it was computed for. */
   invertPairs: {
     names: readonly string[];
-    boundaryIndex: number;
+    cuts: readonly number[];
     pairs: Map<number, number>;
   } | null;
   /** `--anim-duration-moderate` in ms, or undefined when unset or not positive so the navigators fall back to their own default. Null until the first multi-image surface reads it. */
@@ -1694,42 +1624,79 @@ function animDurationFor(
   return context.animDurationModerate;
 }
 
-/** `computeInvertPairs()` for a card's rows, reused while its property names match the ones last computed — every card in a render normally carries the same row list. */
+/** The multi-image glyph in a surface's corner: a cover's icon, or a thumbnail's indicator, which share one look (`styles/card/_multi-image.scss`). */
+function createMultiImageIcon(
+  parentEl: HTMLElement,
+  cls: 'multi-image-icon' | 'thumbnail-indicator'
+): void {
+  setIcon(parentEl.createDiv(cls), 'lucide-copy');
+}
+
+/** A property row `renderProperties` draws: the card's property, its 1-based place in the view's full property list (`fieldIndex`, the `property-{K}` class), and its 0-based index there (`originalIndex`, which the pairing cuts compare against). */
+type VisibleProperty = CardData['properties'][number] & {
+  fieldIndex: number;
+  originalIndex: number;
+};
+
+/**
+ * `computeInvertPairs()` over the rows a card actually draws, keyed by their positions among those rows. Reused while the drawn names and the cuts match the ones last computed — every card in a render normally carries the same row list.
+ * @param cuts - Property indices (`originalIndex`) no pair may cross, each mapped here to the number of drawn rows before it
+ */
 function invertPairsFor(
   context: CardRenderContext,
-  props: CardData['properties'],
-  boundaryIndex: number
+  visibleProps: ReadonlyArray<{ name: string; originalIndex: number }>,
+  cuts: readonly number[]
 ): Map<number, number> {
   const cached = context.invertPairs;
   if (
     cached &&
-    cached.boundaryIndex === boundaryIndex &&
-    cached.names.length === props.length &&
-    cached.names.every((name, i) => name === props[i].name)
+    cached.cuts.length === cuts.length &&
+    cached.cuts.every((cut, i) => cut === cuts[i]) &&
+    cached.names.length === visibleProps.length &&
+    cached.names.every((name, i) => name === visibleProps[i].name)
   ) {
     return cached.pairs;
   }
-  const pairs = computeInvertPairs(
-    props,
-    context.invertPairingSet,
-    boundaryIndex
+  const names = visibleProps.map((prop) => prop.name);
+  const visibleCuts = cuts.map(
+    (cut) => visibleProps.filter((prop) => prop.originalIndex < cut).length
   );
-  context.invertPairs = {
-    names: props.map((prop) => prop.name),
-    boundaryIndex,
-    pairs,
-  };
+  const pairs = computeInvertPairs(
+    names,
+    context.invertPairingSet,
+    visibleCuts
+  );
+  context.invertPairs = { names, cuts, pairs };
   return pairs;
 }
 
 /** Where `renderPropertyContent` puts a value: a property row, or the card subtitle. */
 type PropertyContentRole = 'row' | 'subtitle';
 
-/** The List separator a render prints. An empty field separates items with a single space, so list items never run together. */
-function resolveListSeparator(
-  settings: Pick<ResolvedSettings, 'listSeparator'>
-): string {
-  return settings.listSeparator || ' ';
+/**
+ * Wire `onOpen` to the presses that open what `el` opens: a primary click, and a middle click, which browsers fire as auxclick rather than click. Obsidian's own Cards view wires its cards the same way (`onClickEvent` plus a middle mousedown guard), and `Keymap.isModEvent` reads a middle-button event as `'tab'`, so `onOpen` resolves a new tab with no branch of its own. The middle mousedown is canceled so Windows and Linux do not start autoscroll.
+ */
+function addOpenPressListener(
+  el: HTMLElement,
+  onOpen: (e: MouseEvent) => void,
+  signal?: AbortSignal
+): void {
+  el.addEventListener('click', onOpen, { signal });
+  // auxclick also fires for the secondary button, which belongs to the context menu
+  el.addEventListener(
+    'auxclick',
+    (e) => {
+      if (e.button === 1) onOpen(e);
+    },
+    { signal }
+  );
+  el.addEventListener(
+    'mousedown',
+    (e) => {
+      if (e.button === 1) e.preventDefault();
+    },
+    { signal }
+  );
 }
 
 /** The tags a tag property shows, or null for any other property. `file.tags` and `file tags` include tags written in the note body; `tags` and `note.tags` only the properties' own. */
@@ -1810,8 +1777,7 @@ export class SharedCardRenderer {
   /** The window the observer was constructed from. A card from another window needs a new observer — one built in a different window never delivers for a popout's elements. */
   private cardSizeObserverWin: Window | null = null;
   private readonly cardSizeStates = new WeakMap<Element, CardSizeState>();
-  private viewerCleanupFns: Map<HTMLElement, () => void> = new Map();
-  private viewerClones: Map<HTMLElement, HTMLElement> = new Map();
+  private viewerHost: ViewerHost = createViewerHost();
   /** Every rendered card's controller, each dropped as its card unmounts: an aborted signal keeps every abort listener registered without `once`, and those reach the card's detached DOM. */
   private cardAbortControllers = new Set<AbortController>();
   private propertyRerenderController = new Map<HTMLElement, AbortController>();
@@ -1832,6 +1798,10 @@ export class SharedCardRenderer {
   private rowCardsWhileHidden = new Set<HTMLElement>();
   /** Subtitle cards a flush found in a hidden tab, held for `refreshImageChangesWhileHidden()`. */
   private subtitleCardsWhileHidden = new Set<HTMLElement>();
+  /** Cards whose parked picture was proven and returned to them, or whose Icon property image failed and left the slot, awaiting one batched unpark pass. */
+  private unparkedCards = new Set<HTMLElement>();
+  /** Unparked cards a flush found in a hidden tab, held for `refreshImageChangesWhileHidden()`: a card proven there measures zero geometry, so its clamp would count every paragraph as one line and its poster clip would measure nothing (measured: card `clientWidth` 0, paragraph `offsetHeight` 0). */
+  private unparkedCardsWhileHidden = new Set<HTMLElement>();
   private imageChangeFrameId: number | null = null;
   /** The window that issued `imageChangeFrameId`: a frame id cancels only on its own window. */
   private imageChangeFrameWin: OwnerWindow | null = null;
@@ -1850,25 +1820,25 @@ export class SharedCardRenderer {
    *  no listener outlives the suppression it clears. */
   private modReleaseCleanup: (() => void) | null = null;
 
-  /** Counts the opens Mod+Arrow starts, so only the newest one's completion hands focus back to its card. */
+  /** Counts the opens Mod+Arrow starts, so only the newest open's completion hands focus back to its card. */
   private navigateOpenGeneration = 0;
 
-  /** The card carrying this view's one tab stop (tabindex 0). Moved on every card focus, so Tab re-enters the view where focus last was rather than where the render put the stop. */
+  /** The card carrying this view's one tab stop (tabindex 0). Moved on every card focus, and by the view onto the card Tab should land on wherever the pane's visible cards settle. */
   private tabStopCard: HTMLElement | null = null;
-  /** Whether tabStopCard only stands in while the last-focused card is not mounted, so that card takes the stop back when it mounts. */
-  private tabStopIsStandIn = false;
+  /** The note whose card last left the view carrying the stop, so its own card takes the stop back when it mounts again, as when an in-place update or a column change rebuilds it; null once the stop has moved anywhere else. */
+  private tabStopHandOffPath: string | null = null;
 
-  /** Make `cardEl` the view's one tab stop, taking the stop off the card that had it. */
-  private moveTabStop(cardEl: HTMLElement, standIn: boolean): void {
+  /** Make `cardEl` the view's one tab stop, taking the stop off the card that had it. Public for the view, which places the stop where Tab lands without scrolling the pane. */
+  public moveTabStop(cardEl: HTMLElement): void {
     if (this.tabStopCard && this.tabStopCard !== cardEl) {
       this.tabStopCard.tabIndex = -1;
     }
     cardEl.tabIndex = 0;
     this.tabStopCard = cardEl;
-    this.tabStopIsStandIn = standIn;
+    this.tabStopHandOffPath = null;
   }
 
-  /** Pass the tab stop from `cardEl`, leaving the view, to the card in the next slot, else to the first card still mounted in `container`, so Tab can always enter the view. */
+  /** Pass the tab stop from `cardEl`, leaving the view, to the card in the next slot, else to the first card still mounted in `container`, so Tab can always enter the view. Either can sit well above the pane, so the view moves the stop into the pane once scrolling idles, through moveTabStop. */
   private handOffTabStop(
     cardEl: HTMLElement,
     container: HTMLElement | null
@@ -1881,7 +1851,9 @@ export class SharedCardRenderer {
     const next = neighbor?.classList.contains('card')
       ? neighbor
       : container?.querySelector<HTMLElement>('.card[tabindex="-1"]');
-    if (next) this.moveTabStop(next, true);
+    if (next) this.moveTabStop(next);
+    // After the move, which clears it
+    this.tabStopHandOffPath = cardEl.dataset.path ?? null;
   }
 
   /** The press that STARTS navigation from a hovered card, with no card focused yet.
@@ -2003,6 +1975,8 @@ export class SharedCardRenderer {
     });
     // Every press of a held Mod+Arrow starts an open, and a completion landing after a newer one started would pull focus and the pane back to a card the ring has already left
     if (generation !== this.navigateOpenGeneration) return;
+    // Focus left the card while the open loaded (a plain arrow press moved it on, Escape dropped it, a click went into an editor), so handing it back would pull it from where the user put it. An inactive open never moves focus itself (measured: no focusin left the card during one), so the card still holding focus means nothing else took it.
+    if (cardEl.ownerDocument.activeElement !== cardEl) return;
     if (!retainFocus || !sourceLeaf || !cardEl.isConnected) return;
     this.app.workspace.setActiveLeaf(sourceLeaf, { focus: true });
     // The press's own reveal places the card, and a focus scroll landing mid-reveal would cut that scroll short
@@ -2063,7 +2037,7 @@ export class SharedCardRenderer {
     }
     // Every card the stop could sit on is discarded, so the next render's cards seed it afresh
     this.tabStopCard = null;
-    this.tabStopIsStandIn = false;
+    this.tabStopHandOffPath = null;
 
     // Abort all card event listeners, Slide covers' included
     this.cardAbortControllers.forEach((controller) => controller.abort());
@@ -2085,10 +2059,12 @@ export class SharedCardRenderer {
     this.imageSubtitleCards.clear();
     this.rowCardsWhileHidden.clear();
     this.subtitleCardsWhileHidden.clear();
+    this.unparkedCards.clear();
+    this.unparkedCardsWhileHidden.clear();
 
     // Cleanup image viewers only on view destruction (image viewer persists across re-renders)
     if (forceViewerCleanup) {
-      cleanupAllViewers(this.viewerCleanupFns, this.viewerClones);
+      cleanupAllViewers(this.viewerHost);
     }
   }
 
@@ -2105,6 +2081,17 @@ export class SharedCardRenderer {
     } else {
       return;
     }
+    this.requestImageChangeFrame(el);
+  }
+
+  /** Queues a card whose parked picture was just proven and returned to it for the batched unpark pass. A load-path proof runs per card in its own task, so a pass per card would force, with every card's reads, the layout the previous card's growth dirtied (measured: 6.5 ms vs 2.0 ms batched for 60 Grid cards). An arrow property, as it is handed to the image loader as the unpark follow-up. */
+  private queueUnparkedCard = (cardEl: HTMLElement): void => {
+    this.unparkedCards.add(cardEl);
+    this.requestImageChangeFrame(cardEl);
+  };
+
+  /** Requests the one frame every queued follow-up flushes in, unless one is already pending. */
+  private requestImageChangeFrame(el: HTMLElement): void {
     if (this.imageChangeFrameId !== null) return;
     const win = getOwnerWindow(el);
     this.imageChangeFrameWin = win;
@@ -2121,10 +2108,14 @@ export class SharedCardRenderer {
     this.imageChangeFrameWin = null;
   }
 
-  /** Runs the queued follow-ups: one gradient pass over the row cards, and for subtitle cards the poster clip or the poster's vertical fade. */
+  /** Runs the queued follow-ups: the unpark pass over the unparked cards, one gradient pass over the row cards, and for subtitle cards the poster clip or the poster's vertical fade. */
   private flushImageChanges(): void {
     // Also reached directly from refreshImageChangesWhileHidden, where a frame may still be pending
     this.cancelImageChangeFrame();
+    const unparkBatch = takeMeasurableCards(
+      this.unparkedCards,
+      this.unparkedCardsWhileHidden
+    );
     const rowBatch = takeMeasurableCards(
       this.imageRowCards,
       this.rowCardsWhileHidden
@@ -2133,7 +2124,16 @@ export class SharedCardRenderer {
       this.imageSubtitleCards,
       this.subtitleCardsWhileHidden
     );
-    if (rowBatch.length > 0) initializeScrollGradientsForCards(rowBatch);
+    // Ahead of the row pass and of the subtitle return, which would otherwise skip it
+    if (unparkBatch.length > 0) this.runUnparkPass(unparkBatch);
+    // The unpark pass already ran its cards' gradient pass
+    const unparked = new Set(unparkBatch);
+    const rowOnlyBatch =
+      unparked.size > 0
+        ? rowBatch.filter((cardEl) => !unparked.has(cardEl))
+        : rowBatch;
+    if (rowOnlyBatch.length > 0)
+      initializeScrollGradientsForCards(rowOnlyBatch);
     if (subtitleBatch.length === 0) return;
     // Decided at the flush, so a card whose view changed while it waited gets the current treatment
     const clipBatch: HTMLElement[] = [];
@@ -2158,13 +2158,91 @@ export class SharedCardRenderer {
   public refreshImageChangesWhileHidden(): void {
     if (
       this.rowCardsWhileHidden.size === 0 &&
-      this.subtitleCardsWhileHidden.size === 0
+      this.subtitleCardsWhileHidden.size === 0 &&
+      this.unparkedCardsWhileHidden.size === 0
     ) {
       return;
     }
     moveConnectedCards(this.rowCardsWhileHidden, this.imageRowCards);
     moveConnectedCards(this.subtitleCardsWhileHidden, this.imageSubtitleCards);
+    moveConnectedCards(this.unparkedCardsWhileHidden, this.unparkedCards);
     this.flushImageChanges();
+  }
+
+  /**
+   * Redoes the measured state of cards whose parked picture just returned: the parked, imageless layout measured them all, and a restored thumbnail or cover can change their content box with the card box unchanged, so no size delivery redoes them. A card whose Icon property image failed takes the same pass (dropFailedIconImage), for the same reason. All reads before all writes: structure, responsive classes, the clamp the poster clip reads, the poster clip, gradients, then one relayout — structure, clamp, clip and gradients in the order both views' updateCardsInPlace run them.
+   */
+  private runUnparkPass(cards: HTMLElement[]): void {
+    for (const cardEl of cards) resyncCardStructure(cardEl);
+
+    // The responsive pass: the size observer delivers only when the card's box changes, and a height-locked Grid card's does not, so a narrow card would never stack its restored thumbnail; and a later hidden delivery would write from the parked 0 width
+    const breakpoint = this.renderContext?.settings.compactBreakpoint ?? 0;
+    const measured: Array<{
+      cardEl: HTMLElement;
+      state: CardSizeState;
+      cardWidth: number;
+      /** Null when the card has no connected thumbnail to stack. */
+      thumbnailWidth: number | null;
+      /** Null when the card is not a clippable poster card. */
+      clipHeight: number | null;
+    }> = [];
+    for (const cardEl of cards) {
+      const state = this.cardSizeStates.get(cardEl);
+      if (!state) continue;
+      if (cardEl.classList.contains(CONTENT_HIDDEN_CLASS)) {
+        // No size read inside a skipped subtree: the reveal re-syncs it, and a later hidden delivery keeps the mark rather than writing from the parked width
+        markStaleResponsiveClasses(cardEl);
+        state.lastThumbnailWidth = null;
+        continue;
+      }
+      measured.push({
+        cardEl,
+        state,
+        cardWidth: cardEl.offsetWidth,
+        thumbnailWidth: state.thumbnailEl?.isConnected
+          ? state.thumbnailEl.offsetWidth
+          : null,
+        clipHeight: isClippablePosterCard(cardEl) ? cardEl.offsetHeight : null,
+      });
+    }
+    for (const { cardEl, state, cardWidth, thumbnailWidth } of measured) {
+      this.writeResponsiveClasses(
+        cardEl,
+        state,
+        cardWidth,
+        thumbnailWidth,
+        breakpoint
+      );
+      if (thumbnailWidth !== null) state.lastThumbnailWidth = thumbnailWidth;
+    }
+
+    // The mount's clamp ran on the parked, full-width layout, and a restored thumbnail or side cover narrows the paragraphs
+    initializeTextPreviewClampForCards(cards);
+
+    // A parked Grid poster was clipped as imageless for a taller content box than the restored poster allows, and its card stays the same size (measured: 328 px either way), so no size delivery redoes the clip
+    const clipCards: HTMLElement[] = [];
+    const resetCards: HTMLElement[] = [];
+    for (const cardEl of cards) {
+      if (!cardEl.classList.contains('image-format-poster')) continue;
+      if (isClippablePosterCard(cardEl)) {
+        clipCards.push(cardEl);
+      } else if (!cardEl.classList.contains(CONTENT_HIDDEN_CLASS)) {
+        // Not a hidden card: the reset re-measures paragraphs, a read inside a skipped subtree, and its clamp record redoes them at reveal
+        resetCards.push(cardEl);
+      }
+    }
+    if (clipCards.length > 0) clipPosterStaticOverflowBatch(clipCards);
+    if (resetCards.length > 0) resetPosterClipping(resetCards);
+    for (const { state, cardWidth, clipHeight } of measured) {
+      if (clipHeight === null) continue;
+      state.lastClipWidth = cardWidth;
+      state.lastClipHeight = clipHeight;
+    }
+
+    // A Masonry side cover narrows the content at unpark with the card width unchanged, leaving stale gradient and truncation classes
+    initializeScrollGradientsForCards(cards);
+
+    this.updateLayoutRef.current?.('picture-unpark');
   }
 
   /** Abort all rerender controllers for a card (property, subtitle, URL button) */
@@ -2245,15 +2323,16 @@ export class SharedCardRenderer {
         const embed = container.createSpan({ cls: 'internal-embed' });
         embed.dataset.src = link.url;
         embed.setText(link.caption);
-        embed.addEventListener(
-          'click',
+        addOpenPressListener(
+          embed,
           (e) => {
             e.preventDefault();
             e.stopPropagation();
-            const newLeaf = e.metaKey || e.ctrlKey;
+            // Mod reads as a bare new tab here, never Keymap.isModEvent's split or window, so the middle button is named outright
+            const newLeaf = e.button === 1 || e.metaKey || e.ctrlKey;
             void this.app.workspace.openLinkText(link.url, '', newLeaf);
           },
-          { signal }
+          signal
         );
         return;
       }
@@ -2275,15 +2354,16 @@ export class SharedCardRenderer {
       ) {
         el.classList.add('is-unresolved');
       }
-      el.addEventListener(
-        'click',
+      addOpenPressListener(
+        el,
         (e) => {
           e.preventDefault();
           e.stopPropagation();
-          const newLeaf = e.metaKey || e.ctrlKey;
+          // Mod reads as a bare new tab here, never Keymap.isModEvent's split or window, so the middle button is named outright
+          const newLeaf = e.button === 1 || e.metaKey || e.ctrlKey;
           void this.app.workspace.openLinkText(link.url, '', newLeaf);
         },
-        { signal }
+        signal
       );
       el.addEventListener(
         'dragstart',
@@ -2330,56 +2410,37 @@ export class SharedCardRenderer {
       return;
     }
 
-    // External link
-    if (link.isEmbed) {
-      // Embedded external link (image)
-      // draggable: 'false' does not suppress WebKit's long-press image drag — it
-      // retargets it to the nearest draggable ancestor, which is the card or the
-      // link wrapping this image. That retargeting IS the fix: the gesture then
-      // produces the card or link drag the user expects instead of a bare image
-      // payload. Every <img> the plugin creates carries it for this reason.
-      const img = appendImage(container, link.url, {
-        cls: 'external-embed',
-        attr: { alt: link.caption, draggable: 'false' },
-      });
-      img.addEventListener(
-        'click',
-        (e) => {
-          e.stopPropagation();
-        },
-        { signal }
-      );
-      img.addEventListener(
-        'error',
-        () => {
-          if (signal?.aborted) return; // Guard against race with cleanup
-          img.addClass('dynamic-views-hidden');
-        },
-        { signal, once: true }
-      );
-      return;
-    }
-    // Regular external link
+    // External link. A Markdown image embed renders as this same link, captioned with its caption or else its URL: in rows, list items and the subtitle, only image() and icon() values draw pictures.
+    this.renderExternalLink(container, link, sourcePath, signal);
+  }
+
+  /** A plain external link: opens the URL on click, drags as a Markdown link, and opens the source note's menu with the URL. */
+  private renderExternalLink(
+    container: HTMLElement,
+    link: ParsedLink,
+    sourcePath: string,
+    signal?: AbortSignal
+  ): void {
     const el = container.createEl('a', {
       cls: 'external-link',
       text: link.caption,
       href: link.url,
     });
     el.tabIndex = -1;
-    // target/rel no longer decide whether the URL opens in a tab — the click
-    // handler already resolves the pane via resolveUrlPaneType.
-    // Kept for the middle-click and context-menu opens the handler never sees.
+    // target/rel do not decide whether the URL opens in a tab — the click
+    // and middle-click handler resolves the pane via resolveUrlPaneType.
+    // Set for the context-menu opens the handler never sees.
     if (link.isWebUrl) {
       el.target = '_blank';
       el.rel = 'noopener noreferrer';
     }
-    el.addEventListener(
-      'click',
+    addOpenPressListener(
+      el,
       (e) => {
         e.stopPropagation();
         this.openWebUrlFromClick(e, link.url, el);
       },
-      { signal }
+      signal
     );
     el.addEventListener(
       'dragstart',
@@ -2433,11 +2494,11 @@ export class SharedCardRenderer {
       // the view, which replaces the focus container, so a later read would
       // release the hold on the NEW container and leave this one's to its timer.
       const container = keyboardNav.containerRef.current;
-      keyboardNav.onCardDeleteRequested?.(card.path);
+      keyboardNav.onCardDeleteRequested(card.path);
       holdKeyboardNavAcrossDelete(container);
       setCardRingHeld(cardEl, true);
       const abandonDelete = () => {
-        keyboardNav.onCardDeleteRequested?.(null);
+        keyboardNav.onCardDeleteRequested(null);
         releaseKeyboardNavHold(container);
         // Obsidian's Modal normally refocuses the card itself as it closes, so
         // this only covers a path where nothing did.
@@ -2462,7 +2523,7 @@ export class SharedCardRenderer {
           // own focusout deactivate nav before it lands.
           // Completion only starts the hold's ceiling.
           lapseKeyboardNavHold(container);
-          keyboardNav.onCardDeleteSettled?.(card.path);
+          keyboardNav.onCardDeleteSettled(card.path);
         },
         () => {
           abandonDelete();
@@ -2493,26 +2554,7 @@ export class SharedCardRenderer {
     card: CardData,
     entry: BasesEntry,
     settings: ResolvedSettings,
-    keyboardNav?: {
-      index: number;
-      focusableCardIndex: number;
-      containerRef: { current: HTMLElement | null };
-      /** A card took focus. Hands over the element with the index it rendered at, because a group collapse renumbers items after a card's closure captured `index`, so the view reads the current index off its own item. */
-      onFocusChange?: (cardEl: HTMLElement, renderedIndex: number) => void;
-      onHoverStart?: (el: HTMLElement) => void;
-      onHoverEnd?: () => void;
-      getVirtualRects?: () => readonly VirtualCardRect[];
-      onMountItem?: (index: number) => HTMLElement | null;
-      /** A delete has been requested for this path, or null when one was
-       *  abandoned. Path rather than index: an index captured in a card closure
-       *  goes stale, and a path is unique across the view's items — one file
-       *  cannot occupy two groups, even under a list-valued groupBy. */
-      onCardDeleteRequested?: (path: string | null) => void;
-      /** The file has left the index, so the record is the next render's to
-       *  consume. Separate from the request because the view owns the record and
-       *  this options object is the renderer's only channel to it. */
-      onCardDeleteSettled?: (path: string) => void;
-    },
+    keyboardNav?: CardKeyboardNav,
     renderOptions?: {
       skipImageFade?: boolean;
     }
@@ -2571,7 +2613,7 @@ export class SharedCardRenderer {
       applyCardColorOverrides(cardEl, card.colorOverrides);
     }
 
-    // A color, icon or emoji poster is a poster: it hides its content behind
+    // A color, icon or text poster is a poster: it hides its content behind
     // the same reveal an image poster does.
     // hasCardImage is the one definition of a card having an image, so an empty URL list counts as none here as it does everywhere else
     const isPosterClickReveal =
@@ -2601,22 +2643,19 @@ export class SharedCardRenderer {
     let cardScope: Scope | null = null;
     if (keyboardNav) {
       cardEl.tabIndex = -1;
-      // focusState.cardIndex only seeds a card mounting while no mounted card carries the stop, or a stand-in does: the stop otherwise follows focus
-      if (keyboardNav.index === keyboardNav.focusableCardIndex) {
-        if (this.tabStopIsStandIn || !this.tabStopCard?.isConnected) {
-          this.moveTabStop(cardEl, false);
-        }
-      } else if (!this.tabStopCard?.isConnected) {
-        // The last-focused card is not mounted, so this one carries the stop until it is, and Tab can still enter the view
-        this.moveTabStop(cardEl, true);
+      // A mount takes the stop only while no mounted card carries it, so Tab can still enter the view, or when it rebuilds the card that just handed it off; where the stop should sit is the view's call, made where the pane's visible cards settle
+      if (
+        card.path === this.tabStopHandOffPath ||
+        !this.tabStopCard?.isConnected
+      ) {
+        this.moveTabStop(cardEl);
       }
 
-      // Update focus state and push scope when card receives focus
       cardEl.addEventListener(
         'focus',
         () => {
-          this.moveTabStop(cardEl, false);
-          keyboardNav.onFocusChange?.(cardEl, keyboardNav.index);
+          this.moveTabStop(cardEl);
+          keyboardNav.onFocusChange(card.path);
           cardScope ??= this.buildCardKeyScope(card, cardEl, keyboardNav);
           // Pop previous scope if exists and different (handles rapid focus switching)
           if (this.activeScope && this.activeScope !== cardScope) {
@@ -2628,11 +2667,9 @@ export class SharedCardRenderer {
         { signal }
       );
 
-      // Pop scope when card loses focus
       cardEl.addEventListener(
         'blur',
         () => {
-          // Only pop if this card's scope is the active one
           if (this.activeScope === cardScope) {
             this.app.keymap.popScope(cardScope!);
             this.activeScope = null;
@@ -2641,7 +2678,6 @@ export class SharedCardRenderer {
         { signal }
       );
 
-      // Handle keyboard events (Enter/Space, arrows, Escape)
       cardEl.addEventListener(
         'keydown',
         (e) => {
@@ -2664,13 +2700,14 @@ export class SharedCardRenderer {
             // preview set to require Mod, holding it is itself what summons a
             // preview under the parked pointer.
             this.handleNavKeyPreview(e, cardEl);
-            // Arrow key navigation
             e.preventDefault();
             const container = keyboardNav.containerRef.current;
-            if (container?.isConnected) {
+            const navigation = container?.isConnected
+              ? keyboardNav.getArrowNavigationInputs(cardEl, keyboardNav.index)
+              : null;
+            if (container && navigation) {
               handleArrowNavigation(
                 e,
-                cardEl,
                 // The target's own focus listener reports its index and moves the tab stop
                 (targetCard) => {
                   setKeyboardNavActive(container, true);
@@ -2684,13 +2721,10 @@ export class SharedCardRenderer {
                     void this.openWhileNavigating(targetCard);
                   }
                 },
-                // Both views supply both hooks; without them there is nothing to navigate
-                keyboardNav.getVirtualRects?.() ?? [],
-                keyboardNav.onMountItem ?? (() => null)
+                navigation
               );
             }
           } else if (e.key === 'Escape') {
-            // Exit keyboard nav mode and unfocus card
             const container = keyboardNav.containerRef.current;
             if (container?.isConnected) {
               setKeyboardNavActive(container, false);
@@ -2700,11 +2734,9 @@ export class SharedCardRenderer {
         },
         { signal }
       );
-    }
 
-    // Exit keyboard nav mode on mouse click (focus via mouse, not keyboard)
-    // Use capture phase so this fires before child element stopPropagation
-    if (keyboardNav?.containerRef) {
+      // Exit keyboard nav mode on mouse click (focus via mouse, not keyboard)
+      // Use capture phase so this fires before child element stopPropagation
       cardEl.addEventListener(
         'mousedown',
         () => {
@@ -2718,8 +2750,8 @@ export class SharedCardRenderer {
     }
 
     // Handle card click to open file
-    cardEl.addEventListener(
-      'click',
+    addOpenPressListener(
+      cardEl,
       (e) => {
         // A disabled image viewer's trigger leaves an image click unstopped for this handler, so the stop that keeps third-party plugins (e.g., Image Toolkit) off image clicks happens here, ahead of every guard that returns
         if (
@@ -2746,8 +2778,11 @@ export class SharedCardRenderer {
           return;
         }
 
-        // Card-level click-to-open: mobile except poster cards with images (poster with image uses tap-to-reveal)
-        if (!effectiveOpenOnTitle && !isPosterClickReveal) {
+        // Card-level click-to-open: mobile except poster cards with images (poster with image uses tap-to-reveal). A poster card holding no .card-poster, its picture failed or parked until proven, has nothing to reveal and opens like any card.
+        if (
+          !effectiveOpenOnTitle &&
+          (!isPosterClickReveal || !cardEl.querySelector('.card-poster'))
+        ) {
           // A drag-select over card text ends in a click on release. Opening the
           // file would throw the selection away — same guard as
           // handlePosterTapReveal, which the poster path takes instead.
@@ -2765,8 +2800,10 @@ export class SharedCardRenderer {
             target.classList.contains('path-separator');
           const isImage = target.tagName === 'IMG';
           const isZoomEnabled = !settings.disableImageViewer;
+          // Only a primary click on an image belongs to the image viewer; a middle click opens the note like the rest of the card, as on a native Cards cover
+          const isViewerClick = isImage && isZoomEnabled && e.button === 0;
 
-          if (!isLink && !isPathSegment && !(isImage && isZoomEnabled)) {
+          if (!isLink && !isPathSegment && !isViewerClick) {
             const paneType = Keymap.isModEvent(e);
             const file = this.app.vault.getAbstractFileByPath(card.path);
             if (file instanceof TFile) {
@@ -2775,30 +2812,18 @@ export class SharedCardRenderer {
           }
         }
       },
-      { signal }
+      signal
     );
 
     // Card-level hover intent: gates cursor, link hover effects, and keyboard nav.
     // canHoverInput, not canHover: an Apple Pencil hovers on iPad while `any-hover` stays false, and this gate is what left it with no hover state at all.
+    // Wired before the poster reveal, the multi-image preload and the Slide wheel below subscribe to it: a subscription made before the card's intent exists is dropped.
     if (context.canHoverInput) {
-      setupHoverIntent(
+      setupCardHoverIntent(
         cardEl,
-        () => {
-          // The hover source publishes interact-hover, the hover-only half of
-          // interact. setupHoverIntent filters every event through
-          // isHoverPointer, so reaching here proves the input was a mouse or a
-          // pen in hover range — never a finger. Image zoom keys on that class
-          // so the gate is the input that produced the event, not the device: a
-          // tablet with a trackpad still zooms, and a finger on that same tablet
-          // does not, because the press source never claims 'hover'.
-          setInteractSource(cardEl, 'hover', true);
-          keyboardNav?.onHoverStart?.(cardEl);
-        },
-        () => {
-          // Image viewer overlay triggers pointerleave — keep hover state
-          if (cardEl.classList.contains('viewer-active')) return;
-          setInteractSource(cardEl, 'hover', false);
-          keyboardNav?.onHoverEnd?.();
+        {
+          onStart: () => keyboardNav?.onHoverStart?.(cardEl),
+          onEnd: () => keyboardNav?.onHoverEnd?.(),
         },
         signal
       );
@@ -2816,31 +2841,38 @@ export class SharedCardRenderer {
       // Open-on-title on mobile: only the title opens the file, so a tap on the
       // rest of the card must not light the card up as if it were actionable.
       // Matches the dead-zone click handler's target — the whole .card-title,
-      // not just the link, since that is the mobile tap region.
+      // not just the link, since that is the mobile tap region. The URL button
+      // is actionable too: without it here its press never set interact and its
+      // touch background never showed. Accepting it gives the card the same
+      // card-level effects a title press does (border step, image dim lift,
+      // over-image link dims), which is intended.
       effectiveOpenOnTitle && this.app.isMobile
-        ? (e) => Boolean((e.target as HTMLElement)?.closest?.('.card-title'))
+        ? (e) =>
+            Boolean(
+              (e.target as HTMLElement)?.closest?.(
+                `.card-title, ${URL_ICON_SELECTOR}`
+              )
+            )
         : undefined
     );
 
     // Poster hover intent: require mousemove before activating (ignores scroll-triggered hovers)
     // Gates content reveal (via CSS) and scroll access on desktop.
+    // (hover: hover) implies the card-level canHoverInput gate, so the card's intent is always wired to subscribe to here.
     if (isPoster && settings.interactToShowDetails && context.canPrimaryHover) {
-      setupHoverIntent(
-        cardEl,
-        () => {
+      subscribeCardHoverIntent(cardEl, {
+        onActivate: () => {
           cardEl
             .closest('.dynamic-views')
             ?.querySelector('.card.poster-hover-active')
             ?.classList.remove('poster-hover-active');
           cardEl.classList.add('poster-hover-active');
         },
-        () => {
-          if (cardEl.classList.contains('viewer-active')) return;
+        onDeactivate: () => {
           cardEl.classList.remove('poster-hover-active');
           resetPosterScroll(cardEl);
         },
-        signal
-      );
+      });
     }
 
     // Handle hover for page preview (only on card when open-on-title is off)
@@ -2983,8 +3015,8 @@ export class SharedCardRenderer {
               e.clientY <= r.bottom
           );
 
-        link.addEventListener(
-          'click',
+        addOpenPressListener(
+          link,
           (e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -3005,7 +3037,7 @@ export class SharedCardRenderer {
               paneType || false
             );
           },
-          { signal }
+          signal
         );
 
         // Page preview on hover — skip when card handler already covers it
@@ -3157,8 +3189,8 @@ export class SharedCardRenderer {
         // Mobile only — fat-finger tap targets. Desktop uses precise link clicks.
         // Only for open-on-title — in press mode, only the link itself is clickable.
         if (effectiveOpenOnTitle && this.app.isMobile) {
-          titleEl.addEventListener(
-            'click',
+          addOpenPressListener(
+            titleEl,
             (e) => {
               // Suppress context-menu / long-touch click — see touchDownTime setup
               if (Date.now() - lastContextMenuTime < CONTEXT_MENU_SUPPRESS_MS)
@@ -3178,7 +3210,7 @@ export class SharedCardRenderer {
                 );
               }
             },
-            { signal }
+            signal
           );
 
           titleEl.addEventListener(
@@ -3237,6 +3269,8 @@ export class SharedCardRenderer {
       )
     );
     forgetBrokenUrls(imageUrls);
+    // The reserve too, so a picture that failed refilling a slot is tried again on this draw
+    if (card.reserveImageUrls) forgetBrokenUrls(card.reserveImageUrls);
     const hasImage = imageUrls.length > 0;
 
     // An image outranks every stand-in; resolveImageStandIn orders the three among themselves
@@ -3244,7 +3278,7 @@ export class SharedCardRenderer {
     // The image box holds something: an image or a stand-in
     const hasImageSurface = hasImage || standIn !== null;
 
-    // A color, icon or emoji block reserves exactly the box an image would, but
+    // A color, icon or text block reserves exactly the box an image would, but
     // nothing ever loads to measure, so the ratio has to be declared up front or
     // the two dynamic-height rules — Grid cover-bottom and Masonry contain —
     // collapse the card to zero. Written as a var() reference rather than a
@@ -3255,13 +3289,13 @@ export class SharedCardRenderer {
       setKnownAspectRatio(cardEl, 'var(--dynamic-views-image-aspect-ratio)');
     }
 
-    // Card-level twins of the .image-icon and .image-emoji surface markers. The
+    // Card-level twins of the .image-icon and .image-text surface markers. The
     // poster's forced-tint text overrides in card/_poster.scss key on the card
     // class alone, and the poster tints neither surface — so they have to be
-    // able to exclude both, and :has() is barred on card-quantity selectors. An html value draws text on the .image-emoji surface, so it
+    // able to exclude both, and :has() is barred on card-quantity selectors. An html value draws text on the .image-text surface, so it
     // carries the text class.
     cardEl.classList.toggle('has-image-icon', standIn?.kind === 'icon');
-    cardEl.classList.toggle('has-image-emoji', isTextStandIn(standIn));
+    cardEl.classList.toggle('has-image-text', isTextStandIn(standIn));
 
     // Check if a subtitle will be rendered — hasTitle is resolved further up,
     // where renderTitleContent needs it.
@@ -3277,85 +3311,52 @@ export class SharedCardRenderer {
         cardEl,
         imageUrls,
         settings,
-        effectiveOpenOnTitle,
         card,
         signal,
         standIn
       );
     }
 
-    // Universal content wrapper: header + body
+    // Universal content wrapper: lead + header + body
     const cardContent = cardEl.createDiv('card-content');
 
-    // A poster card with an image pins its URL button to the card's top-right
-    // corner instead of leaving it in the header, matching where a cover card puts
-    // it. The button has to leave the header to get there: .card-content carries
-    // the reveal slide's transform, and a transformed element is the containing
-    // block for its absolutely positioned descendants, so nothing inside it can
-    // reach the card corner. See card/_url-button.scss.
-    const pinsUrlButtonToCard =
-      format === 'poster' &&
-      hasImageSurface &&
-      settings.imageDisplayMode === 'fade';
-    const urlButtonValue =
-      card.hasValidUrl && card.urlValue ? card.urlValue : null;
-    // Exactly one of these is ever non-null, so each createUrlIcon() call site
-    // below carries its whole condition in the value it reads.
-    const inTitleAreaUrlValue = pinsUrlButtonToCard ? null : urlButtonValue;
-    const pinnedUrlValue = pinsUrlButtonToCard ? urlButtonValue : null;
-
-    // Title, Subtitle, and URL button — always wrapped in card-title-area, and
-    // it always goes in card-content: poster scrolls the title area with the
-    // content, since card-content is the scroll container.
-    // PLANNED: the URL button is to leave .card-title-area entirely. The third arm
-    // below is the only reason a titleless card has a title area at all, and that
-    // area is what puts the gutter glyph's host on .card-body instead of
-    // .card-content — see resolveMarkerHost() and card/_url-button.scss.
+    // Title and subtitle — always wrapped in card-title-area, and it always goes
+    // in card-content: poster scrolls the title area with the content, since
+    // card-content is the scroll container.
     const createTitleArea = (parent: HTMLElement): void => {
-      if (!(hasTitle || hasSubtitle || inTitleAreaUrlValue)) return;
+      if (!(hasTitle || hasSubtitle)) return;
 
       const titleAreaEl = parent.createDiv('card-title-area');
 
       // A real .card-title-block, not a modifier on the title area: its column
       // flex stacks the marker row, the title and the subtitle without a spacing
-      // rule of its own. It also precedes the URL button, so the title area's
-      // space-between puts the markers left and the button right.
-      if (hasTitle || hasSubtitle) {
-        const groupEl = titleAreaEl.createDiv('card-title-block');
+      // rule of its own.
+      const groupEl = titleAreaEl.createDiv('card-title-block');
 
-        if (hasTitle) {
-          const titleEl = groupEl.createDiv('card-title');
-          titleEl.tabIndex = -1;
-          renderTitleContent(titleEl);
-        }
-
-        if (hasSubtitle) {
-          const subtitleEl = groupEl.createDiv('card-subtitle');
-          subtitleEl.tabIndex = -1;
-          this.renderSubtitleContent(
-            subtitleEl,
-            card,
-            settings,
-            context,
-            signal
-          );
-        }
+      if (hasTitle) {
+        const titleEl = groupEl.createDiv('card-title');
+        titleEl.tabIndex = -1;
+        renderTitleContent(titleEl);
       }
 
-      if (inTitleAreaUrlValue) {
-        this.createUrlIcon(titleAreaEl, inTitleAreaUrlValue, card.path, signal);
+      if (hasSubtitle) {
+        const subtitleEl = groupEl.createDiv('card-subtitle');
+        subtitleEl.tabIndex = -1;
+        this.renderSubtitleContent(subtitleEl, card, settings, context, signal);
       }
     };
+
+    // The rows above the title in the Properties menu, and the text preview when it is one of them, render above it. Built before the title area so it precedes it in .card-content.
+    const leadEl = leadNeeded(card, settings, context)
+      ? cardContent.createDiv('card-lead')
+      : null;
 
     // Title area in card-content (before body) — all formats
     createTitleArea(cardContent);
 
-    // Pinned button, parented to .card rather than to the title area. Created
-    // outside createTitleArea() on purpose: a poster card with a URL but no title
-    // or subtitle has nothing to put in one, and building an empty one just to
-    // hold the button would leave a flex gap.
-    if (pinnedUrlValue) {
-      this.createUrlIcon(cardEl, pinnedUrlValue, card.path, signal);
+    // The URL button, parented to .card and pinned to its top-right corner in every format, so it never moves with the title. Not inside .card-content: a poster's .card-content carries the reveal slide's transform, and a transformed element is the containing block for its absolutely positioned descendants, so nothing inside it can reach the card corner. See card/_url-button.scss.
+    if (card.hasValidUrl && card.urlValue) {
+      this.createUrlIcon(cardEl, card.urlValue, card.path, signal);
     }
 
     // Make card draggable when open-on-title is off
@@ -3367,12 +3368,13 @@ export class SharedCardRenderer {
     if (format === 'poster' && hasImage) {
       const bgWrapper = cardEl.createDiv('card-poster');
       cardEl.classList.add('has-poster');
-      // draggable: 'false' retargets the WebKit long-press drag — see the
-      // external-embed img in renderLink().
-      const img = appendImage(bgWrapper, imageUrls[0], {
+      // draggable: 'false' retargets the WebKit long-press drag to the nearest draggable ancestor, so the card lifts rather than a bare image (odkb/ios-webkit-quirks.md, "Long-press image drag retargets on `draggable="false"`").
+      const img = bgWrapper.createEl('img', {
         attr: { alt: '', draggable: 'false' },
       });
-      // Real DOM gradient overlay (replaces ::after pseudo-element).
+      // Appended before its source, as appendImage does, and through the frame record, so a YouTube thumbnail starts at its first rung not known missing and steps down past a missing one
+      assignFrame(img, imageUrls[0]);
+      // Real DOM gradient overlay (not an ::after pseudo-element).
       // ::after forces WebKit to create a separate compositor layer on fresh DOM
       // insertion, causing 1-3 frame blank flash on virtual scroll remount.
       // A real element in the initial render tree avoids async layer creation.
@@ -3381,6 +3383,7 @@ export class SharedCardRenderer {
         signal,
         onLayoutUpdate: this.imageLayoutCallback,
         onFailed: () => resyncCardStructure(cardEl),
+        refill: createReserveRefill(card.reserveImageUrls),
       });
     }
 
@@ -3401,15 +3404,17 @@ export class SharedCardRenderer {
     if (format === 'backdrop' && hasImage) {
       const bgWrapper = cardEl.createDiv('card-backdrop');
       cardEl.classList.add('has-backdrop');
-      // draggable: 'false' retargets the WebKit long-press drag — see the
-      // external-embed img in renderLink().
-      const img = appendImage(bgWrapper, imageUrls[0], {
+      // draggable: 'false' retargets the WebKit long-press drag to the nearest draggable ancestor, so the card lifts rather than a bare image (odkb/ios-webkit-quirks.md, "Long-press image drag retargets on `draggable="false"`").
+      const img = bgWrapper.createEl('img', {
         attr: { alt: '', draggable: 'false' },
       });
+      // See the poster branch
+      assignFrame(img, imageUrls[0]);
       setupBackdropImageLoader(img, cardEl, imageUrls, {
         signal,
         onLayoutUpdate: this.imageLayoutCallback,
         onFailed: () => resyncCardStructure(cardEl),
+        refill: createReserveRefill(card.reserveImageUrls),
       });
     }
 
@@ -3427,8 +3432,8 @@ export class SharedCardRenderer {
       setupVerticalScrollGradient(cardContent, signal);
     }
 
-    // Properties - 4-field rendering with 2-set layout (creates top/bottom containers)
-    this.renderProperties(bodyEl, card, settings, signal);
+    // Properties - 4-field rendering with 2-set layout (creates top/bottom containers in the lead and the body)
+    this.renderProperties(leadEl, bodyEl, card, settings, signal);
 
     // Determine if card-previews will have children
     const hasTextPreview = card.textPreview;
@@ -3436,17 +3441,23 @@ export class SharedCardRenderer {
     // Only show thumbnail placeholder when an image source is configured
     const showThumbnail =
       isThumbnailFormat && (hasImageSurface || hasImageSource);
+    const previewsHostEl = previewsHostFor(
+      leadEl,
+      bodyEl,
+      card.titleRow,
+      textPreviewIndexOf(card, settings)
+    );
 
     // Only create card-previews if it will have children
     let previewsEl: HTMLElement | null = null;
     if (hasTextPreview || showThumbnail) {
-      // Insert before .card-properties-bottom if it exists (DOM order: top → previews → bottom)
-      const bottomProps = bodyEl.querySelector('.card-properties-bottom');
-      previewsEl = bodyEl.createDiv('card-previews');
+      // Insert before the host's own .card-properties-bottom if it exists (DOM order: top → previews → bottom)
+      const bottomProps = previewsHostEl.querySelector(
+        ':scope > .card-properties-bottom'
+      );
+      previewsEl = previewsHostEl.createDiv('card-previews');
       if (bottomProps) {
-        bodyEl.insertBefore(previewsEl, bottomProps);
-      } else {
-        bodyEl.appendChild(previewsEl);
+        previewsHostEl.insertBefore(previewsEl, bottomProps);
       }
 
       if (hasTextPreview && card.textPreview) {
@@ -3456,7 +3467,7 @@ export class SharedCardRenderer {
         setTextPreviewContent(previewDiv, card.textPreview);
       }
 
-      // Thumbnail (all positions now inside card-previews)
+      // Thumbnail (inside card-previews in every position)
       if (showThumbnail) {
         if (hasImage) {
           const imageEl = previewsEl.createDiv('card-thumbnail');
@@ -3468,17 +3479,14 @@ export class SharedCardRenderer {
             imageUrls,
             'thumbnail',
             settings,
-            effectiveOpenOnTitle,
             cardEl,
             signal,
-            isScrubbable ? imageUrls.slice(0, MAX_MULTI_IMAGES) : null
+            isScrubbable ? imageUrls.slice(0, MAX_MULTI_IMAGES) : null,
+            createReserveRefill(card.reserveImageUrls)
           );
 
-          // Multi-image indicator for scrubbable thumbnails.
-          if (isScrubbable) {
-            const indicator = imageEl.createDiv('thumbnail-indicator');
-            setIcon(indicator, 'lucide-copy');
-          }
+          if (isScrubbable)
+            createMultiImageIcon(imageEl, 'thumbnail-indicator');
         } else if (standIn) {
           buildImageStandIn(previewsEl, 'card-thumbnail', standIn, this.app);
         } else {
@@ -3506,7 +3514,6 @@ export class SharedCardRenderer {
         cardEl,
         imageUrls,
         settings,
-        effectiveOpenOnTitle,
         card,
         signal,
         standIn
@@ -3514,8 +3521,8 @@ export class SharedCardRenderer {
     }
 
     // Built here rather than inside createTitleArea, for two reasons that both
-    // point this way. It has to run after .card-body is populated: `Left` picks
-    // its host from whether that body holds anything.
+    // point this way. The body is in place by now, so a `Left` row lands after it and .card-body stays .card-content's first child.
+    // The lead is in place too, so a `Top` row on a card with one finds it and goes ahead of it.
     // And routing it through ensureMarkerRow keeps createTitleArea from becoming a
     // second authority on placement — the helper raises only the ancestry its
     // position needs, so a glyph-only card never gains the empty title area and
@@ -3541,8 +3548,9 @@ export class SharedCardRenderer {
     const needsThumbnailStacking =
       format === 'thumbnail' && (position === 'left' || position === 'right');
 
+    // Read from the previews' host: a lead-hosted thumbnail is never found in the body, and a stack would then insert it before a previews box the body does not hold
     const thumbnailEl = needsThumbnailStacking
-      ? bodyEl.querySelector<HTMLElement>(
+      ? previewsHostEl.querySelector<HTMLElement>(
           '.card-thumbnail, .card-thumbnail-placeholder'
         )
       : null;
@@ -3554,15 +3562,21 @@ export class SharedCardRenderer {
       signal,
       thumbnailEl,
       previewsEl,
-      bodyEl,
+      hostEl: previewsHostEl,
       canMoveThumbnail,
-      // Thumbnail starts inside previews; stacking moves it to a sibling of previews in card-body
-      isStacked: canMoveThumbnail && thumbnailEl?.parentElement === bodyEl,
+      // Thumbnail starts inside previews; stacking moves it to a sibling of previews in their host
+      isStacked:
+        canMoveThumbnail && thumbnailEl?.parentElement === previewsHostEl,
       lastClipWidth: 0,
       lastClipHeight: 0,
       lastObservedInlineSize: null,
       lastThumbnailWidth: null,
     });
+
+    // After the size state is captured, so it holds the real .card-thumbnail: in the holder it stays connected and reads 0 wide, which decides no stacking, as a placeholder does. The imageless structure changes what the structural classes derive from.
+    if (parkCardPictureIfUnproven(cardEl, signal, this.queueUnparkedCard)) {
+      syncStructuralClasses(cardEl, bodyEl);
+    }
 
     // Per-card cleanup for individual teardown (virtual scrolling)
     // All operations are idempotent — safe if batch cleanup() also runs
@@ -3696,7 +3710,7 @@ export class SharedCardRenderer {
       );
     }
 
-    // Re-clip poster content whose card size changed. isClippablePosterCard limits imageless cards to Grid, where aspect-ratio constrains their height — a Masonry one's height is free, and there the clipper hid the URL button for the 4px its border box legitimately overhangs the header.
+    // Re-clip poster content whose card size changed. isClippablePosterCard limits imageless cards to Grid, where aspect-ratio constrains their height — a Masonry one's height is free, so there is no box to clip it to.
     const clipCards: HTMLElement[] = [];
     for (const { cardEl, state, cardWidth, clipHeight } of resized) {
       if (clipHeight === null) continue;
@@ -3740,10 +3754,10 @@ export class SharedCardRenderer {
         cardWidth < thumbnailWidth * THUMBNAIL_STACK_MULTIPLIER;
 
       if (state.canMoveThumbnail && previewsEl) {
-        // Cards with text preview: move thumbnail between card-previews and card-body
+        // Cards with text preview: move thumbnail between card-previews and its host
         if (shouldStack && !state.isStacked) {
           if (cardEl.classList.contains('card-thumbnail-left')) {
-            state.bodyEl.insertBefore(thumbnailEl, previewsEl);
+            state.hostEl.insertBefore(thumbnailEl, previewsEl);
           } else {
             previewsEl.after(thumbnailEl);
           }
@@ -3784,8 +3798,6 @@ export class SharedCardRenderer {
     cardEl: HTMLElement,
     imageUrls: string[],
     settings: ResolvedSettings,
-    /** renderCard's title-aware open mode — see renderImage. */
-    effectiveOpenOnTitle: boolean,
     card: CardData,
     signal: AbortSignal,
     /** What fills the cover in place of an image — the cover then has no embed, no img and none of the affordances those carry. */
@@ -3813,6 +3825,8 @@ export class SharedCardRenderer {
         isMulti &&
         (this.app.isMobile || settings.coverNavigationMode === 'scrub');
       const shouldShowSlideCover = isMulti && !shouldScrub;
+      // One per surface, so every site that refills this cover's slots shares one bound
+      const refill = createReserveRefill(card.reserveImageUrls);
 
       if (shouldShowSlideCover) {
         const slideCoverEl = coverWrapper.createDiv(
@@ -3822,9 +3836,8 @@ export class SharedCardRenderer {
           slideCoverEl,
           frameUrls,
           settings,
-          effectiveOpenOnTitle,
-          card.path,
-          signal
+          signal,
+          refill
         );
       } else {
         const imageEl = coverWrapper.createDiv('card-cover');
@@ -3833,15 +3846,12 @@ export class SharedCardRenderer {
           imageUrls,
           'cover',
           settings,
-          effectiveOpenOnTitle,
           cardEl,
           signal,
-          shouldScrub ? frameUrls : null
+          shouldScrub ? frameUrls : null,
+          refill
         );
-        if (shouldScrub) {
-          const iconEl = imageEl.createDiv('multi-image-icon');
-          setIcon(iconEl, 'lucide-copy');
-        }
+        if (shouldScrub) createMultiImageIcon(imageEl, 'multi-image-icon');
       }
     } else {
       cardEl.classList.add(
@@ -3852,85 +3862,112 @@ export class SharedCardRenderer {
     }
   }
 
-  /** Renders a Slide cover over several images: two stacked images swapped by keyframe animations. */
-  private renderSlideCover(
-    slideCoverEl: HTMLElement,
-    imageUrls: string[],
+  /** A card image's embed with the image viewer trigger wired onto it, and its first image, showing `firstUrl`. The one build every cover and thumbnail image goes through, Slide and scrub frames included. */
+  private createImageEmbed(
+    parentEl: HTMLElement,
+    firstUrl: string,
     settings: ResolvedSettings,
-    /** renderCard's title-aware open mode — see renderImage. */
-    effectiveOpenOnTitle: boolean,
-    cardPath: string,
-    /** The card's own signal, so the Slide cover comes down with its card as a scrub surface does, and the renderer keeps nothing per Slide cover for an unmounted card. */
-    signal: AbortSignal
-  ): void {
-    const cardEl = slideCoverEl.closest<HTMLElement>('.card');
-    if (!cardEl) return;
-    const context = this.renderContextFor(settings, cardEl);
-
-    // Create image embed with two stacked images
-    const imageEmbedContainer = slideCoverEl.createDiv(
-      'dynamic-views-image-embed'
-    );
+    signal: AbortSignal,
+    imgCls?: string[]
+  ): { embedEl: HTMLElement; imgEl: HTMLImageElement } {
+    const embedEl = parentEl.createDiv('dynamic-views-image-embed');
 
     // Capture phase, so no handler below the embed can hide the press the image viewer's cursor seed depends on
-    imageEmbedContainer.addEventListener(
+    embedEl.addEventListener(
       'pointerdown',
-      (e) => noteImageViewerTriggerPress(imageEmbedContainer, e),
+      (e) => noteImageViewerTriggerPress(embedEl, e),
       { capture: true, signal }
     );
 
-    // Add zoom handler
-    imageEmbedContainer.addEventListener(
+    embedEl.addEventListener(
       'click',
       (e) => {
         handleImageViewerTrigger(
           e,
-          cardPath,
           this.app,
-          this.viewerCleanupFns,
-          this.viewerClones,
-          effectiveOpenOnTitle,
+          this.viewerHost,
           settings.disableImageViewer
         );
       },
       { signal }
     );
 
-    // Create two persistent img elements (current and next).
-    // draggable: 'false' retargets the WebKit long-press drag — see the
-    // external-embed img in renderLink().
-    const currentImg = imageEmbedContainer.createEl('img', {
-      cls: 'multi-image-frame multi-image-frame-current',
+    // draggable: 'false' retargets the WebKit long-press drag to the nearest draggable ancestor, so the card lifts rather than a bare image (odkb/ios-webkit-quirks.md, "Long-press image drag retargets on `draggable="false"`").
+    const imgEl = embedEl.createEl('img', {
+      cls: imgCls,
       attr: { alt: '', draggable: 'false' },
     });
     // Before setupImageLoadHandler, which reads the src synchronously
-    assignFrame(currentImg, imageUrls[0]);
+    assignFrame(imgEl, firstUrl);
+    return { embedEl, imgEl };
+  }
 
-    // Next image starts with empty src (draggable: 'false' as above)
+  /** The preload wiring every multi-image surface shares: one broken handler and preload state over `urls` — one handler serves every claim of the card's preload state, so splices of the shared array never double up — registered as the image viewer's navigable set for `embedEl` and claimed on hover intent. */
+  private createSurfacePreload(
+    urls: string[],
+    cardEl: HTMLElement,
+    embedEl: HTMLElement,
+    signal: AbortSignal,
+    onReduced: () => void,
+    refill: ReserveRefill | undefined,
+    context: CardRenderContext
+  ): { preloadState: PreloadState; brokenHandler: (url: string) => void } {
+    const brokenHandler = createPreloadBrokenHandler(
+      urls,
+      cardEl,
+      onReduced,
+      refill,
+      embedEl
+    );
+    const preloadState = createPreloadState(
+      urls,
+      signal,
+      brokenHandler,
+      getOwnerWindow(cardEl)
+    );
+    setViewerImageSet(embedEl, preloadState);
+    setupImagePreload(cardEl, preloadState, context.canHoverInput);
+    return { preloadState, brokenHandler };
+  }
+
+  /** Renders a Slide cover over several images: two stacked images swapped by keyframe animations. */
+  private renderSlideCover(
+    slideCoverEl: HTMLElement,
+    imageUrls: string[],
+    settings: ResolvedSettings,
+    /** The card's own signal, so the Slide cover comes down with its card as a scrub surface does, and the renderer keeps nothing per Slide cover for an unmounted card. */
+    signal: AbortSignal,
+    /** Gives a failed frame's slot to the next picture the note holds, shared by the broken handler and the navigator. */
+    refill: ReserveRefill
+  ): void {
+    const cardEl = slideCoverEl.closest<HTMLElement>('.card');
+    if (!cardEl) return;
+    const context = this.renderContextFor(settings, cardEl);
+
+    // Two stacked images: the frame on screen and the one a slide brings in
+    const { embedEl: imageEmbedContainer, imgEl: currentImg } =
+      this.createImageEmbed(slideCoverEl, imageUrls[0], settings, signal, [
+        'multi-image-frame',
+        FRAME_CURRENT_CLASS,
+      ]);
+
+    // Next image starts with empty src (draggable: 'false' as on the first)
     imageEmbedContainer.createEl('img', {
-      cls: 'multi-image-frame multi-image-frame-next',
+      cls: ['multi-image-frame', FRAME_NEXT_CLASS],
       attr: { src: '', alt: '', draggable: 'false' },
     });
 
-    // One handler serves every claim of this card's preload state, so splices of the shared imageUrls array never double up.
-    const preloadBrokenHandler = createPreloadBrokenHandler(
+    // imageUrls is already capped by MAX_MULTI_IMAGES at the call site
+    const { preloadState } = this.createSurfacePreload(
       imageUrls,
       cardEl,
-      () => {
-        const surface = imageEmbedContainer.parentElement;
-        surface?.addClass('multi-image-single');
-      }
-    );
-    const preloadState = createPreloadState(
-      imageUrls,
+      imageEmbedContainer,
       signal,
-      preloadBrokenHandler,
-      getOwnerWindow(cardEl)
+      () => slideCoverEl.classList.add('multi-image-single'),
+      refill,
+      context
     );
-    // imageUrls is already capped by MAX_MULTI_IMAGES at the call site
-    setViewerImageSet(imageEmbedContainer, preloadState);
 
-    // Handle image load for masonry layout
     setupImageLoadHandler(currentImg, cardEl, {
       signal,
       onLayoutUpdate: this.imageLayoutCallback,
@@ -3938,32 +3975,29 @@ export class SharedCardRenderer {
       framesSettleOwnFailure: true,
     });
 
-    // Setup image preloading
-    setupImagePreload(cardEl, preloadState, context.canHoverInput);
-
     // Hover zoom eligibility: only first hovered slide gets zoom effect.
-    const clearHoverZoom = setupHoverZoomEligibility(
+    const hoverZoom = setupHoverZoomEligibility(
       cardEl,
       imageEmbedContainer,
       signal
     );
 
-    // Create navigator with shared logic. It also watches the first frame, shown above, and steps past it in place if it fails.
+    // The navigator also watches the first frame, shown above, and steps past it in place if it fails.
     const { navigate, reset } = createSlideNavigator({
       imageUrls,
       imageEmbed: imageEmbedContainer,
       signal,
+      refill,
       // The navigator claims for the user's navigations only. Recovery skips the animation, which never claims, or a card whose first image fails while rendering would take the slot from the card the user is swiping.
       preloadState,
       onSlideChange: (nextImg) => {
-        // Only set aspect ratio if not yet set by a successful image load
-        // (first image may have failed and set default ratio)
+        // Only set aspect ratio if not yet set by a successful image load (first image may have failed and set default ratio)
         if (!cardEl.dataset.aspectRatioSet) {
           handleImageLoad(nextImg, cardEl, this.imageLayoutCallback);
         }
       },
       onAnimationComplete: () => {
-        clearHoverZoom();
+        hoverZoom.clearOnSlideEnd();
       },
       onAllFailed: () => {
         scheduleAllImagesFailed(currentImg, cardEl, {
@@ -3983,11 +4017,8 @@ export class SharedCardRenderer {
       { once: true }
     );
 
-    // Multi-image icon
-    const iconEl = slideCoverEl.createDiv('multi-image-icon');
-    setIcon(iconEl, 'lucide-copy');
+    createMultiImageIcon(slideCoverEl, 'multi-image-icon');
 
-    // Navigation arrows
     const leftArrow = slideCoverEl.createDiv('slide-nav-left');
     setIcon(leftArrow, 'lucide-chevron-left');
 
@@ -4022,58 +4053,26 @@ export class SharedCardRenderer {
     );
   }
 
-  /**
-   * Renders image (cover or thumbnail) with all necessary handlers
-   */
+  /** A cover or thumbnail image: a single picture with its sequential fallback, or, given `scrubbableUrls`, a scrub surface — hover scrub and touch swipe through its frames. */
   private renderImage(
     imageEl: HTMLElement,
     imageUrls: string[],
     format: 'thumbnail' | 'cover',
     settings: ResolvedSettings,
-    /** renderCard's title-aware open mode, still handed to the trigger, which no longer reads it: with the image viewer disabled, the card's own click handler decides from this same value whether an image click opens the file. */
-    effectiveOpenOnTitle: boolean,
     cardEl: HTMLElement,
     signal: AbortSignal,
-    /** Images to scrub through, or null for a plain single image. The caller owns
-     *  the gate — thumbnails check their own setting, covers check navigation mode.
-     *  Spliced in place as frames prove broken. */
-    scrubbableUrls: string[] | null = null
+    /** Images to scrub through, or null for a plain single image. The caller owns the gate — thumbnails check their own setting, covers check navigation mode. Refilled or spliced in place as frames prove broken. */
+    scrubbableUrls: string[] | null = null,
+    /** Gives a failed frame's slot to the next picture the note holds — the scrub surface's broken handler, or the sequential fallback once the set is exhausted. A single image takes none: its set holds one picture only when the reserve is empty. */
+    refill?: ReserveRefill
   ): void {
-    const imageEmbedContainer = imageEl.createDiv('dynamic-views-image-embed');
-
-    // Capture phase, so no handler below the embed can hide the press the image viewer's cursor seed depends on
-    imageEmbedContainer.addEventListener(
-      'pointerdown',
-      (e) => noteImageViewerTriggerPress(imageEmbedContainer, e),
-      { capture: true, signal }
+    const { embedEl: imageEmbedContainer, imgEl } = this.createImageEmbed(
+      imageEl,
+      imageUrls[0],
+      settings,
+      signal
     );
 
-    // Add zoom handler with cleanup via AbortController
-    imageEmbedContainer.addEventListener(
-      'click',
-      (e) => {
-        handleImageViewerTrigger(
-          e,
-          cardEl.getAttribute('data-path') || '',
-          this.app,
-          this.viewerCleanupFns,
-          this.viewerClones,
-          effectiveOpenOnTitle,
-          settings.disableImageViewer
-        );
-      },
-      { signal }
-    );
-
-    // draggable: 'false' retargets the WebKit long-press drag — see the
-    // external-embed img in renderLink().
-    const imgEl = imageEmbedContainer.createEl('img', {
-      attr: { alt: '', draggable: 'false' },
-    });
-    // Before setupImageLoadHandler, which reads the src synchronously
-    assignFrame(imgEl, imageUrls[0]);
-
-    // Handle image load for masonry layout
     // Only pass layout callback for covers (thumbnails have fixed CSS height)
     const onLayoutUpdate =
       format === 'cover' ? this.imageLayoutCallback : undefined;
@@ -4085,26 +4084,12 @@ export class SharedCardRenderer {
       framesSettleOwnFailure: imageUrls.length > 1,
     });
 
-    // Degrading to one valid image drops the multi-image affordances. Covers
-    // additionally take `.multi-image-single`, which hides the multi-image icon.
+    // Degrading to one valid image drops the multi-image affordances. Covers additionally take `.multi-image-single`, which hides the multi-image icon.
     const markSingle = () => {
       imageEl.classList.remove('multi-image');
-      // Give the sidebar its swipe back — a single-image surface no longer owns
-      // horizontal touch.
+      // Give the sidebar its swipe back — a single-image surface no longer owns horizontal touch.
       delete imageEl.dataset.ignoreSwipe;
-      if (format === 'cover') imageEl.addClass('multi-image-single');
-    };
-
-    // Hover zoom survives only until the displayed frame first changes. One flag,
-    // no seed: the frame the session started on is whatever is already on screen,
-    // which the src comparison reads directly.
-    // Covers only, matching the setupHoverZoomEligibility gate below: thumbnails
-    // never zoom, and no rule consumes the zoom-cancel class on one.
-    let zoomCleared = false;
-    const dropZoomOnFrameChange = () => {
-      if (format !== 'cover' || zoomCleared) return;
-      zoomCleared = true;
-      cancelHoverZoom(imageEmbedContainer);
+      if (format === 'cover') imageEl.classList.add('multi-image-single');
     };
 
     // Fallback to next valid image if current fails (for multi-image cards). A scrub surface recovers through setupFrameRecovery below instead.
@@ -4113,6 +4098,7 @@ export class SharedCardRenderer {
         signal,
         onLayoutUpdate,
         onFailed: onImagesFailed,
+        refill,
         // Through the frame record, which the image viewer reads its opening index from
         show: (raw) => assignFrame(imgEl, raw),
       });
@@ -4123,71 +4109,57 @@ export class SharedCardRenderer {
       imageEl.classList.add('multi-image');
       // A scrubbable surface owns horizontal touch, so the sidebar must not also read it as a drawer swipe. Obsidian's detector is a bubble-phase `touchstart` listener on an ancestor container that walks up from the target and bails on the first `data-ignore-swipe`. This path registers only passive `pointer*` listeners and has no `touchstart` to stop, so the attribute is its only way out. Unconditional, NOT gated on the `disableSidebarSwipe` setting: that setting guards the rest of the view against accidental swipes, while here a sidebar opening mid-scrub makes the gesture unusable either way.
       imageEl.dataset.ignoreSwipe = 'true';
-      imgEl.classList.add('multi-image-frame', 'multi-image-frame-current');
+      imgEl.classList.add('multi-image-frame', FRAME_CURRENT_CLASS);
 
-      // Thumbnails do not zoom, so only covers need the eligibility wiring, and
-      // only on desktop — the zoom CSS is gated to body:not(.is-mobile), so
-      // wiring it on mobile would just churn classes no rule reads. The card —
-      // not the image — is the hover-session boundary: moving between the
-      // image and card content is an ordinary excursion that must not restart it.
-      if (format === 'cover' && !this.app.isMobile) {
-        setupHoverZoomEligibility(cardEl, imageEmbedContainer, signal);
-        // Pointer event, not mouseenter: WebKit synthesises mouse events from a
-        // finger tap, which would re-arm the zoom mid-press. Same reason the
-        // eligibility handlers next door filter on pointerType.
-        cardEl.addEventListener(
-          'pointerenter',
-          (e) => {
-            if (!isHoverPointer(e)) return;
-            zoomCleared = false;
-          },
-          { signal }
-        );
-      }
+      // Thumbnails do not zoom, so only covers need the eligibility wiring, and only on desktop — the zoom CSS is gated to body:not(.is-mobile), so wiring it on mobile would just churn classes no rule reads.
+      const hoverZoom =
+        format === 'cover' && !this.app.isMobile
+          ? setupHoverZoomEligibility(cardEl, imageEmbedContainer, signal)
+          : null;
+      // Hover zoom survives only until the displayed frame first changes in a hover session
+      const dropZoomOnFrameChange = () => hoverZoom?.cancelForFrameChange();
 
-      // Second image element for swipe animation (touch only)
-      // (draggable: 'false' as on the current image above)
+      // Second image element for swipe animation (touch only) (draggable: 'false' as on the current image above)
       const nextImg = imageEmbedContainer.createEl('img', {
-        cls: ['multi-image-frame', 'multi-image-frame-next'],
+        cls: ['multi-image-frame', FRAME_NEXT_CLASS],
         attr: { src: '', alt: '', draggable: 'false' },
       });
 
-      // Shared broken handler for both hover preload and touch scrub
-      const scrubBrokenHandler = createPreloadBrokenHandler(
-        scrubbableUrls,
-        cardEl,
-        markSingle
-      );
-      const preloadState = createPreloadState(
-        scrubbableUrls,
-        signal,
-        scrubBrokenHandler,
-        getOwnerWindow(cardEl)
-      );
-      // scrubbableUrls already encodes the format + multi-image + navigation gate
-      setViewerImageSet(imageEmbedContainer, preloadState);
-
       const context = this.renderContextFor(settings, cardEl);
 
-      // Preload on hover — splice broken URLs from scrubbable array immediately
-      setupImagePreload(cardEl, preloadState, context.canHoverInput);
+      // Shared broken handler for both hover preload and touch scrub
+      const { preloadState, brokenHandler } = this.createSurfacePreload(
+        scrubbableUrls,
+        cardEl,
+        imageEmbedContainer,
+        signal,
+        markSingle,
+        refill,
+        context
+      );
 
-      // The touch swipe's handle — declared before the handlers below so their closures can reach it
-      let swipe: TouchSwipeHandle | null = null;
-
-      // The one recovery path for both elements, whichever display path the broken frame came through
-      const onFrameBroken = setupFrameRecovery({
+      const { onFrameBroken, swipe } = setupScrubSurface({
+        scrubEl: imageEl,
+        cardEl,
         elements: [imgEl, nextImg],
         imageUrls: scrubbableUrls,
-        spliceBroken: scrubBrokenHandler,
+        preloadState,
+        spliceBroken: brokenHandler,
         onAllFailed: () =>
           scheduleAllImagesFailed(imgEl, cardEl, {
             signal,
             onLayoutUpdate,
             onFailed: onImagesFailed,
           }),
-        recover: (el) => swipe?.recover(el),
         onRecovered: dropZoomOnFrameChange,
+        onFrameChange: () => {
+          // A swipe slid this frame in, so the image viewer's close keeps it (restoreViewerSource in core/image-viewer.ts) — only a scrub's frame is resumed or reset there
+          imageEl.dataset.slidFrame = '1';
+          dropZoomOnFrameChange();
+        },
+        onLayoutUpdate,
+        animationDuration: animDurationFor(context, imageEl),
+        isMobile: this.app.isMobile,
         signal,
       });
 
@@ -4197,19 +4169,15 @@ export class SharedCardRenderer {
         return roles ? frameRaw(roles.currImg) : undefined;
       };
 
-      // Cache bounding rect on pointerenter to avoid layout thrashing on every pointermove
-      // Closure and DOMRect freed when event listeners are removed via { signal }
+      // Measured by the first scrub move after a hover entry, not the entry itself: a card scrolling under a stationary cursor fires pointerenter and pointerleave with no move, and a rect read there would force a style recalc mid-scroll for nothing. Closure and DOMRect freed when event listeners are removed via { signal }.
       let cachedRect: DOMRect | null = null;
       // undefined = not measured yet, null = measured and this card has none.
       let cachedDeadRect: DOMRect | null | undefined;
 
       /**
-       * The region around the URL button that scrubbing ignores, in client
-       * coordinates — null when this card has no URL button over its image.
+       * The region around the URL button that scrubbing ignores, in client coordinates — null when this card has no URL button over its image.
        *
-       * Every edge is read from a live rect: the card's padding is a Style
-       * Settings slider and the icon's box is bigger on mobile, so any literal
-       * would be wrong at most settings.
+       * Every edge is read from a live rect: the card's padding is a Style Settings slider and the icon's box is bigger on mobile, so any literal would be wrong at most settings.
        */
       const getDeadRect = (): DOMRect | null => {
         if (cachedDeadRect !== undefined) return cachedDeadRect;
@@ -4217,10 +4185,7 @@ export class SharedCardRenderer {
           cardEl.querySelector<HTMLElement>(URL_ICON_SELECTOR);
         const urlButtonRect = urlButtonEl?.getBoundingClientRect();
         const coverRect = (cachedRect ??= imageEl.getBoundingClientRect());
-        // An intersection test rather than a position-class check: the layouts
-        // that park the icon in the header away from the image are exactly the
-        // ones that need no dead zone, and naming none of them keeps layouts
-        // nobody has thought of yet correct for free.
+        // An intersection test rather than a position-class check: the button sits at the card's top-right corner in every layout, and the layouts whose image does not reach that corner (a cover-left or cover-bottom image, a left thumbnail) are exactly the ones that need no dead zone. Naming none of them keeps layouts nobody has thought of yet correct for free.
         if (
           !urlButtonRect ||
           urlButtonRect.right <= coverRect.left ||
@@ -4232,15 +4197,10 @@ export class SharedCardRenderer {
           return null;
         }
         const cardRect = cardEl.getBoundingClientRect();
-        // Flush to the card's top and right edges, inset from the icon on the
-        // left and bottom by that same edge's own gap, so the zone reads as the
-        // button's own margin at any padding or URL button size.
+        // Flush to the card's top and right edges, inset from the icon on the left and bottom by that same edge's own gap, so the zone reads as the button's own margin at any padding or URL button size.
         const gapTop = urlButtonRect.top - cardRect.top;
         const gapRight = cardRect.right - urlButtonRect.right;
-        // Clipped to the image, which is also what lets pointerleave tell the
-        // two exits apart: moving onto the icon stacked over the image reports
-        // a point inside the image, while a geometric exit reports one outside
-        // it altogether.
+        // Clipped to the image, which is also what lets pointerleave tell the two exits apart: moving onto the icon stacked over the image reports a point inside the image, while a geometric exit reports one outside it altogether.
         const left = Math.max(urlButtonRect.left - gapRight, coverRect.left);
         const top = Math.max(cardRect.top, coverRect.top);
         const right = Math.min(cardRect.right, coverRect.right);
@@ -4252,15 +4212,47 @@ export class SharedCardRenderer {
         return cachedDeadRect;
       };
 
+      /** Scrub to the frame under a hover pointer at (x, y). */
+      const scrubAt = (x: number, y: number): void => {
+        if (signal.aborted || scrubbableUrls.length === 0) return;
+        // Movement near the URL button drives nothing — the icon and a matching margin around it are dead for scrubbing, so a pointer traveling to the button does not drag the frame with it. Frozen, not reset: the frame the user scrubbed to is still the one they want when they come back.
+        const deadRect = getDeadRect();
+        if (deadRect && pointInRect(x, y, deadRect)) return;
+        const rect = (cachedRect ??= imageEl.getBoundingClientRect());
+        const index = computeScrubIndex(
+          x - rect.left,
+          rect.width,
+          scrubbableUrls.length
+        );
+        const roles = roleElements(imageEmbedContainer);
+        if (!roles) return;
+        // A different wanted frame is a visibly different frame, whether its source is ready or still downloading
+        const target = scrubbableUrls[index];
+        if (frameRaw(roles.currImg) !== target) dropZoomOnFrameChange();
+        // The hover pointer drives the frame now, so the image viewer's close resumes or resets it like any scrub
+        delete imageEl.dataset.slidFrame;
+        applyScrubImage(roles.currImg, target, preloadState, onFrameBroken);
+      };
+
+      /** End the hover over the surface: back to the first frame, touch state included — the swipe's reset drops `scrub-hover` with the rest. */
+      const endHoverScrub = (): void => {
+        // Invalidate cached rect for next hover (handles resize)
+        cachedRect = null;
+        cachedDeadRect = undefined;
+        const shownBefore = shownFrameRaw();
+        swipe.reset();
+        delete imageEl.dataset.slidFrame;
+        if (shownFrameRaw() !== shownBefore) dropZoomOnFrameChange();
+      };
+
       imageEl.addEventListener(
         'pointerenter',
         (e: PointerEvent) => {
           if (!isHoverPointer(e)) return;
-          cachedRect = imageEl.getBoundingClientRect();
-          // Invalidated with cachedRect: a URL button that updateUrlButton added
-          // or removed since the last hover must not leave a stale zone behind.
+          // Invalidated, not measured: a URL button that updateUrlButton added or removed since the last hover must not leave a stale zone behind
+          cachedRect = null;
           cachedDeadRect = undefined;
-          imageEl.classList.add('scrub-hover');
+          imageEl.classList.add(SCRUB_HOVER_CLASS);
         },
         { signal }
       );
@@ -4269,25 +4261,7 @@ export class SharedCardRenderer {
         'pointermove',
         (e: PointerEvent) => {
           if (!isHoverPointer(e)) return;
-          if (signal.aborted || scrubbableUrls.length === 0) return;
-          // Movement near the URL button drives nothing — the icon and a matching margin
-          // around it are dead for scrubbing, so a pointer travelling to the button does
-          // not drag the frame with it. Frozen, not reset: the frame the user scrubbed to
-          // is still the one they want when they come back.
-          const deadRect = getDeadRect();
-          if (deadRect && pointInRect(e.clientX, e.clientY, deadRect)) return;
-          // Use cached rect, or cache on first mousemove if mouseenter didn't fire
-          const rect = (cachedRect ??= imageEl.getBoundingClientRect());
-          const x = e.clientX - rect.left;
-          const index = computeScrubIndex(x, rect.width, scrubbableUrls.length);
-          const roles = roleElements(imageEmbedContainer);
-          if (!roles) return;
-          // A different wanted frame is a visibly different frame, whether its source is ready or still downloading
-          const target = scrubbableUrls[index];
-          if (frameRaw(roles.currImg) !== target) dropZoomOnFrameChange();
-          // The hover pointer drives the frame now, so the image viewer's close resumes or resets it like any scrub
-          delete imageEl.dataset.slidFrame;
-          applyScrubImage(roles.currImg, target, preloadState, onFrameBroken);
+          scrubAt(e.clientX, e.clientY);
         },
         { signal, passive: true }
       );
@@ -4297,51 +4271,20 @@ export class SharedCardRenderer {
         (e: PointerEvent) => {
           if (!isHoverPointer(e)) return;
           // Don't reset while image viewer is open (overlay triggers pointerleave)
-          if (this.viewerClones.has(imageEmbedContainer)) return;
-          // pointerleave fires when the pointer moves onto the URL button, which is not a
-          // descendant of the cover. Leaving into the dead zone is not leaving the cover.
-          const deadRect = getDeadRect();
+          if (this.viewerHost.sessions.has(imageEmbedContainer)) return;
+          // pointerleave fires when the pointer moves onto the URL button, which is not a descendant of the cover. Leaving into the dead zone is not leaving the cover. Tested only after a scrub move measured the surface: with none since the entry, nothing was scrubbed, and the leave is a real one.
+          const deadRect = cachedRect === null ? null : getDeadRect();
           if (deadRect && pointInRect(e.clientX, e.clientY, deadRect)) return;
-          imageEl.classList.remove('scrub-hover');
-          // Invalidate cached rect for next hover (handles resize)
-          cachedRect = null;
-          cachedDeadRect = undefined;
-          // Back to the first frame, touch state included
-          const shownBefore = shownFrameRaw();
-          swipe?.reset();
-          delete imageEl.dataset.slidFrame;
-          if (shownFrameRaw() !== shownBefore) dropZoomOnFrameChange();
+          endHoverScrub();
         },
         { signal }
       );
 
-      // Touch scrubbing: horizontal swipe across a multi-image cover or thumbnail
-      const touchSwipe = setupTouchSwipeNavigation({
-        scrubEl: imageEl,
-        cardEl,
-        imageUrls: scrubbableUrls,
-        signal,
-        preloadState,
-        onFrameBroken,
-        animationDuration: animDurationFor(context, imageEl),
-        onFrameChange: () => {
-          // A swipe slid this frame in, so the image viewer's close keeps it (restoreViewerSource in core/image-viewer.ts) — only a scrub's frame is resumed or reset there
-          imageEl.dataset.slidFrame = '1';
-          dropZoomOnFrameChange();
-        },
-        onLayoutUpdate,
+      // The image viewer's close resumes or ends the hover scrub through the same two functions the listeners above call
+      setViewerScrubHandle(imageEmbedContainer, {
+        resumeAt: scrubAt,
+        reset: endHoverScrub,
       });
-      swipe = touchSwipe;
-      observeVisibilityReset(imageEl, touchSwipe.reset);
-      signal.addEventListener(
-        'abort',
-        () => {
-          // Teardown, not a reset: a surface on its way out needs no first frame shown
-          touchSwipe.dispose();
-          unobserveVisibilityReset(imageEl);
-        },
-        { once: true }
-      );
     }
   }
 
@@ -4404,12 +4347,9 @@ export class SharedCardRenderer {
     let markerRowEl = cardEl.querySelector<HTMLElement>('.card-title-markers');
 
     if (markerRowEl && !promoted.show) {
-      // Same teardown syncPosterUrlButtonPlacement and updateUrlButton perform:
-      // a header left holding nothing would keep its gap open. The block may
+      // A header left holding nothing would keep its gap open. The block may
       // still hold a title, so it only goes when the row was its sole occupant.
-      // Covers a `Left` row too, without a branch: homed on the title block it
-      // leaves a title behind, and homed on .card-body or .card-content it has
-      // neither ancestor, so both lookups answer null and both guards skip.
+      // Covers a `Left` row and a `Top` row above a lead too, without a branch: homed on the title block it leaves a title behind, and on .card-content it has neither ancestor, so both lookups answer null and both guards skip.
       const titleAreaEl = markerRowEl.closest<HTMLElement>('.card-title-area');
       const blockEl = markerRowEl.closest<HTMLElement>('.card-title-block');
       removeReleasingImages(markerRowEl);
@@ -4420,10 +4360,7 @@ export class SharedCardRenderer {
     }
 
     if (promoted.show) {
-      // Unconditional, not gated on the row being absent: a glyph gained by a
-      // card that had none would otherwise wait for a full re-render, and an
-      // existing row needs re-homing whenever the element holding the card's
-      // first text has changed under it.
+      // Unconditional, not gated on the row being absent: a glyph gained by a card that had none would otherwise wait for a full re-render.
       markerRowEl = ensureMarkerRow(cardEl, promoted.position);
       if (!markerRowEl) return;
     }
@@ -4459,18 +4396,14 @@ export class SharedCardRenderer {
     );
   }
 
-  /** A failed Icon property image leaves no empty box or row: redraw the slot as if the property named nothing, then rerun the passes every in-place content change needs, since the card's outer box may not change. CardData is not touched, so the next draw tries the image again, as covers do. */
+  /** A failed Icon property image leaves no empty box or row: redraw the slot now as if the property named nothing, then queue the card for the unpark pass, whose pass list is every pass an in-place content change needs, since the card's outer box may not change. Batched rather than run per error: a burst of failures, as when a template shares one unreachable icon URL across many notes, would otherwise force two or three layouts per card in error tasks that can share a frame. CardData is not touched, so the next draw tries the image again, as covers do. */
   private dropFailedIconImage(
     cardEl: HTMLElement,
     card: CardData,
     settings: ResolvedSettings
   ): void {
     this.updateTitleIcon(cardEl, { ...card, iconImage: undefined }, settings);
-    // Same order as both views' updateCardsInPlace: structural classes first, then the preview clamp the poster clip reads, then the gradients.
-    resyncCardStructure(cardEl);
-    initializeTextPreviewClampForCards([cardEl]);
-    if (isClippablePosterCard(cardEl)) clipPosterStaticOverflowBatch([cardEl]);
-    initializeScrollGradientsForCards([cardEl]);
+    this.queueUnparkedCard(cardEl);
   }
 
   /**
@@ -4492,17 +4425,25 @@ export class SharedCardRenderer {
     this.updateTitleText(cardEl, card, entry, settings);
     this.rerenderSubtitle(cardEl, card, settings);
     this.rerenderProperties(cardEl, card, settings);
-    updateTextPreviewDOM(cardEl, card.textPreview || '');
+    // The previews' host, so text added in place lands where the render path builds it: the lead when the text preview property sits above the title
+    const bodyEl = cardEl.querySelector<HTMLElement>('.card-body');
+    updateTextPreviewDOM(
+      cardEl,
+      card.textPreview || '',
+      bodyEl
+        ? previewsHostFor(
+            cardEl.querySelector<HTMLElement>('.card-lead'),
+            bodyEl,
+            card.titleRow,
+            textPreviewIndexOf(card, settings)
+          )
+        : undefined
+    );
     this.updateUrlButton(cardEl, card);
-    // After every call that can change what the card holds, not beside
-    // updateTitleText where it used to sit. A `Left` row is homed on
-    // the element holding the card's first text, so the row has to be placed
-    // against the body these calls just rewrote — an edit that empties the body
-    // moves that host, and a row placed against the old one would be hidden with
-    // it.
+    // A `Left` row sits on .card-content whatever the body holds, so an edit that empties the body leaves it in place and visible.
     this.updateTitleIcon(cardEl, card, settings);
-    // Last — updateUrlButton() is the final body mutation, and every class here
-    // is derived from the DOM the calls above just rewrote.
+    // Last — every class here, the URL clearance marks included, is derived
+    // from the DOM the calls above just rewrote.
     resyncCardStructure(cardEl);
   }
 
@@ -4518,8 +4459,8 @@ export class SharedCardRenderer {
     // Same slot again: editing `mails` to `star` changes no URL, so without this
     // the patch path would leave the old glyph in place.
     if (oldCard?.imageIcon !== newCard.imageIcon) return true;
-    // And once more for the emoji, which occupies the same slot as all three.
-    if (oldCard?.imageEmoji !== newCard.imageEmoji) return true;
+    // And once more for the text, which occupies the same slot as all three.
+    if (oldCard?.imageText !== newCard.imageText) return true;
     // And for an html value, the fifth stand-in in that slot.
     if (oldCard?.imageHtml !== newCard.imageHtml) return true;
     const oldUrl = oldCard?.imageUrl;
@@ -4568,9 +4509,9 @@ export class SharedCardRenderer {
   ): void {
     iconEl.href = urlValue;
     iconEl.setAttribute('aria-label', urlValue);
-    // target/rel no longer decide whether the URL opens in a tab — the click
-    // handler already resolves the pane via resolveUrlPaneType.
-    // Kept for the middle-click and context-menu opens the handler never sees.
+    // target/rel do not decide whether the URL opens in a tab — the click
+    // handler resolves the pane via resolveUrlPaneType.
+    // Set for the middle-click and context-menu opens the handler never sees.
     if (isWebUrl(urlValue)) {
       iconEl.target = '_blank';
       iconEl.rel = 'noopener noreferrer';
@@ -4607,7 +4548,7 @@ export class SharedCardRenderer {
   }
 
   /**
-   * Build the URL button anchor inside a card's title area.
+   * Build the URL button anchor on the card itself, where the stylesheet pins it to the top-right corner.
    *
    * Shared by the render path and updateUrlButton(). The caller owns the
    * listener lifecycle and passes its own signal — the per-render controller at
@@ -4615,13 +4556,13 @@ export class SharedCardRenderer {
    * lifecycles stay distinct without branching in here.
    */
   private createUrlIcon(
-    titleAreaEl: HTMLElement,
+    cardEl: HTMLElement,
     urlValue: string,
     cardPath: string,
     signal: AbortSignal
   ): HTMLAnchorElement {
-    const iconEl = titleAreaEl.createEl('a', {
-      cls: 'card-title-url-icon text-icon-button svg-icon',
+    const iconEl = cardEl.createEl('a', {
+      cls: 'card-url-button text-icon-button svg-icon',
     });
     setIcon(iconEl, 'arrow-up-right');
     // Hidden text for native link drag ghost — Chromium uses textContent
@@ -4631,15 +4572,15 @@ export class SharedCardRenderer {
     iconEl.createSpan('dynamic-views-drag-text');
     SharedCardRenderer.applyUrlToButton(iconEl, urlValue, false);
 
-    iconEl.addEventListener(
-      'click',
+    addOpenPressListener(
+      iconEl,
       (e) => {
         e.stopPropagation();
         iconEl.ownerDocument.body.querySelector('.tooltip')?.remove();
         const url = iconEl.dataset.dynamicViewsUrlValue ?? urlValue;
         this.openWebUrlFromClick(e, url, iconEl);
       },
-      { signal }
+      signal
     );
     iconEl.addEventListener(
       'contextmenu',
@@ -4706,9 +4647,8 @@ export class SharedCardRenderer {
     return iconEl;
   }
 
-  /** Surgically update URL button in the card's title area */
+  /** Surgically update the URL button on the card */
   private updateUrlButton(cardEl: HTMLElement, card: CardData): void {
-    const titleAreaEl = cardEl.querySelector<HTMLElement>('.card-title-area');
     const existingIcon =
       cardEl.querySelector<HTMLAnchorElement>(URL_ICON_SELECTOR);
 
@@ -4716,49 +4656,24 @@ export class SharedCardRenderer {
       if (existingIcon) {
         SharedCardRenderer.applyUrlToButton(existingIcon, card.urlValue, true);
       } else {
-        // Mirrors the render path's `format === 'poster' && hasImage`, read off
-        // the DOM because this function receives neither the settings nor the
-        // image list. The .card-poster element rather than `has-poster`:
-        // handleAllImagesFailed() drops both together, and the element is what the
-        // render path actually branches on. Either way a card whose images all
-        // failed is imageless, and its button belongs back in the header.
-        // Fade only — overlay's header sits at the card's top edge already, so
-        // the button stays in it. The mode lives on the container, not the card.
-        const pinsUrlButtonToCard =
-          cardEl.classList.contains('image-format-poster') &&
-          !!cardEl.querySelector('.card-poster') &&
-          !!cardEl.closest('.dynamic-views.poster-mode-fade');
-        // A card with no title area is the titleless case: nothing was renderable
-        // at render time, so it has to be created now or the URL button never
-        // appears until a full re-render. A pinned button needs no title area at
-        // all — it is parented to the card.
-        const targetEl = pinsUrlButtonToCard
-          ? cardEl
-          : (titleAreaEl ?? prependTitleArea(cardEl));
-        if (targetEl) {
-          this.urlButtonRerenderController.get(cardEl)?.abort();
-          const urlButtonAbort = new AbortController();
-          this.urlButtonRerenderController.set(cardEl, urlButtonAbort);
-          this.createUrlIcon(
-            targetEl,
-            card.urlValue,
-            card.path,
-            urlButtonAbort.signal
-          );
-        }
+        this.urlButtonRerenderController.get(cardEl)?.abort();
+        const urlButtonAbort = new AbortController();
+        this.urlButtonRerenderController.set(cardEl, urlButtonAbort);
+        this.createUrlIcon(
+          cardEl,
+          card.urlValue,
+          card.path,
+          urlButtonAbort.signal
+        );
       }
     } else if (existingIcon) {
       this.urlButtonRerenderController.get(cardEl)?.abort();
       this.urlButtonRerenderController.delete(cardEl);
       existingIcon.remove();
-      // Mirror of the creation path: a title area the URL button was the sole
-      // occupant of would otherwise keep holding its --size-2-3 gap open forever.
-      if (titleAreaEl && titleAreaEl.childElementCount === 0)
-        titleAreaEl.remove();
     }
 
-    // has-url-icon / has-title-area are re-derived by syncStructuralClasses(),
-    // which updateCardContent() runs after this call.
+    // has-url-icon and the URL clearance marks are re-derived by
+    // syncStructuralClasses(), which updateCardContent() runs after this call.
   }
 
   /**
@@ -4772,12 +4687,17 @@ export class SharedCardRenderer {
   ): void {
     const bodyEl = cardEl.querySelector<HTMLElement>('.card-body');
     if (!bodyEl) return;
+    // Neither created nor removed here: a reorder across the title takes the full render (titleSplitKey in change-detection.ts)
+    const leadEl = cardEl.querySelector<HTMLElement>('.card-lead');
+    const containers = leadEl ? [leadEl, bodyEl] : [bodyEl];
 
     // Remove old property containers, releasing their property images
-    for (const el of bodyEl.querySelectorAll(
-      '.card-properties-top, .card-properties-bottom'
-    )) {
-      removeReleasingImages(el);
+    for (const containerEl of containers) {
+      for (const el of containerEl.querySelectorAll(
+        ':scope > .card-properties-top, :scope > .card-properties-bottom'
+      )) {
+        removeReleasingImages(el);
+      }
     }
 
     // Abort previous property controller, create fresh signal
@@ -4785,15 +4705,13 @@ export class SharedCardRenderer {
     const propAbort = new AbortController();
     this.propertyRerenderController.set(cardEl, propAbort);
 
-    // Re-render properties (appends new containers at end of bodyEl; internally calls setupScrollGradients).
-    this.renderProperties(bodyEl, card, settings, propAbort.signal);
+    // Re-render properties (appends new containers at the end of the lead and the body).
+    this.renderProperties(leadEl, bodyEl, card, settings, propAbort.signal);
 
-    // Fix DOM order: card-properties-top must be BEFORE card-previews
-    // (renderProperties appends both containers at end of bodyEl)
-    const previewsEl = bodyEl.querySelector('.card-previews');
-    const topEl = bodyEl.querySelector('.card-properties-top');
-    if (previewsEl && topEl) {
-      bodyEl.insertBefore(topEl, previewsEl);
+    // Fix DOM order in each container. The top rows are the first child in every layout, ahead of a stacked thumbnail too, where inserting them before .card-previews dropped them between the two (measured).
+    for (const containerEl of containers) {
+      const topEl = containerEl.querySelector(':scope > .card-properties-top');
+      if (topEl) containerEl.prepend(topEl);
     }
   }
 
@@ -4873,8 +4791,10 @@ export class SharedCardRenderer {
 
   /**
    * Renders property fields for a card using dynamic property array
+   * @param leadEl - The card's `.card-lead`, which takes the rows above the title, or null when it has none: the title's place then puts nothing anywhere, and only cuts pairing
    */
   private renderProperties(
+    leadEl: HTMLElement | null,
     bodyEl: HTMLElement,
     card: CardData,
     settings: ResolvedSettings,
@@ -4888,19 +4808,14 @@ export class SharedCardRenderer {
     const excludeSet = context.renderedElsewhere;
 
     // Find text preview property position in the original property list (before filtering)
-    // Used for position-based top/bottom split, and as the boundary between the two pairing runs: no pair straddles it, so every set lands wholly above or below the text preview
-    const textPreviewIndex = settings.textPreviewProperty
-      ? props.findIndex((p) => p.name === settings.textPreviewProperty)
-      : -1;
+    // Used for position-based top/bottom split, and as a boundary between pairing runs: no pair straddles it, so every set lands wholly above or below the text preview
+    const textPreviewIndex = textPreviewIndexOf(card, settings);
+    // Where the title cuts the rows, the second boundary. The row at it may be a plain row (a smart timestamp swap, see titleSplitRow): it renders below the title and can pair with the row after it, never upward
+    const titleRow = card.titleRow;
+    const cuts = [textPreviewIndex, titleRow].filter((cut) => cut >= 0);
 
     // Pre-filter: exclude collapsed, excluded, and padding properties
-    const visibleProps: Array<{
-      name: string;
-      value: unknown;
-      isDate?: boolean;
-      fieldIndex: number;
-      originalIndex: number;
-    }> = [];
+    const visibleProps: VisibleProperty[] = [];
     for (let idx = 0; idx < props.length; idx++) {
       const prop = props[idx];
       // Empty-name properties are padding slots — exclude them
@@ -4923,21 +4838,12 @@ export class SharedCardRenderer {
     }
 
     // Group visible properties into sets using pairing algorithm
-    const sets: Array<{
-      items: Array<{
-        name: string;
-        value: unknown;
-        isDate?: boolean;
-        fieldIndex: number;
-        originalIndex: number;
-      }>;
-      paired: boolean;
-    }> = [];
+    const sets: Array<{ items: VisibleProperty[]; paired: boolean }> = [];
 
     // Pre-compute pairs when showPropertiesSideBySide OFF
     const invertPairs = settings.showPropertiesSideBySide
       ? null
-      : invertPairsFor(context, props, textPreviewIndex);
+      : invertPairsFor(context, visibleProps, cuts);
 
     let i = 0;
     while (i < visibleProps.length) {
@@ -4946,21 +4852,17 @@ export class SharedCardRenderer {
 
       let shouldPair = false;
       if (settings.showPropertiesSideBySide) {
-        // ON: pair unless either inverted
+        // ON: pair unless either inverted, or a cut falls between them
         shouldPair =
           next !== null &&
           !invertPairingSet.has(current.name) &&
           !invertPairingSet.has(next.name) &&
-          !(
-            textPreviewIndex >= 0 &&
-            current.originalIndex < textPreviewIndex &&
-            next.originalIndex > textPreviewIndex
+          !cuts.some(
+            (cut) => current.originalIndex < cut && next.originalIndex >= cut
           );
       } else if (invertPairs) {
-        // OFF: check pre-computed pairs (uses original indices)
-        shouldPair =
-          next !== null &&
-          invertPairs.get(current.fieldIndex - 1) === next.fieldIndex - 1;
+        // OFF: check pre-computed pairs (positions among the drawn rows)
+        shouldPair = next !== null && invertPairs.get(i) === i + 1;
       }
 
       if (shouldPair && next) {
@@ -4978,11 +4880,23 @@ export class SharedCardRenderer {
       }
     }
 
-    // Position-based split: properties before textPreviewProperty → top, rest → bottom
+    // Position-based split, in DOM order: lead top, lead bottom, body top, body bottom
+    const leadTopSets: typeof sets = [];
+    const leadBottomSets: typeof sets = [];
     const topSets: typeof sets = [];
     const bottomSets: typeof sets = [];
+    // The lead hosts the text preview only when its property sits above the title
+    const previewInLead = textPreviewIndex >= 0 && textPreviewIndex < titleRow;
 
     for (const set of sets) {
+      // Properties above the title in the property picker order go in the lead
+      if (leadEl && set.items.every((item) => item.originalIndex < titleRow)) {
+        const isLeadBottom =
+          previewInLead &&
+          set.items.every((item) => item.originalIndex > textPreviewIndex);
+        (isLeadBottom ? leadBottomSets : leadTopSets).push(set);
+        continue;
+      }
       // When textPreviewProperty is selected, properties appearing before it in the
       // property picker order go above the text preview, the rest go below
       const isTop =
@@ -4991,22 +4905,37 @@ export class SharedCardRenderer {
       (isTop ? topSets : bottomSets).push(set);
     }
 
-    if (topSets.length === 0 && bottomSets.length === 0) return;
+    const placements = [
+      { hostEl: leadEl, sets: leadTopSets, position: 'top' },
+      { hostEl: leadEl, sets: leadBottomSets, position: 'bottom' },
+      { hostEl: bodyEl, sets: topSets, position: 'top' },
+      { hostEl: bodyEl, sets: bottomSets, position: 'bottom' },
+    ] as const;
+    if (placements.every((placement) => placement.sets.length === 0)) return;
 
-    // Create containers as needed
     const namesAbove = settings.propertyNames === 'above';
-    const topPropertiesEl =
-      topSets.length > 0
-        ? bodyEl.createDiv(
-            `card-properties card-properties-top${namesAbove ? ' names-above' : ''}`
-          )
-        : null;
-    const bottomPropertiesEl =
-      bottomSets.length > 0
-        ? bodyEl.createDiv(
-            `card-properties card-properties-bottom${namesAbove ? ' names-above' : ''}`
-          )
-        : null;
+
+    // One field, as a pair half or an unpaired row. Every field has content: visibleProps is pre-filtered with shouldCollapseField on the inputs renderPropertyContent uses, and that always adds a content wrapper, so no field, pair or container is ever left empty
+    const renderField = (
+      parentEl: HTMLElement,
+      item: VisibleProperty,
+      posClass?: 'pair-left' | 'pair-right'
+    ): void => {
+      const fieldEl = parentEl.createDiv(
+        `property property-${item.fieldIndex}${posClass ? ` ${posClass}` : ''}`
+      );
+      this.renderPropertyContent(
+        fieldEl,
+        item.name,
+        item.value,
+        card,
+        settings,
+        context,
+        signal,
+        'row',
+        isTimestampProperty(item.name, settings) || item.isDate === true
+      );
+    };
 
     // Render sets into their containers
     // Returns pair count for offset tracking across top/bottom
@@ -5027,75 +4956,27 @@ export class SharedCardRenderer {
           if (!container.classList.contains('has-pairs')) {
             container.classList.add('has-pairs');
           }
-
-          // Every field here has content: visibleProps is pre-filtered with shouldCollapseField on the inputs renderPropertyContent uses, and that always adds a content wrapper
-          for (let i = 0; i < set.items.length; i++) {
-            const item = set.items[i];
-            const posClass = i === 0 ? 'pair-left' : 'pair-right';
-            const fieldEl = pairEl.createDiv(
-              `property property-${item.fieldIndex} ${posClass}`
-            );
-            this.renderPropertyContent(
-              fieldEl,
-              item.name,
-              item.value,
-              card,
-              settings,
-              context,
-              signal,
-              'row',
-              isTimestampProperty(item.name, settings) || item.isDate === true
-            );
-          }
+          renderField(pairEl, set.items[0], 'pair-left');
+          renderField(pairEl, set.items[1], 'pair-right');
         } else {
           // Unpaired: direct child, no wrapper
-          const item = set.items[0];
-          const fieldEl = container.createDiv(
-            `property property-${item.fieldIndex}`
-          );
-
-          this.renderPropertyContent(
-            fieldEl,
-            item.name,
-            item.value,
-            card,
-            settings,
-            context,
-            signal,
-            'row',
-            isTimestampProperty(item.name, settings) || item.isDate === true
-          );
+          renderField(container, set.items[0]);
         }
       }
 
       return pairNum;
     };
 
-    if (topPropertiesEl && topSets.length > 0) {
-      const topPairCount = renderSetsInto(topPropertiesEl, topSets, 0);
-      if (bottomPropertiesEl && bottomSets.length > 0) {
-        renderSetsInto(bottomPropertiesEl, bottomSets, topPairCount);
-      }
-    } else if (bottomPropertiesEl && bottomSets.length > 0) {
-      renderSetsInto(bottomPropertiesEl, bottomSets, 0);
+    // Create containers as needed; pairs are numbered on across them in DOM order. Past the early return above, at least one container receives a set, so the rows below always exist
+    let pairCount = 0;
+    for (const { hostEl, sets: placedSets, position } of placements) {
+      if (!hostEl || placedSets.length === 0) continue;
+      const containerEl = hostEl.createDiv(
+        `card-properties card-properties-${position}${namesAbove ? ' names-above' : ''}`
+      );
+      pairCount = renderSetsInto(containerEl, placedSets, pairCount);
     }
-
-    // Remove empty property containers
-    if (topPropertiesEl && topPropertiesEl.children.length === 0) {
-      topPropertiesEl.remove();
-    }
-    if (bottomPropertiesEl && bottomPropertiesEl.children.length === 0) {
-      bottomPropertiesEl.remove();
-    }
-
-    // If any properties remain, set up gradients
-    if (
-      (topPropertiesEl && topPropertiesEl.children.length > 0) ||
-      (bottomPropertiesEl && bottomPropertiesEl.children.length > 0)
-    ) {
-      // Setup scroll gradients for tags and paths
-      setupScrollGradients(bodyEl, updateScrollGradient, signal);
-    }
+    // A row's user scroll needs no listener here: the view's one capturing listener covers every row (watchPropertyScrollGradients)
   }
 
   /**
@@ -5138,17 +5019,21 @@ export class SharedCardRenderer {
 
     // Render property name if property names are enabled
     if (settings.propertyNames === 'above') {
-      const labelEl = container.createDiv('property-name');
+      const labelEl = container.createDiv('property-name-above');
       labelEl.textContent = getPropertyDisplayName(
         propertyName,
         settings._displayNameMap
       );
-      container.addClass('has-name');
+      container.addClass('has-name-above');
     }
 
-    // Add inline name if enabled (as sibling, before property-content)
+    // Add inline name if enabled (as sibling, before property-value)
     if (settings.propertyNames === 'inline') {
-      const labelSpan = container.createSpan('property-name-inline');
+      // dir="auto": the label's direction follows the name's first strong letter, so a right-to-left name in the row's direction: ltr keeps its start under the stylesheet's ellipsis cap in both engines (_properties.scss)
+      const labelSpan = container.createSpan({
+        cls: 'property-name-inline',
+        attr: { dir: 'auto' },
+      });
       labelSpan.textContent =
         getPropertyDisplayName(propertyName, settings._displayNameMap) + ' ';
       container.addClass('has-name-inline');
@@ -5156,11 +5041,11 @@ export class SharedCardRenderer {
 
     // Wrapper for scrolling content (gradients applied here)
     // tabIndex -1 prevents scrollable div from being in Tab order
-    const contentWrapper = container.createDiv('property-content-wrapper');
+    const contentWrapper = container.createDiv('property-value-wrapper');
     contentWrapper.tabIndex = -1;
 
     // Content container (actual property value)
-    const propertyContent = contentWrapper.createDiv('property-content');
+    const propertyContent = contentWrapper.createDiv('property-value');
 
     // If no value, show placeholder
     if (!stringValue) {
@@ -5222,11 +5107,14 @@ export class SharedCardRenderer {
           indeterminate?: boolean;
         };
         if (checkboxData.type === 'checkbox') {
+          // A formula or file property has no key in the note's properties to write, so its checkbox only shows the value. Built as native Bases draws a Boolean value: `disabled="true"`, not a bare `disabled`, since app.css matches `[disabled=true]` to give it pointer-events: none, so a click falls through to the card as on any other property text.
+          const editable = isNoteProperty(propertyName);
           // Render-time class, not :has(): the stylesheet lets this row's wrapper stop clipping so the checkbox's focus ring, drawn outside its box, shows whole
           contentWrapper.addClass('has-checkbox');
           const checkboxEl = propertyContent.createEl('input', {
             cls: 'metadata-input-checkbox',
             type: 'checkbox',
+            attr: editable ? undefined : { disabled: true },
           });
           if (checkboxData.indeterminate) {
             checkboxEl.indeterminate = true;
@@ -5235,6 +5123,7 @@ export class SharedCardRenderer {
             checkboxEl.checked = checkboxData.checked ?? false;
             checkboxEl.dataset.indeterminate = 'false';
           }
+          if (!editable) return;
           // Make interactive - toggle frontmatter on click
           checkboxEl.addEventListener(
             'click',
@@ -5283,7 +5172,7 @@ export class SharedCardRenderer {
     ) {
       return;
     }
-    // One that drew nothing shows its text through the branches below, exactly as before values were drawn
+    // One that drew nothing shows its text through the branches below, as a plain text value does
     const displayValue = inlineValue?.text ?? stringValue;
 
     const tagList = resolveTagList(propertyName, card);
@@ -5512,7 +5401,7 @@ export class SharedCardRenderer {
   }
 
   /**
-   * Draws an `image()`, `icon()` or `html()` value into `parent`: a row's or subtitle's `.property-content`, or a list item. The subtitle never holds an html value: `resolveBasesProperty` gives it the value's plain text instead.
+   * Draws an `image()`, `icon()` or `html()` value into `parent`: a row's or subtitle's `.property-value`, or a list item. The subtitle never holds an html value: `resolveBasesProperty` gives it the value's plain text instead.
    * @param role - Decides whether the text an image falls back to keeps its newlines, as the generic branch of `renderPropertyContent` does
    * @returns `'picture'` for an image or icon, `'text'` for an html value, which draws as text and keeps a list's separators, or null when nothing was drawn, so the caller renders `value.text`
    */
@@ -5528,7 +5417,7 @@ export class SharedCardRenderer {
         media: true,
       });
       // The row guard holds headings, inline font sizes and leftover blocks to one row
-      parent.closest('.property-content')?.classList.add('has-html-value');
+      parent.closest('.property-value')?.classList.add('has-html-value');
       // As for an image() value: a still-loading img is 0 wide, so the row's gradient pass re-measures once it has width
       for (const img of Array.from(htmlEl.querySelectorAll('img'))) {
         if (img.complete) continue;
@@ -5604,7 +5493,7 @@ export class SharedCardRenderer {
       tagEl.draggable = true;
       tagEl.tabIndex = -1;
     });
-    // Delegated, one listener per event for the whole wrapper rather than two closures per tag. The drag handler's hover cleanup still finds the card: it walks up from currentTarget, now the wrapper.
+    // Delegated, one listener per event for the whole wrapper rather than two closures per tag. The drag handler's hover cleanup still finds the card: it walks up from currentTarget, which is the wrapper.
     const tagFromEvent = (e: Event): string | undefined => {
       const target = e.target as HTMLElement | null;
       return target?.closest?.<HTMLElement>('a.tag')?.dataset.tag;

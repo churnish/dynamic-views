@@ -1,4 +1,5 @@
 import { vi, type Mock } from 'vitest';
+import { Platform } from 'obsidian';
 
 // The seam under the status probe, for the cases that run the real preload scheduler
 const requestUrl = vi.hoisted(() => vi.fn());
@@ -33,10 +34,9 @@ vi.mock('../../../src/core/image-loader', async (importOriginal) => ({
 import {
   computeScrubIndex,
   applyScrubImage,
-  setupFrameRecovery,
-  setupTouchSwipeNavigation,
+  setupScrubSurface,
+  type ScrubSurfaceOptions,
   type TouchSwipeHandle,
-  type TouchSwipeOptions,
 } from '../../../src/core/multi-image/scrub';
 import {
   observeVisibilityReset,
@@ -60,12 +60,11 @@ import {
 } from '../../../src/core/multi-image/frame-state';
 import {
   brokenImageUrls,
+  createReserveRefill,
   markImageBroken,
+  type ReserveRefill,
 } from '../../../src/core/image-loader';
-import {
-  SCROLL_THROTTLE_MS,
-  FRAME_STEP_ANIMATION_MS,
-} from '../../../src/core/constants';
+import { FRAME_STEP_ANIMATION_MS } from '../../../src/core/constants';
 import {
   deferred,
   HttpFailingImage,
@@ -88,10 +87,7 @@ const readyEverywhere = () => ({ ready: true }) as const;
 /**
  * Create a dual-image thumbnail DOM matching shared-renderer output.
  *
- * The `.bases-view` ancestor and the `.thumbnail-indicator` are both load
- * bearing: without them `scrubEl.closest('.bases-view')` and the lazy indicator
- * query resolve to null, and the scroll-restore registration and the indicator
- * exclusivity claim are skipped in every case that uses this fixture.
+ * The `.bases-view` ancestor and the `.thumbnail-indicator` are both load bearing: without them `scrubEl.closest('.bases-view')` and the lazy indicator query resolve to null, and the scroll lock and the indicator exclusivity claim are skipped in every case that uses this fixture.
  */
 function createDualImageThumb(): {
   thumbEl: HTMLElement;
@@ -332,7 +328,7 @@ describe('applyScrubImage', () => {
 
 // ── setupTouchSwipeNavigation ─────────────────────────────────────────────
 
-describe('setupTouchSwipeNavigation', () => {
+describe('setupScrubSurface', () => {
   let thumbEl: HTMLElement;
   let currImg: HTMLImageElement;
   let nextImg: HTMLImageElement;
@@ -348,6 +344,15 @@ describe('setupTouchSwipeNavigation', () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
+    // The surface registers with the visibility reset observer, which jsdom lacks
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe = vi.fn();
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+      }
+    );
     ({ thumbEl, currImg, nextImg, cardEl, basesView, indicator } =
       createDualImageThumb());
     onReduced = vi.fn();
@@ -369,42 +374,33 @@ describe('setupTouchSwipeNavigation', () => {
   afterEach(() => {
     controller.abort();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     brokenImageUrls.clear();
     while (document.body.firstChild) {
       document.body.removeChild(document.body.firstChild);
     }
   });
 
-  /**
-   * Wire the surface exactly as renderImage does: the swipe, plus the one
-   * recovery path both elements report into, splicing through the same kind of
-   * broken handler the renderer builds.
-   */
+  /** Wire the surface through the renderer's own call, splicing through the same kind of broken handler the renderer builds. Off mobile unless an override says otherwise. */
   function mountSurface(
-    overrides: Partial<TouchSwipeOptions> = {}
+    overrides: Partial<ScrubSurfaceOptions> = {},
+    refill?: ReserveRefill
   ): TouchSwipeHandle {
     const urls = overrides.imageUrls ?? imageUrls;
     // Through the record, as renderImage shows it: a swipe finds the frame on screen by it
     if (urls.length > 0) assignFrame(currImg, urls[0]);
-    let swipe: TouchSwipeHandle | null = null;
-    const onFrameBroken = setupFrameRecovery({
-      elements: [currImg, nextImg],
-      imageUrls: urls,
-      spliceBroken: createPreloadBrokenHandler(urls, cardEl, onReduced),
-      onAllFailed,
-      recover: (el) => swipe?.recover(el),
-      signal: controller.signal,
-    });
-    swipe = setupTouchSwipeNavigation({
+    return setupScrubSurface({
       scrubEl: thumbEl,
       cardEl,
+      elements: [currImg, nextImg],
       imageUrls: urls,
-      signal: controller.signal,
       preloadState,
-      onFrameBroken,
+      spliceBroken: createPreloadBrokenHandler(urls, cardEl, onReduced, refill),
+      onAllFailed,
+      isMobile: false,
+      signal: controller.signal,
       ...overrides,
-    });
-    return swipe;
+    }).swipe;
   }
 
   /** Touch down and cross the direction threshold leftward — commits the next frame without lifting. */
@@ -500,7 +496,7 @@ describe('setupTouchSwipeNavigation', () => {
     // Negative delta (left swipe) — advances to next image (natural scrolling)
     commitLeftSwipe();
 
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(true);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(true);
   });
 
   it('does NOT enter scrub mode when vertical movement dominates', () => {
@@ -518,7 +514,7 @@ describe('setupTouchSwipeNavigation', () => {
       clientY: 25,
     });
 
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
     // No animation classes on children
     const imgs = thumbEl.querySelectorAll('.multi-image-frame');
     for (const img of imgs) {
@@ -535,7 +531,7 @@ describe('setupTouchSwipeNavigation', () => {
       clientY: 30,
     });
 
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
   });
 
   it('does NOT enter scrub mode on pointermove < 10px delta', () => {
@@ -550,7 +546,7 @@ describe('setupTouchSwipeNavigation', () => {
       clientX: 55,
     });
 
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
   });
 
   it('fires onFrameChange exactly once for a committed swipe', () => {
@@ -724,10 +720,10 @@ describe('setupTouchSwipeNavigation', () => {
       pointerType: 'touch',
       clientX: 62,
     });
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(true);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(true);
 
     firePointer(thumbEl, 'pointercancel', { pointerType: 'touch' });
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
   });
 
   it('ignores mouse pointer events', () => {
@@ -742,7 +738,7 @@ describe('setupTouchSwipeNavigation', () => {
       clientX: 62,
     });
 
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
     expect(focusFrame).not.toHaveBeenCalled();
   });
 
@@ -770,13 +766,13 @@ describe('setupTouchSwipeNavigation', () => {
     expect(curr.classList.contains('multi-image-exit-left')).toBe(false);
   });
 
-  it('signal abort mid-scrub restores scroll-locked and removes scrub-hover', () => {
+  it('signal abort mid-scrub restores scroll-locked and removes swipe-active', () => {
     const { reset } = mountSurface();
 
     // Enter scrub mode via horizontal swipe
     commitLeftSwipe();
 
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(true);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(true);
     expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
       true
     );
@@ -784,7 +780,7 @@ describe('setupTouchSwipeNavigation', () => {
     // Call reset mid-scrub
     reset();
 
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
     expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
       false
     );
@@ -797,7 +793,7 @@ describe('setupTouchSwipeNavigation', () => {
 
     dispose();
 
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
     expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
       false
     );
@@ -871,6 +867,21 @@ describe('setupTouchSwipeNavigation', () => {
     }
   });
 
+  // Each broken entry gives its slot to the next picture the note holds, so the set does not empty, and the surface must show what took the slots rather than nothing
+  it('reset shows the first picture that refilled a slot when every frame is marked broken', () => {
+    const { reset } = mountSurface(
+      {},
+      createReserveRefill(['/img/r1.jpg', '/img/r2.jpg'])
+    );
+    for (const url of imageUrls) brokenImageUrls.add(url);
+
+    reset();
+
+    expect(imageUrls).toEqual(['/img/r1.jpg', '/img/r2.jpg']);
+    expect(heldFrame(currImg)).toBe('/img/r1.jpg');
+    expect(onAllFailed).not.toHaveBeenCalled();
+  });
+
   it('wraps from last to first on left swipe at end (looping default)', () => {
     imageUrls = ['/img/a.jpg', '/img/b.jpg'];
     mountSurface();
@@ -920,23 +931,6 @@ describe('setupTouchSwipeNavigation', () => {
     );
   });
 
-  it('restores the hidden indicator on the next scroll of the view', () => {
-    mountSurface();
-
-    commitLeftSwipe();
-    expect(indicator.classList.contains('dynamic-views-icon-hidden')).toBe(
-      true
-    );
-
-    // Past the shared listener's throttle window, which starts unset
-    vi.advanceTimersByTime(SCROLL_THROTTLE_MS + 1);
-    basesView.dispatchEvent(new Event('scroll'));
-
-    expect(indicator.classList.contains('dynamic-views-icon-hidden')).toBe(
-      false
-    );
-  });
-
   // Every image failed validation and was spliced out. The wrap modulo would
   // produce NaN on an empty set, so the swipe path bails before committing.
   it('ignores a swipe on a zero-length image set', () => {
@@ -946,7 +940,7 @@ describe('setupTouchSwipeNavigation', () => {
     commitLeftSwipe();
 
     expect(onFrameChange).not.toHaveBeenCalled();
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
     expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
       false
     );
@@ -961,7 +955,7 @@ describe('setupTouchSwipeNavigation', () => {
     }
   });
 
-  // A surface its failures have left one frame steps back onto that frame. The swipe used to arm itself before finding that out, so the page stopped scrolling under the finger and the next tap was swallowed.
+  // A surface its failures have left one frame steps back onto that frame. A swipe that armed itself before finding that out would stop the page scrolling under the finger and swallow the next tap.
   it('leaves a one-frame surface idle under a horizontal swipe', () => {
     imageUrls = ['/img/a.jpg'];
     mountSurface();
@@ -974,7 +968,7 @@ describe('setupTouchSwipeNavigation', () => {
     expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
       false
     );
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
     expect(indicator.classList.contains('dynamic-views-icon-hidden')).toBe(
       false
     );
@@ -1016,7 +1010,7 @@ describe('setupTouchSwipeNavigation', () => {
     expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
       false
     );
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
   });
 
   it('ends a pen swipe on a cancel that reports pressure 0', () => {
@@ -1058,7 +1052,7 @@ describe('setupTouchSwipeNavigation', () => {
     expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
       false
     );
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
   });
 
   // A primary press means no other pointer of its type is down, so the swipe's own lift went astray
@@ -1085,15 +1079,15 @@ describe('setupTouchSwipeNavigation', () => {
     expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
       false
     );
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
   });
 
   // ── A second finger ─────────────────────────────────────────────────────
   //
   // A second finger landing on the surface reports itself non-primary. Its
-  // press used to end the swipe under way and move the start point the first
-  // finger's next move measured from, and its lift cleared the first finger's
-  // direction decision.
+  // press must not end the swipe under way or move the start point the first
+  // finger's next move measures from, and its lift must not clear the first
+  // finger's direction decision.
 
   /** Finger 1 pressing at `clientX`, `clientY`. */
   function pressFirstFinger(clientX: number, clientY = 0): void {
@@ -1137,7 +1131,7 @@ describe('setupTouchSwipeNavigation', () => {
     expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
       true
     );
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(true);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(true);
 
     moveFirstFinger(36);
 
@@ -1156,7 +1150,7 @@ describe('setupTouchSwipeNavigation', () => {
     moveFirstFinger(45);
 
     expect(onFrameChange).not.toHaveBeenCalled();
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
   });
 
   it("keeps the first finger's vertical decision through a second finger's press and lift", () => {
@@ -1170,7 +1164,7 @@ describe('setupTouchSwipeNavigation', () => {
     moveFirstFinger(10, 25);
 
     expect(onFrameChange).not.toHaveBeenCalled();
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(false);
   });
 
   it('swaps roles and clears src on timeout completion', () => {
@@ -1195,8 +1189,8 @@ describe('setupTouchSwipeNavigation', () => {
 
   // ── Broken destination frame ────────────────────────────────────────────
 
-  // Finishing the slide used to hand the broken frame the current role, and the
-  // splice left the index pointing one past the frame that replaced it.
+  // Finishing the slide must not hand the broken frame the current role, and the
+  // splice must not leave the index pointing one past the frame that replaced it.
   it('keeps the shown frame when the destination fails mid-slide, and the next swipe lands on the next valid frame', () => {
     assignFrame(currImg, '/img/a.jpg');
     mountSurface();
@@ -1271,8 +1265,8 @@ describe('setupTouchSwipeNavigation', () => {
   // ── First frame not yet loaded ──────────────────────────────────────────
   //
   // A swipe that lands before the first frame loads puts the card's first load
-  // on the incoming element. Nothing else watched that element, so the card
-  // never became ready and the frame stayed hidden behind the fade-in gate.
+  // on the incoming element. Unless that element is watched too, the card
+  // never becomes ready and the frame stays hidden behind the fade-in gate.
 
   it('readies a card whose first frame never loaded once the incoming frame loads', () => {
     const onLayoutUpdate = vi.fn();
@@ -1356,9 +1350,9 @@ describe('setupTouchSwipeNavigation', () => {
     vi.advanceTimersByTime(FRAME_STEP_ANIMATION_MS);
   }
 
-  // A swipe hands the current role to the other element, which only the
-  // swipe's own one-shot listener used to watch — a hover frame failing there
-  // was never recovered.
+  // A swipe hands the current role to the other element, and a hover frame
+  // failing there must be recovered, not left to the swipe's own one-shot
+  // listener.
   it('recovers a frame that fails on the element a swipe swapped in', async () => {
     imageUrls.splice(
       0,
@@ -1481,7 +1475,7 @@ describe('setupTouchSwipeNavigation', () => {
     showFirstFrame();
 
     expect(nextImg.getAttribute('src')).toBe('/img/a.jpg');
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(true);
+    expect(thumbEl.classList.contains('swipe-active')).toBe(true);
     expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
       true
     );
@@ -1535,35 +1529,171 @@ describe('setupTouchSwipeNavigation', () => {
 
   // ── Mobile: only a finger may swipe ─────────────────────────────────────
   //
-  // On mobile, a mouse, trackpad, or pen already hover-scrubs this surface, so
-  // letting the same device also swipe it would fight the scrub. Body carries
-  // `is-mobile`, read once at setup — matching the production code path.
+  // On mobile, a mouse, trackpad, or pen already hover-scrubs this surface, so letting the same device also swipe it would fight the scrub. The renderer hands in its `app.isMobile`, the test that chose Scrub for the card.
 
   describe('on mobile', () => {
-    beforeEach(() => {
-      document.body.classList.add('is-mobile');
-    });
-
-    afterEach(() => {
-      document.body.classList.remove('is-mobile');
-    });
-
     it('a pen pointer sequence does not change the frame', () => {
-      mountSurface();
+      mountSurface({ isMobile: true });
 
       penSwipeLeft();
       firePointer(thumbEl, 'pointerup', { pointerType: 'pen', pressure: 0.5 });
 
-      expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+      expect(thumbEl.classList.contains('swipe-active')).toBe(false);
       expect(currImg.classList.contains('multi-image-exit-left')).toBe(false);
     });
 
     it('a touch sequence still changes the frame', () => {
-      mountSurface();
+      mountSurface({ isMobile: true });
 
       commitLeftSwipe();
 
       expect(currImg.classList.contains('multi-image-exit-left')).toBe(true);
+    });
+  });
+
+  // ── Incoming frame decoding ─────────────────────────────────────────────
+  //
+  // Only the Android app decodes a slide's incoming frame asynchronously: there a large picture's synchronous first decode holds the frame and skips the slide, while desktop Chromium would paint the incoming frame empty and WebKit ignores the attribute.
+
+  describe('incoming frame decoding', () => {
+    /** Each decode() the case started, oldest first; jsdom has no decode(), so every case runs on this stand-in. */
+    let decodes: (ReturnType<typeof deferred<void>> & {
+      el: HTMLImageElement;
+    })[];
+
+    beforeEach(() => {
+      decodes = [];
+      HTMLImageElement.prototype.decode = function (
+        this: HTMLImageElement
+      ): Promise<void> {
+        const d = deferred<void>();
+        decodes.push({ ...d, el: this });
+        return d.promise;
+      };
+    });
+
+    afterEach(() => {
+      Platform.isAndroidApp = false;
+      delete (HTMLImageElement.prototype as Partial<HTMLImageElement>).decode;
+    });
+
+    it('hides the frame a swipe slides in until its decode settles in the Android app', async () => {
+      Platform.isAndroidApp = true;
+      mountSurface({ isMobile: true });
+
+      commitLeftSwipe();
+
+      expect(nextImg.classList.contains('dynamic-views-decode-pending')).toBe(
+        true
+      );
+      expect(currImg.classList.contains('dynamic-views-decode-pending')).toBe(
+        false
+      );
+      decodes[0].resolve();
+      await flushMicrotasks();
+      expect(nextImg.classList.contains('dynamic-views-decode-pending')).toBe(
+        false
+      );
+    });
+
+    it('lets a frame still downloading stream in without waiting on a decode', async () => {
+      Platform.isAndroidApp = true;
+      mountSurface({ isMobile: true });
+
+      vi.mocked(focusFrame).mockReturnValueOnce({
+        pending: Promise.resolve({ kind: 'native' }),
+      });
+      commitLeftSwipe();
+      await flushMicrotasks();
+
+      expect(nextImg.getAttribute('src')).toBe(imageUrls[1]);
+      expect(nextImg.classList.contains('dynamic-views-decode-pending')).toBe(
+        false
+      );
+      expect(decodes).toHaveLength(0);
+    });
+
+    it('shows the frame at once when its decode is rejected', async () => {
+      Platform.isAndroidApp = true;
+      mountSurface({ isMobile: true });
+
+      commitLeftSwipe();
+      decodes[0].reject(new DOMException('cannot be decoded', 'EncodingError'));
+      await flushMicrotasks();
+
+      expect(nextImg.classList.contains('dynamic-views-decode-pending')).toBe(
+        false
+      );
+    });
+
+    it('shows a slid-in frame still waiting on its decode once a reset swaps it back in place', () => {
+      Platform.isAndroidApp = true;
+      const swipe = mountSurface({ isMobile: true });
+
+      swipeLeft();
+      swipe.reset();
+
+      expect(currImg.classList.contains('dynamic-views-decode-pending')).toBe(
+        false
+      );
+      expect(nextImg.classList.contains('dynamic-views-decode-pending')).toBe(
+        false
+      );
+    });
+
+    it('leaves a later reveal pending when an earlier decode of the same element settles', async () => {
+      Platform.isAndroidApp = true;
+      mountSurface({ isMobile: true });
+
+      // Three swipes inside one slide: each takes the other element, so the third slides the first one's element in again
+      swipeLeft();
+      swipeLeft();
+      commitLeftSwipe();
+      const [first, , third] = decodes;
+      expect(third.el).toBe(first.el);
+      first.resolve();
+      await flushMicrotasks();
+
+      expect(first.el.classList.contains('dynamic-views-decode-pending')).toBe(
+        true
+      );
+      third.resolve();
+      await flushMicrotasks();
+      expect(first.el.classList.contains('dynamic-views-decode-pending')).toBe(
+        false
+      );
+    });
+
+    it('marks the frame a swipe slides in async in the Android app', () => {
+      Platform.isAndroidApp = true;
+      mountSurface({ isMobile: true });
+
+      commitLeftSwipe();
+
+      expect(nextImg.getAttribute('decoding')).toBe('async');
+      expect(currImg.hasAttribute('decoding')).toBe(false);
+    });
+
+    it('drops the attribute from a slid-in frame before a reset swaps it back in place', () => {
+      Platform.isAndroidApp = true;
+      const swipe = mountSurface({ isMobile: true });
+
+      swipeLeft();
+      swipe.reset();
+
+      expect(currImg.hasAttribute('decoding')).toBe(false);
+      expect(nextImg.hasAttribute('decoding')).toBe(false);
+    });
+
+    it('leaves the incoming frame without the attribute elsewhere', () => {
+      mountSurface({ isMobile: true });
+
+      commitLeftSwipe();
+
+      expect(nextImg.hasAttribute('decoding')).toBe(false);
+      expect(nextImg.classList.contains('dynamic-views-decode-pending')).toBe(
+        false
+      );
     });
   });
 });
@@ -1572,43 +1702,55 @@ describe('setupTouchSwipeNavigation', () => {
 
 describe('observeVisibilityReset / unobserveVisibilityReset', () => {
   let thumbEl: HTMLElement;
-  let mockObserve: Mock;
-  let mockUnobserve: Mock;
+  /** The observer the steps module built for the case's window, and the callback handed to it. */
+  let observer: { observe: Mock; unobserve: Mock };
   let ioCallback: IntersectionObserverCallback;
 
+  // Each case's surface lives in a fresh iframe's document: the module keeps one observer per window, so a fresh window is what makes the case's own stub the one constructed, whatever ran earlier in the file
   beforeEach(() => {
-    thumbEl = document.createElement('div');
-
-    mockObserve = vi.fn();
-    mockUnobserve = vi.fn();
-
-    // Capture the IO callback so we can fire it manually
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        constructor(cb: IntersectionObserverCallback) {
-          ioCallback = cb;
-        }
-        observe = mockObserve;
-        unobserve = mockUnobserve;
-        disconnect = vi.fn();
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const frameWindow = frame.contentWindow as Window & {
+      IntersectionObserver: unknown;
+    };
+    frameWindow.IntersectionObserver = class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+      constructor(cb: IntersectionObserverCallback) {
+        ioCallback = cb;
+        // eslint-disable-next-line @typescript-eslint/no-this-alias -- the instance under test, captured as the module builds it
+        observer = this;
       }
-    );
+    };
+    thumbEl = frameWindow.document.createElement('div');
   });
 
   afterEach(() => {
-    vi.unstubAllGlobals();
+    document.body.replaceChildren();
+  });
+
+  /** Fire the observer's callback for `entries`, as the browser batches them. */
+  const deliver = (
+    ...entries: Array<{ target: Element; isIntersecting: boolean }>
+  ): void =>
+    ioCallback(
+      entries as unknown as IntersectionObserverEntry[],
+      observer as unknown as IntersectionObserver
+    );
+
+  it('observes the element it registers', () => {
+    observeVisibilityReset(thumbEl, vi.fn());
+
+    expect(observer.observe).toHaveBeenCalledWith(thumbEl);
   });
 
   it('calls onReset when re-entering after being hidden', () => {
     const onReset = vi.fn();
     observeVisibilityReset(thumbEl, onReset);
 
-    // Go out of view
-    ioCallback([{ target: thumbEl, isIntersecting: false } as any], {} as any);
-
-    // Come back into view
-    ioCallback([{ target: thumbEl, isIntersecting: true } as any], {} as any);
+    deliver({ target: thumbEl, isIntersecting: false });
+    deliver({ target: thumbEl, isIntersecting: true });
 
     expect(onReset).toHaveBeenCalledTimes(1);
   });
@@ -1617,50 +1759,41 @@ describe('observeVisibilityReset / unobserveVisibilityReset', () => {
     const onReset = vi.fn();
     observeVisibilityReset(thumbEl, onReset);
 
-    ioCallback([{ target: thumbEl, isIntersecting: true } as any], {} as any);
+    deliver({ target: thumbEl, isIntersecting: true });
 
     expect(onReset).not.toHaveBeenCalled();
   });
 
   it('processes ALL entries in batch (not just first)', () => {
-    const thumbEl2 = document.createElement('div');
+    const thumbEl2 = thumbEl.ownerDocument.createElement('div');
     const onReset1 = vi.fn();
     const onReset2 = vi.fn();
 
     observeVisibilityReset(thumbEl, onReset1);
     observeVisibilityReset(thumbEl2, onReset2);
 
-    // Simulate both going out of view
-    ioCallback(
-      [
-        { target: thumbEl, isIntersecting: false } as any,
-        { target: thumbEl2, isIntersecting: false } as any,
-      ],
-      {} as any
+    deliver(
+      { target: thumbEl, isIntersecting: false },
+      { target: thumbEl2, isIntersecting: false }
     );
-
-    // Simulate both coming back
-    ioCallback(
-      [
-        { target: thumbEl, isIntersecting: true } as any,
-        { target: thumbEl2, isIntersecting: true } as any,
-      ],
-      {} as any
+    deliver(
+      { target: thumbEl, isIntersecting: true },
+      { target: thumbEl2, isIntersecting: true }
     );
 
     expect(onReset1).toHaveBeenCalledTimes(1);
     expect(onReset2).toHaveBeenCalledTimes(1);
   });
 
-  it('unobserveVisibilityReset removes state so IO callback is a no-op', () => {
+  it('unobserveVisibilityReset stops observing the element and drops its state', () => {
     const onReset = vi.fn();
     observeVisibilityReset(thumbEl, onReset);
     unobserveVisibilityReset(thumbEl);
 
-    // IO callback for unobserved element should be a no-op since state was deleted
-    ioCallback([{ target: thumbEl, isIntersecting: false } as any], {} as any);
-    ioCallback([{ target: thumbEl, isIntersecting: true } as any], {} as any);
-
+    expect(observer.unobserve).toHaveBeenCalledWith(thumbEl);
+    // A delivery already queued for it is a no-op
+    deliver({ target: thumbEl, isIntersecting: false });
+    deliver({ target: thumbEl, isIntersecting: true });
     expect(onReset).not.toHaveBeenCalled();
   });
 });

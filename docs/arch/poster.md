@@ -2,7 +2,7 @@
 title: Poster image format
 description: Poster image format architecture — static content clipping, scroll reset, tap-to-reveal, hover intent, display mode switching, and the CSS-only vs full-render setting boundary.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # Poster image format
 
@@ -35,9 +35,9 @@ Its color comes from the per-view `tint` setting, which `applyLineAndModeVariabl
 
 JS always writes one of the three classes, so every card always carries a tint class — there is no untinted state to guard against. Each palette rule is two selectors: the explicit tint, plus the `tint-adapt` arm gated on `body.theme-dark` or `body.theme-light`.
 
-Both the gradient stops and the fade-mode text color overrides (`--text-normal`, `--text-muted`, `--text-faint` and their `--dynamic-views-*` twins) read these variables, so light fade flips the text dark in the same rule. The variables are set on `.card.image-format-poster.has-poster` and inherit down to `.poster-gradient`. The text rungs are `--color-base-10` and `--color-base-30` of the scale opposite the veil (the light scale for Dark, the dark scale for Light), published on `body` by [color-scale-probe.ts](../../src/core/color-scale-probe.ts); the hex fallbacks render before its first run.
+The gradient stops read these variables, and the same two rules re-point the text (`--text-normal`, `--text-muted`, `--text-faint` and their `--dynamic-views-*` twins) through `overlay-text-colors()` ([_backdrop.scss](../../styles/card/_backdrop.scss)), as the overlay and backdrop arms do, so light fade flips the text dark in the rule that whitens the gradient. Both are set on `.card.image-format-poster.has-poster`, and the variables inherit down to `.poster-gradient`. The text rungs are `--color-base-10` and `--color-base-30` of the scale opposite the veil (the light scale for Dark, the dark scale for Light), published on `body` by [color-scale-probe.ts](../../src/core/color-scale-probe.ts); the hex fallbacks render before its first run.
 
-Preset text colors follow the veil too: in light mode, a Fade or Overlay poster with Tint Dark re-points the card preset palette to the dark theme's hue colors and accent, so a text color setting on Red or Accent shows the dark-mode value over the dark veil — see [Card preset palette](../patterns/css-variable-wrapping.md#card-preset-palette-and-the-dark-veil-re-point).
+Preset text colors follow the veil too: in light mode, a Fade or Overlay poster with Tint Dark re-points the card preset palette to the dark theme's hue colors and accent, so a text color setting on Red or Accent shows the dark-mode value over the dark veil; in dark mode, one with Tint Light re-points it to the light theme's — see [Card preset palette](../patterns/css-variable-wrapping.md#card-preset-palette-and-the-veil-re-points).
 
 `tint` is in `CSS_ONLY_SETTINGS_KEYS` — a repaint-only setting that changes the container class without re-rendering cards or resetting scroll.
 
@@ -50,7 +50,7 @@ The `interactToShowDetails` setting controls the interaction model:
 | `false` (default) | `poster-static` | Content always visible, JS clips overflow |
 | `true` | *(none)* | Content hidden, revealed on hover (desktop) or tap (mobile) |
 
-**This setting is NOT CSS-only** — toggling it requires a full re-render because interactive mode depends on render-time event handler setup (`setupHoverIntent` for desktop hover, `isPosterClickReveal` for mobile tap). The container-level `poster-static` class toggle alone is insufficient. See [hover-and-touch.md](../patterns/hover-and-touch.md) for the pointer type filtering and hover intent gating architecture.
+**This setting is NOT CSS-only** — toggling it requires a full re-render because interactive mode depends on render-time event handler setup (the poster reveal's subscription to the card's hover intent for desktop hover, `isPosterClickReveal` for mobile tap). The container-level `poster-static` class toggle alone is insufficient. See [hover-and-touch.md](../patterns/hover-and-touch.md) for the pointer type filtering and hover intent gating architecture.
 
 ## Static clipping pipeline
 
@@ -218,13 +218,13 @@ Called on: unhover (desktop), untap (mobile), dismiss-other (revealing card B di
 
 ## Hover intent
 
-Desktop poster hover uses `setupHoverIntent` — requires `mousemove` after `mouseenter` before activating. This prevents scroll-triggered false activations (mouse stationary, viewport scrolls card under cursor).
+Desktop poster hover rides the card's hover intent — it requires a pointer move after entry before activating. This prevents scroll-triggered false activations (mouse stationary, viewport scrolls card under cursor).
 
-Two `setupHoverIntent` calls are registered on the same card element:
-1. **Card-level** — gates cursor styles, link hover effects, keyboard nav
-2. **Poster-level** — adds/removes `poster-hover-active` class, calls `resetPosterScroll` on deactivate
+The card runs one hover intent, `setupCardHoverIntent` (`hover-and-touch.ts`), and the poster reveal subscribes to it:
+1. **Card intent** — claims the hover source (cursor styles, link hover effects), records the hovered card for keyboard nav
+2. **Poster reveal subscriber** (`subscribeCardHoverIntent`, only where `canPrimaryHover()` holds and `interactToShowDetails` is on) — adds `poster-hover-active` on activate, removing it from any other card first; removes it and calls `resetPosterScroll` on deactivate
 
-Both share the same `AbortController` signal — they cancel together on card unmount. Each has an independent `hasMoved` closure variable.
+One set of pointer listeners and one `hasMoved` latch serve both, canceled together by the card's `AbortController` signal on unmount. The subscriber needs no `viewer-active` check of its own: the card intent ignores the overlay's leave, and a poster card has no image viewer trigger anyway.
 
 ## `.interact` class lifecycle
 
@@ -235,7 +235,7 @@ This class gates ~60 CSS rules (hover colors, cursors, Slide nav arrows). It mus
 | Tap reveal | Add to revealed card |
 | Tap dismiss | Remove from dismissed card |
 | Dismiss-other (reveal card B) | Remove from card A |
-| Hover activate | *(managed by card-level setupHoverIntent, not poster-specific)* |
+| Hover activate | *(managed by the card's hover intent, `setupCardHoverIntent`, not poster-specific)* |
 | Touch press | *(managed by setupTouchPress, not poster-specific)* |
 
 Leaking it on dismissed cards causes stale hover effects, particularly visible on iPad with pointer input.

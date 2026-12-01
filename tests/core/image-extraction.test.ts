@@ -1,6 +1,5 @@
 import { vi } from 'vitest';
 import { extractImageEmbeds } from '../../src/core/image-extraction';
-import { clearYouTubeThumbnailCache } from '../../src/core/youtube-preview';
 import { App, TFile } from 'obsidian';
 import { youtubeThumbnailUrl } from '../helpers/thumbnail-urls';
 
@@ -11,43 +10,8 @@ async function extractUrls(
   return (await extractImageEmbeds(...args)).urls;
 }
 
-/** The subset of the mock `Image` from `tests/setup.ts` these tests drive. */
-interface MockImage {
-  src: string;
-  naturalWidth: number;
-  onload: (() => void) | null;
-  onerror: (() => void) | null;
-}
-
-const mockImages = (): MockImage[] => (global as any).__imageInstances;
-
-/**
- * Wait until a probe has requested `videoId` at `quality`, then return it.
- *
- * Probes run concurrently, so instances land in the global array interleaved and
- * cannot be addressed by creation index the way the sequential
- * `youtube-preview` tests do — match on `src` instead.
- */
-async function waitForProbe(
-  videoId: string,
-  quality: string
-): Promise<MockImage> {
-  const url = youtubeThumbnailUrl(videoId, quality);
-  for (let tick = 0; tick < 50; tick++) {
-    const img = mockImages().find((candidate) => candidate.src === url);
-    if (img) return img;
-    await Promise.resolve();
-  }
-  throw new Error(`No probe requested ${url}`);
-}
-
-async function succeedProbe(videoId: string, quality = 'maxresdefault') {
-  (await waitForProbe(videoId, quality)).onload?.();
-}
-
-async function failProbe(videoId: string, quality: string) {
-  (await waitForProbe(videoId, quality)).onerror?.();
-}
+/** Every instance of the mock `Image` from `tests/setup.ts` built since a case reset it — extraction must build none. */
+const mockImages = (): unknown[] => (global as any).__imageInstances;
 
 describe('image-extraction', () => {
   describe('extractImageEmbeds', () => {
@@ -58,9 +22,6 @@ describe('image-extraction', () => {
       mockApp = new App();
       mockFile = { path: 'note.md' } as TFile;
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue('');
-      // Resolved thumbnails persist for the life of the module, so fixtures
-      // reusing a video ID would otherwise inherit a previous test's answer
-      clearYouTubeThumbnailCache();
     });
 
     it('should return empty array for empty file', async () => {
@@ -587,131 +548,41 @@ image: https://example.com/cover.png
       });
     });
 
-    // Probes are pre-started concurrently, bounded by the multi-image cap,
-    // and fall back to a lazy call for embeds the cap did not cover
-    describe('YouTube thumbnail resolution', () => {
+    // A YouTube embed is the first rung of the ladder the card's width selects, written at once: the element that shows it checks the rung, so extraction waits on no network
+    describe('YouTube thumbnails', () => {
       const VIDEO_A = 'AAAAAAAAAAA';
       const VIDEO_B = 'BBBBBBBBBBB';
 
       beforeEach(() => {
-        vi.useFakeTimers();
         (global as any).__imageInstances = [];
         (global as any).__lastImage = null;
       });
 
-      afterEach(() => {
-        vi.useRealTimers();
-      });
-
-      it('should resolve two YouTube embeds in document order', async () => {
+      it('fills each slot with the ladder’s first rung, in document order, creating no Image', async () => {
         mockApp.vault.cachedRead = vi
           .fn()
           .mockResolvedValue(
             `![](https://www.youtube.com/watch?v=${VIDEO_A})\n\n![](https://youtu.be/${VIDEO_B})`
           );
 
-        const promise = extractUrls(mockFile, mockApp);
-
-        // Settling the second video first proves both probes were in flight at
-        // once — resolving one at a time would not have requested B yet — and
-        // that the result still follows document order
-        await succeedProbe(VIDEO_B);
-        await succeedProbe(VIDEO_A);
-
-        expect(await promise).toEqual([
+        expect(await extractUrls(mockFile, mockApp)).toEqual([
           youtubeThumbnailUrl(VIDEO_A),
           youtubeThumbnailUrl(VIDEO_B),
         ]);
+        expect(mockImages()).toEqual([]);
       });
 
-      it('should share one probe between two URL forms of the same video', async () => {
+      it('starts at the rung the target width selects', async () => {
         mockApp.vault.cachedRead = vi
           .fn()
-          .mockResolvedValue(
-            `![](https://youtu.be/${VIDEO_A})\n\n![](https://www.youtube.com/watch?v=${VIDEO_A})`
-          );
+          .mockResolvedValue(`![](https://www.youtube.com/watch?v=${VIDEO_A})`);
 
-        const promise = extractUrls(mockFile, mockApp);
-        await succeedProbe(VIDEO_A);
-        const result = await promise;
-
-        // Dedup upstream is by path, so both embeds survive it — keying probes
-        // by video ID is what stops the same thumbnail being fetched twice
-        expect(mockImages()).toHaveLength(1);
-        expect(result).toEqual([
-          youtubeThumbnailUrl(VIDEO_A),
-          youtubeThumbnailUrl(VIDEO_A),
-        ]);
+        expect(
+          await extractUrls(mockFile, mockApp, { youtubeTargetWidth: 384 })
+        ).toEqual([youtubeThumbnailUrl(VIDEO_A, 'hqdefault')]);
       });
 
-      it('should resolve past the pre-start cap lazily', async () => {
-        // A YouTube embed that resolves to nothing fills no result slot, so the
-        // loop can run further than the cap's worth of pre-started probes.
-        // The cap is a compile-time constant, so it is mocked with the
-        // non-hoisted form — a file-wide `vi.mock` would drop the sibling tests
-        // below the two concurrent probes they need.
-        vi.resetModules();
-        vi.doMock('../../src/core/constants', async (importOriginal) => ({
-          ...(await importOriginal<
-            typeof import('../../src/core/constants')
-          >()),
-          MAX_MULTI_IMAGES: 1,
-        }));
-        const { extractImageEmbeds } =
-          await import('../../src/core/image-extraction');
-
-        mockApp.vault.cachedRead = vi
-          .fn()
-          .mockResolvedValue(
-            `![](https://www.youtube.com/watch?v=${VIDEO_A})\n\n![](https://youtu.be/${VIDEO_B})`
-          );
-
-        const promise = extractImageEmbeds(mockFile, mockApp);
-
-        await waitForProbe(VIDEO_A, 'maxresdefault');
-        expect(mockImages()).toHaveLength(1);
-
-        await failProbe(VIDEO_A, 'maxresdefault');
-        await failProbe(VIDEO_A, 'sddefault');
-        await failProbe(VIDEO_A, 'hqdefault');
-        await failProbe(VIDEO_A, 'mqdefault');
-        await succeedProbe(VIDEO_B);
-
-        expect((await promise).urls).toEqual([youtubeThumbnailUrl(VIDEO_B)]);
-
-        vi.doUnmock('../../src/core/constants');
-      });
-
-      // Slots an earlier image already fills for certain come off the budget, so
-      // a probe past it could only answer for a slot nothing is left to hold
-      it('should pre-start no more probes than the slots the budget leaves', async () => {
-        const VIDEO_C = 'CCCCCCCCCCC';
-        mockApp.metadataCache.getFirstLinkpathDest = vi.fn((path: string) => ({
-          extension: 'png',
-          path,
-        })) as any;
-        mockApp.vault.getResourcePath = vi.fn(
-          (file: TFile) => `app://local/${file.path}`
-        );
-        mockApp.vault.cachedRead = vi
-          .fn()
-          .mockResolvedValue(
-            `![[one.png]]\n![[two.png]]\n![](https://youtu.be/${VIDEO_A})\n![](https://youtu.be/${VIDEO_B})\n![](https://youtu.be/${VIDEO_C})`
-          );
-
-        const promise = extractUrls(mockFile, mockApp, undefined, 3);
-        await waitForProbe(VIDEO_A, 'maxresdefault');
-        expect(mockImages()).toHaveLength(1);
-        await succeedProbe(VIDEO_A);
-
-        expect(await promise).toEqual([
-          'app://local/one.png',
-          'app://local/two.png',
-          youtubeThumbnailUrl(VIDEO_A),
-        ]);
-      });
-
-      it('should start no probes when YouTube is disabled', async () => {
+      it('gives a YouTube embed no slot when YouTube is disabled', async () => {
         mockApp.vault.cachedRead = vi
           .fn()
           .mockResolvedValue(`![](https://www.youtube.com/watch?v=${VIDEO_A})`);
@@ -722,59 +593,7 @@ image: https://example.com/cover.png
         expect(mockImages()).toEqual([]);
       });
 
-      it('should probe the rung the target width asks for', async () => {
-        mockApp.vault.cachedRead = vi
-          .fn()
-          .mockResolvedValue(`![](https://www.youtube.com/watch?v=${VIDEO_A})`);
-
-        // The whole point of threading the width down five signatures: without
-        // it the card fetches 1280px for a thumbnail it renders at 128px
-        const promise = extractUrls(mockFile, mockApp, {
-          youtubeTargetWidth: 384,
-        });
-        await succeedProbe(VIDEO_A, 'hqdefault');
-
-        expect(await promise).toEqual([
-          youtubeThumbnailUrl(VIDEO_A, 'hqdefault'),
-        ]);
-        expect(mockImages()).toHaveLength(1);
-      });
-
-      // A probe that failed on the network says nothing about the video, so the caller must not keep a result that lacks its thumbnail
-      it('should report a video whose probe failed on the network, and add no URL for it', async () => {
-        mockApp.vault.cachedRead = vi
-          .fn()
-          .mockResolvedValue(`![](https://www.youtube.com/watch?v=${VIDEO_A})`);
-
-        // 128 walks mqdefault alone
-        const promise = extractImageEmbeds(mockFile, mockApp, {
-          youtubeTargetWidth: 128,
-        });
-        await failProbe(VIDEO_A, 'mqdefault');
-        const { urls, transientYouTubeIds } = await promise;
-
-        expect(urls).toEqual([]);
-        expect(transientYouTubeIds).toEqual([VIDEO_A]);
-      });
-
-      it('should report nothing for a video whose every rung answered the placeholder', async () => {
-        mockApp.vault.cachedRead = vi
-          .fn()
-          .mockResolvedValue(`![](https://www.youtube.com/watch?v=${VIDEO_A})`);
-
-        const promise = extractImageEmbeds(mockFile, mockApp, {
-          youtubeTargetWidth: 128,
-        });
-        const probe = await waitForProbe(VIDEO_A, 'mqdefault');
-        probe.naturalWidth = 120;
-        probe.onload?.();
-        const { urls, transientYouTubeIds } = await promise;
-
-        expect(urls).toEqual([]);
-        expect(transientYouTubeIds).toEqual([]);
-      });
-
-      it('should start no probes for a non-YouTube external image', async () => {
+      it('leaves a non-YouTube external image as written', async () => {
         mockApp.vault.cachedRead = vi
           .fn()
           .mockResolvedValue('![](https://example.org/a.png)');
@@ -782,7 +601,6 @@ image: https://example.com/cover.png
         expect(await extractUrls(mockFile, mockApp)).toEqual([
           'https://example.org/a.png',
         ]);
-        expect(mockImages()).toEqual([]);
       });
 
       // Neither a video nor an image, so it must not hold a slot a real image could fill
@@ -802,7 +620,141 @@ image: https://example.com/cover.png
         expect(await extractUrls(mockFile, mockApp, undefined, 1)).toEqual([
           'app://local/one.png',
         ]);
-        expect(mockImages()).toEqual([]);
+      });
+
+      // getYouTubeVideoId returns whatever text the URL carries, whose thumbnail answers the stand-in and could never be recognized as a rung to step down from
+      it.each([
+        ['a short link with a second path segment', 'https://youtu.be/abc/def'],
+        [
+          'a watch link whose v carries a second query',
+          `https://www.youtube.com/watch?v=${VIDEO_A}?t=10`,
+        ],
+      ])('gives %s no slot', async (_, url) => {
+        mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`![](${url})`);
+
+        expect(await extractUrls(mockFile, mockApp)).toEqual([]);
+      });
+    });
+
+    // Every image past the cap is kept, so a slot whose picture fails at runtime takes the next one the note holds
+    describe('reserve', () => {
+      /** Every internal link resolves to a PNG of its own name. */
+      const resolveLinksAsImages = () => {
+        mockApp.metadataCache.getFirstLinkpathDest = vi.fn((path: string) => ({
+          extension: 'png',
+          path,
+        })) as any;
+        mockApp.vault.getResourcePath = vi.fn(
+          (file: TFile) => `app://local/${file.path}`
+        );
+      };
+
+      it('holds every image past the slots, in document order and uncapped', async () => {
+        resolveLinksAsImages();
+        const names = Array.from({ length: 25 }, (_, i) => `img-${i}.png`);
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue(names.map((name) => `![[${name}]]`).join('\n'));
+
+        const { urls, reserve } = await extractImageEmbeds(
+          mockFile,
+          mockApp,
+          undefined,
+          3
+        );
+
+        expect(urls).toEqual(names.slice(0, 3).map((n) => `app://local/${n}`));
+        expect(reserve).toEqual(names.slice(3).map((n) => `app://local/${n}`));
+      });
+
+      it('is empty when the slots hold every image', async () => {
+        resolveLinksAsImages();
+        mockApp.vault.cachedRead = vi.fn().mockResolvedValue('![[one.png]]');
+
+        expect((await extractImageEmbeds(mockFile, mockApp)).reserve).toEqual(
+          []
+        );
+      });
+
+      // An image created later could only reach the reserve, which no event needs to follow
+      it('reports no unresolved link past the last slot', async () => {
+        mockApp.metadataCache.getFirstLinkpathDest = vi.fn((path: string) =>
+          path.startsWith('present')
+            ? ({ extension: 'png', path } as TFile)
+            : null
+        );
+        mockApp.vault.getResourcePath = vi.fn(
+          (file: TFile) => `app://local/${file.path}`
+        );
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue(
+            '![[before.png]]\n![[present.png]]\n![[after.png]]\n![[present-2.png]]'
+          );
+
+        const { urls, reserve, unresolvedLinkPaths } = await extractImageEmbeds(
+          mockFile,
+          mockApp,
+          undefined,
+          1
+        );
+
+        expect(urls).toEqual(['app://local/present.png']);
+        expect(reserve).toEqual(['app://local/present-2.png']);
+        expect(unresolvedLinkPaths).toEqual(['before.png']);
+      });
+    });
+
+    // Two paths to one picture take one slot, so the next picture takes the other instead of the renderer's own dedup showing one fewer
+    describe('deduplication by URL', () => {
+      it('gives two URL forms of one video one slot', async () => {
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue(
+            '![](https://youtu.be/AAAAAAAAAAA)\n![](https://www.youtube.com/watch?v=AAAAAAAAAAA)\n![](https://example.org/b.png)'
+          );
+
+        expect(await extractUrls(mockFile, mockApp)).toEqual([
+          youtubeThumbnailUrl('AAAAAAAAAAA'),
+          'https://example.org/b.png',
+        ]);
+      });
+
+      it('gives a wikilink and a Markdown embed of one file one slot', async () => {
+        mockApp.metadataCache.getFirstLinkpathDest = vi.fn((path: string) => ({
+          extension: 'png',
+          path: path === 'a.png' ? 'a.png' : path,
+        })) as any;
+        mockApp.vault.getResourcePath = vi.fn(
+          (file: TFile) => `app://local/${file.path}`
+        );
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue('![[a.png]]\n![](a.png)\n![[b.png]]');
+
+        expect(await extractUrls(mockFile, mockApp, undefined, 2)).toEqual([
+          'app://local/a.png',
+          'app://local/b.png',
+        ]);
+      });
+
+      it('skips an embed repeating one of the caller’s own images, in the slots and the reserve', async () => {
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue(
+            '![](https://example.org/a.png)\n![](https://example.org/b.png)\n![](https://example.org/c.png)\n![](https://example.org/a.png?x)'
+          );
+
+        const { urls, reserve } = await extractImageEmbeds(
+          mockFile,
+          mockApp,
+          undefined,
+          1,
+          ['https://example.org/a.png', 'https://example.org/c.png']
+        );
+
+        expect(urls).toEqual(['https://example.org/b.png']);
+        expect(reserve).toEqual(['https://example.org/a.png?x']);
       });
     });
 

@@ -1,16 +1,37 @@
 import { afterTwoFrames } from '../utils/after-two-frames';
 import { getOwnerWindow } from '../utils/owner-window';
-import { isClearedImageSrc } from './image';
+import { isClearedImageSrc, isExternalUrl } from './image';
+import { MAX_MULTI_IMAGES } from './constants';
+import {
+  assignFrame,
+  HIDDEN_CLASS,
+  heldFrame,
+} from './multi-image/frame-state';
+import { isThumbnailStandIn } from './youtube-preview';
+import { endRungPendingIfReal } from './youtube-step-down';
+import {
+  IMAGE_PENDING_CLASS,
+  applyImagelessStructure,
+  dropParkedPicture,
+  isPictureParked,
+  parkPicture,
+  takeParkedPicture,
+} from './pending-picture';
 
-// Pictures and frames that failed since their card last drew. Each draw of a card (a full render, an in-place image change, a virtual-scroll remount) forgets its own through forgetBrokenUrls and so tries every picture again, as native Cards view does (app.js 1.14.2 `w8`).
+// Pictures and frames that failed since their card last drew. Each draw of a card (a full render, an in-place image change, a virtual-scroll remount) forgets its own through forgetBrokenUrls and so tries every picture again, as native Cards view does (Obsidian 1.14.2).
 // Within one draw it is the skip set scrub, Slide, preload and the image viewer read. An img error cannot tell a broken picture from an unreachable host, so neither may outlive the card's next draw.
 // Accepted: a card that stays inside the mounted zone keeps its placeholder until it draws again; a genuinely broken picture is requested again on every draw, its cover empty until the error; and forgetting a URL clears it for another card showing it too, whose next Slide or image viewer step retries it, while a card that spliced it out of its own frames keeps it out until its own next draw.
-// Plugin load and unload still clear it.
+// Plugin load and unload still clear it, through resetBrokenImageUrls.
 export const brokenImageUrls = new Set<string>();
 
 /** Mark a URL as broken — skipped until its card draws again */
 export function markImageBroken(url: string): void {
   brokenImageUrls.add(url);
+}
+
+/** Forget every failure, for a fresh plugin load and on unload: no card has drawn yet, or none will draw again. */
+export function resetBrokenImageUrls(): void {
+  brokenImageUrls.clear();
 }
 
 /** Forget the given URLs' failures as their card draws, so the draw tries each one again */
@@ -19,68 +40,83 @@ export function forgetBrokenUrls(urls: readonly string[]): void {
   for (const url of urls) brokenImageUrls.delete(url);
 }
 
-/** Inject placeholder element when all card images fail at runtime */
+/** The first reserve picture that is neither marked broken nor already in the surface's live set, or null when none is left. */
+export function nextReserveUrl(
+  reserve: readonly string[],
+  live: readonly string[]
+): string | null {
+  for (const url of reserve) {
+    if (!brokenImageUrls.has(url) && !live.includes(url)) return url;
+  }
+  return null;
+}
+
+/** One surface's refill for a failed slot: the next picture the note holds past the card's set, given the surface's live set, or null. */
+export type ReserveRefill = (live: readonly string[]) => string | null;
+
+/**
+ * Build one surface's refill over a card's reserve, for one draw. Every site of the surface shares the closure, and so its bound: at most `MAX_MULTI_IMAGES` takes, since where a host is unreachable every refill fails too, and unbounded one card would request its whole reserve on every draw before settling.
+ *
+ * Nothing is removed from the reserve: it is shared through the module cache and outlives a remount, and each draw rebuilds its set, its failures and this closure.
+ */
+export function createReserveRefill(
+  reserve: readonly string[] | undefined
+): ReserveRefill {
+  let taken = 0;
+  return (live) => {
+    if (!reserve || taken >= MAX_MULTI_IMAGES) return null;
+    const url = nextReserveUrl(reserve, live);
+    if (url !== null) taken++;
+    return url;
+  };
+}
+
+/** The key an element's measured ratio is cached and read under: the set entry it holds, which every reader of the cache looks up (Masonry's estimate, grid-equalize.ts). A YouTube entry is shown from a lower rung or stepped down, so its `src` would file the ratio where its own card never finds it. An element with no record, or one awaiting its next frame, which still shows and measures the previous picture, falls back to its `src`. */
+function ratioKeyOf(imgEl: HTMLImageElement): string {
+  return heldFrame(imgEl) ?? imgEl.src;
+}
+
+/** The card's picture img, the one whose proof decides parking: a cover's first frame, or the thumbnail, poster or backdrop img. A stand-in or an imageless card has none. */
+const CARD_PICTURE_IMG_SELECTOR =
+  '.card-cover .dynamic-views-image-embed img, .card-thumbnail img, .card-poster img, .card-backdrop img';
+
+/**
+ * Parks the card's picture when it is an external one not yet proven, so the card draws as it would after that picture failed until the first-rows lift or the load handler proves it. Returns whether it parked.
+ *
+ * Never parked: a vault picture; one whose element reports a real width at setup (memory-cached, or streaming for another element), YouTube's stand-in excepted; one whose ratio was measured this session, which `getCachedAspectRatio` answers from memory only for an external key.
+ */
+export function parkCardPictureIfUnproven(
+  cardEl: HTMLElement,
+  signal: AbortSignal,
+  onUnparked: (cardEl: HTMLElement) => void
+): boolean {
+  const img = cardEl.querySelector<HTMLImageElement>(CARD_PICTURE_IMG_SELECTOR);
+  if (!img) return false;
+  const key = ratioKeyOf(img);
+  if (!isExternalUrl(key)) return false;
+  if (img.naturalWidth > 0 && !isThumbnailStandIn(img)) return false;
+  if (getCachedAspectRatio(key) !== undefined) return false;
+  return parkPicture(cardEl, signal, onUnparked);
+}
+
+/** Returns a parked picture to its card at proof, then hands the card to its unpark follow-up. Returns whether the card was parked. */
+function unparkForProof(card: HTMLElement): boolean {
+  const record = takeParkedPicture(card);
+  if (!record) return false;
+  card.classList.remove(IMAGE_PENDING_CLASS);
+  record.swap.restore();
+  record.onUnparked(card);
+  return true;
+}
+
+/** Settle the structure of a card whose every image failed at runtime. A parked picture's card already draws the imageless structure, so its picture is only released. */
 export function handleAllImagesFailed(cardEl: HTMLElement): void {
   cardEl.classList.add('no-valid-images');
-
-  // Thumbnail: remove .card-thumbnail, inject .card-thumbnail-placeholder
-  // Removal (not hiding) ensures :only-child CSS collapse rule in _previews.scss works
-  // A null check, NOT `instanceof HTMLElement`: in a popout the module's binding is the MAIN window's constructor, so the test was false for a card built from the popout's own document and the placeholder never went in.
-  const thumbEl = cardEl.querySelector<HTMLElement>('.card-thumbnail');
-  if (thumbEl) {
-    const parent = thumbEl.parentElement;
-    thumbEl.remove();
-    if (parent) {
-      if (!parent.querySelector('.card-thumbnail-placeholder')) {
-        parent.createDiv({ cls: 'card-thumbnail-placeholder' });
-      }
-      // Mirrors the render path's mark for CSS targeting (see shared-renderer.ts)
-      // — without it, a placeholder-only previews box stays in flow when
-      // there's no text preview beside it, leaving an empty strip where the
-      // never-shown placeholder sits. Callers that have the card in
-      // hand still owe it a syncStructuralClasses() pass: has-body-content and
-      // has-card-content key off this class too, through VISIBLE_BODY_SELECTOR.
-      parent.classList.toggle(
-        'thumbnail-placeholder-only',
-        !parent.querySelector('.card-text-preview-wrapper')
-      );
-    }
+  if (isPictureParked(cardEl)) {
+    dropParkedPicture(cardEl);
     return;
   }
-
-  // Cover: remove .card-cover, inject .card-cover-placeholder in wrapper
-  const wrapper = cardEl.querySelector<HTMLElement>('.card-cover-wrapper');
-  if (wrapper) {
-    wrapper.classList.add('card-cover-wrapper-placeholder');
-    // The card-level pair the render path gives an imageless cover. Every cover-present rule keys on has-cover, so leaving it drew the URL button in its over-image style on top of the title once the cover was gone.
-    cardEl.classList.remove('has-cover');
-    cardEl.classList.add(
-      'has-cover-placeholder',
-      'has-cover-wrapper-placeholder'
-    );
-    const coverEl = wrapper.querySelector('.card-cover');
-    if (coverEl) coverEl.remove();
-    if (!wrapper.querySelector('.card-cover-placeholder')) {
-      wrapper.createDiv({ cls: 'card-cover-placeholder' });
-    }
-    return;
-  }
-
-  // Poster/backdrop: drop the element as well as the reveal-gating class.
-  // The fade gradient, the poster background and the overlay filter are all
-  // scoped to .card-poster / .card-backdrop rather than to .has-poster, so
-  // leaving the element behind paints a fade over an empty box.
-  const posterEl = cardEl.querySelector('.card-poster');
-  if (posterEl) {
-    posterEl.remove();
-    cardEl.classList.remove('has-poster');
-    return;
-  }
-  const backdropEl = cardEl.querySelector('.card-backdrop');
-  if (backdropEl) {
-    backdropEl.remove();
-    cardEl.classList.remove('has-backdrop');
-  }
+  applyImagelessStructure(cardEl);
 }
 
 /** The options every card image entry point below takes. Every field is a difference between their callers, so each is optional. */
@@ -95,7 +131,7 @@ interface CardImageOptions {
 
 /** Options for {@link scheduleAllImagesFailed}. */
 interface AllImagesFailedOptions extends CardImageOptions {
-  /** The src the failure was observed on. When set, the schedule stands down if the img has moved on since: another handler has already advanced it to an image that may load. */
+  /** The set entry the failure was observed on — `heldFrame(imgEl) ?? imgEl.src`, the same fallback the stand-down reads. When set, the schedule stands down if the img has moved on since: another handler has already advanced it to an image that may load. */
   failedSrc?: string;
 }
 
@@ -114,9 +150,13 @@ export function scheduleAllImagesFailed(
   afterTwoFrames(
     getOwnerWindow(cardEl),
     () => {
-      if (failedSrc !== undefined && imgEl.src !== failedSrc) return;
+      if (
+        failedSrc !== undefined &&
+        (heldFrame(imgEl) ?? imgEl.src) !== failedSrc
+      )
+        return;
       // Hide broken image to prevent placeholder icon
-      imgEl.addClass('dynamic-views-hidden');
+      imgEl.classList.add(HIDDEN_CLASS);
       handleAllImagesFailed(cardEl);
       onFailed?.();
       // A card an earlier image already measured keeps that image's ratio
@@ -201,7 +241,7 @@ interface CachedImageMetadata {
   decodedPath: string | null;
 }
 
-// Cache aspect ratio by image URL to avoid layout flash on re-render
+// Cache aspect ratio by the set entry an image shows (ratioKeyOf) to avoid layout flash on re-render
 // Unbounded cache growth is intentional and harmless - entries are small (~20 bytes each)
 // and bounded by user's vault image count; eviction would cause re-measurement flash
 const imageMetadataCache = new Map<string, CachedImageMetadata>();
@@ -317,6 +357,8 @@ export function flushAspectRatioPersistence(): void {
 /** Record a ratio in the persisted store. Hydrates first: saving an un-hydrated store would drop every previously stored entry. */
 function persistAspectRatio(imgSrc: string, aspectRatio: number): void {
   if (!persistenceIO) return;
+  // Vault pictures only, as getCachedAspectRatio reads: external entries already on disk age out of the recency order
+  if (isExternalUrl(imgSrc)) return;
   const key = stripTimestampQuery(imgSrc);
   if (key === null) return;
   hydratePersistedRatios();
@@ -352,6 +394,8 @@ export function getCachedAspectRatio(imgSrc: string): number | undefined {
   // In-memory wins: it is this session's measurement, the persisted value is a prior session's
   const cached = imageMetadataCache.get(imgSrc)?.aspectRatio;
   if (cached !== undefined) return cached;
+  // An external picture's ratio counts only when measured this session: the persisted store answers any URL ending in `?<digits>`, an external cache-buster included, so a ratio from an earlier app session would keep the picture's area open on a host that may no longer answer. One rule then serves every reader: the park test, the Grid mount seed, Grid equalize's unmounted row mates and Masonry's cover estimate.
+  if (isExternalUrl(imgSrc)) return undefined;
   return getPersistedAspectRatio(imgSrc);
 }
 
@@ -427,7 +471,7 @@ export function applyCachedImageMetadata(
   // Don't add image-ready here - wait for actual image load to trigger fade-in
 }
 
-/** Records a measured ratio for a src in the in-memory cache and the persisted store. Caches only: the card's own `aspectRatioSet` mark stays with the load path, since it marks a measured load rather than first rows. */
+/** Records a measured ratio under its key (`ratioKeyOf`) in the in-memory cache and the persisted store. Caches only: the card's own `aspectRatioSet` mark stays with the load path, since it marks a measured load rather than first rows. */
 function cacheMeasuredAspectRatio(src: string, aspectRatio: number): void {
   const cached = imageMetadataCache.get(src);
   const decodedPath = cached?.decodedPath ?? decodeResourcePath(src);
@@ -454,6 +498,9 @@ export function handleImageLoad(
   // Guard against null/empty src
   if (!imgEl.src) return;
 
+  // A load is proof: the box returns to its card before the ratio and the relayout, which then size the card with its picture
+  unparkForProof(cardEl);
+
   // Calculate aspect ratio with validation (always needed for masonry)
   // Require minimum 1px dimensions to catch broken/corrupt images
   const aspectRatio =
@@ -463,7 +510,7 @@ export function handleImageLoad(
 
   // Cache for future re-renders
   if (aspectRatio !== undefined) {
-    cacheMeasuredAspectRatio(imgEl.src, aspectRatio);
+    cacheMeasuredAspectRatio(ratioKeyOf(imgEl), aspectRatio);
     // Lock aspect ratio to first successful image (for a multi-image cover in contain mode)
     cardEl.dataset.aspectRatioSet = '1';
   }
@@ -495,7 +542,7 @@ export function handleImageLoad(
   }
 }
 
-/** Whether an image finished loading before its handlers were attached, on a card not yet made ready — its load event has already fired, so the caller handles the load directly. */
+/** Whether an image finished loading before its handlers were attached, on a card not yet made ready — its load event has already fired, so the caller handles the load directly. Never YouTube's stand-in, which reads complete at 120 wide before its `load` (46 of 46 loads, measured): the step-down takes that `load` and moves the element on. */
 function isLoadedUnhandled(
   imgEl: HTMLImageElement,
   cardEl: HTMLElement
@@ -504,7 +551,8 @@ function isLoadedUnhandled(
     imgEl.complete &&
     imgEl.naturalWidth > 0 &&
     imgEl.naturalHeight > 0 &&
-    !cardEl.classList.contains('image-ready')
+    !cardEl.classList.contains('image-ready') &&
+    !isThumbnailStandIn(imgEl)
   );
 }
 
@@ -557,7 +605,7 @@ interface FirstRowsWatchState {
  *
  * Timers rather than a frame loop: measured in a desktop popout at 120Hz, a frame loop cost 25–37ms of main-thread time per second, mostly the rendering pipeline each requested frame runs, where a 100ms timer cost ~2ms, within idle noise. A lift at most 100ms late is hidden under the fade.
  *
- * The first check comes a full interval after the watch starts, which replaces the old one-frame deferral. A card built while its picture already streams — a re-render, or a second card sharing the same URL — reports `naturalWidth` at setup (measured), and lifting then would drop the fade on the very frame it was set to `opacity: 0`, popping instead of fading. By a full interval later a visible window has styled the image at `opacity: 0`, so the fade ramps. The watch that starts the poll gets that from the timer itself; a watch that joins a pass already pending skips that pass, which may come before the next frame, and is first checked on the one after. An image that loads before its first check takes the `load` path unchanged.
+ * The first check comes a full interval after the watch starts. A card built while its picture already streams — a re-render, or a second card sharing the same URL — reports `naturalWidth` at setup (measured), and lifting then would drop the fade on the very frame it was set to `opacity: 0`, popping instead of fading. By a full interval later a visible window has styled the image at `opacity: 0`, so the fade ramps. The watch that starts the poll gets that from the timer itself; a watch that joins a pass already pending skips that pass, which may come before the next frame, and is first checked on the one after. An image that loads before its first check takes the `load` path unchanged.
  *
  * After 300 checks — 30s at 100ms — a watch drops to the 1s poll, so a stalled download costs a tenth of the callbacks. Chromium never aborts a body stalled after its headers (measured: a 200s stall, then pixels at 210s and `load` at 286s, with no `error`), so the early reveal still comes for slow servers.
  *
@@ -567,7 +615,7 @@ interface FirstRowsWatchState {
  *
  * A card carrying `image-ready` without `image-ratio-known` stays watched — a Masonry virtual-scroll remount or a Grid remount adds `image-ready` at mount, behind `skip-image-fade`, before any outcome arrives. The watch gives a streaming remount its ratio at first rows, where `image-has-pixels` is inert, and caches it; the `load` handler measures one that arrives whole.
  *
- * A hover scrub during the first picture's download moves the watched element onto the scrubbed-to `src`. The watch can then write that frame's ratio at first rows, and `load` later writes whichever `src` loads first on the element, exactly as the load path already did — two relayouts at most, in Masonry contain only, and only for a slow frame streaming visibly: a vault frame, or an external scrub frame, which now streams into an emptied element too rather than arriving whole behind `scrub-loading`.
+ * A hover scrub during the first picture's download moves the watched element onto the scrubbed-to `src`. The watch can then write that frame's ratio at first rows, and `load` later writes whichever frame loads first on the element, exactly as the load path does — two relayouts at most, in Masonry contain only, and only for a slow frame streaming visibly: a vault frame, or an external scrub frame, which streams into an emptied element too rather than arriving whole behind `scrub-loading`.
  */
 const firstRowsWatch: FirstRowsWatchState = {
   fast: new Set(),
@@ -592,19 +640,39 @@ function checkFirstRowsEntry(entry: FirstRowsEntry): boolean {
     !img.isConnected ||
     card.classList.contains('image-has-pixels') ||
     (card.classList.contains('image-ready') &&
-      card.classList.contains('image-ratio-known')) ||
-    img.complete
+      card.classList.contains('image-ratio-known'))
   ) {
     return true;
   }
+  // YouTube's stand-in is no picture, complete (46 of 46 loads, measured) or not (2 of 40): kept watched, so the next rung the step-down gives the element is caught at its own first rows
+  if (isThumbnailStandIn(img)) return false;
+  if (img.complete) return true;
   if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-    card.classList.add('image-has-pixels');
-    // A remount can carry image-ready with no ratio yet: the watch gives a streaming one its ratio at first rows, and caches it, and the load handler handles one that arrives whole
+    // A real rung's width at its first rows proves it, so the streaming reveal and the cover's fade run as for any picture
+    endRungPendingIfReal(img);
+    let unparked = false;
+    // A remount can carry image-ready with no ratio yet: the watch gives a streaming one its ratio at first rows, and caches it, and the load handler handles one that arrives whole. A parked card always enters, since it never has a ratio.
     if (!card.classList.contains('image-ratio-known')) {
       const aspectRatio = img.naturalHeight / img.naturalWidth;
-      cacheMeasuredAspectRatio(img.src, aspectRatio);
+      cacheMeasuredAspectRatio(ratioKeyOf(img), aspectRatio);
       setKnownAspectRatio(card, aspectRatio);
+      // Here rather than in a proof poll of its own: one that unparked ahead of this watch made the watch drop on image-has-pixels before measuring, leaving a Masonry cover or poster collapsed and a YouTube rung hidden until load
+      unparked = unparkForProof(card);
       onLayoutUpdate?.();
+    }
+    // An element back from a display: none box has no before-change style, so the class added in this task would show it at full opacity with no fade (measured on desktop and Android); two frames out the transition runs
+    if (
+      !unparked ||
+      card.classList.contains('skip-image-fade') ||
+      card.closest(`.${REDRAW_NO_FADE_CLASS}`)
+    ) {
+      card.classList.add('image-has-pixels');
+    } else {
+      afterTwoFrames(
+        getOwnerWindow(card),
+        () => card.classList.add('image-has-pixels'),
+        { isStale: () => !card.isConnected }
+      );
     }
     return true;
   }
@@ -711,7 +779,7 @@ export function setupImageLoadHandler(
   } = options;
   // Apply cached metadata immediately to prevent flash on re-render
   if (imgEl.src && !cardEl.classList.contains('image-ready')) {
-    applyCachedImageMetadata(imgEl.src, cardEl);
+    applyCachedImageMetadata(ratioKeyOf(imgEl), cardEl);
   }
 
   // Handle already-loaded images (skip if already processed via cache)
@@ -730,7 +798,8 @@ export function setupImageLoadHandler(
     if (cardEl.dataset.aspectRatioSet) return;
     // Ignore spurious errors from src='' when a swipe or slide clears this element before its first image loads
     if (isClearedImageSrc(imgEl)) return;
-    const failedSrc = imgEl.src;
+    // The set entry the element holds, not frameRaw: while the element awaits its next frame, frameRaw names the awaited entry, which never failed. heldFrame then answers undefined and the mark falls back to the src, a rung URL no set holds for a YouTube frame — accepted, since the next step onto that entry walks to the final error again.
+    const failedSrc = heldFrame(imgEl) ?? imgEl.src;
     markImageBroken(failedSrc);
     // The surface's own recovery settles the placeholder once its last frame fails
     if (framesSettleOwnFailure) return;
@@ -755,10 +824,12 @@ export function setupImageLoadHandler(
 interface SequentialFallbackOptions extends CardImageOptions {
   /** Gives the element the set entry it falls back to. */
   show: (raw: string) => void;
+  /** The surface's refill, which the fallback takes from once the set is exhausted. */
+  refill?: ReserveRefill;
 }
 
 /**
- * Falls back through a card's image set on one element, one entry per `error`, starting from entry 0, which the caller has already shown, and settles the card once the last entry has failed.
+ * Falls back through a card's image set on one element, one entry per `error`, starting from entry 0, which the caller has already shown, then through the pictures the note holds past the set (`refill`), and settles the card once the last of them has failed.
  *
  * A failure is marked by its set entry, the key every reader of `brokenImageUrls` looks up, never by the element's `src`: the getter reads it back in serialized form, which an entry with a space or non-ASCII need not match.
  */
@@ -768,18 +839,26 @@ export function setupSequentialFallback(
   imageUrls: readonly string[],
   options: SequentialFallbackOptions
 ): void {
-  const { signal, onLayoutUpdate, onFailed, show } = options;
+  const { signal, onLayoutUpdate, onFailed, show, refill } = options;
   let currentIndex = 0;
+  // The entry on the element: the set's own, then a reserve picture once the set is exhausted
+  let current = imageUrls[0];
   const tryNextImage = () => {
     if (signal?.aborted) return;
     // A cleared src fires error too, and is no failed load
     if (isClearedImageSrc(imgEl)) return;
-    markImageBroken(imageUrls[currentIndex]);
+    markImageBroken(current);
     currentIndex++;
-    if (currentIndex < imageUrls.length) {
+    // The set first, and the rest of the note's pictures only once it is exhausted, before the card settles as failed
+    const next =
+      currentIndex < imageUrls.length
+        ? imageUrls[currentIndex]
+        : (refill?.(imageUrls) ?? null);
+    if (next !== null) {
       // The element sits inside its card, so this stands down for an unmounted card too
       if (!imgEl.isConnected) return;
-      show(imageUrls[currentIndex]);
+      current = next;
+      show(next);
       return;
     }
     scheduleAllImagesFailed(imgEl, cardEl, {
@@ -791,23 +870,29 @@ export function setupSequentialFallback(
   imgEl.addEventListener('error', tryNextImage, { signal });
 }
 
+/** Options for {@link setupBackdropImageLoader}. */
+interface BackdropImageLoaderOptions extends CardImageOptions {
+  /** The surface's refill, which the fallback takes from once the set is exhausted. */
+  refill?: ReserveRefill;
+}
+
 /**
  * Setup backdrop image loader with AbortSignal support and multi-image fallback
  *
  * @param imgEl - The backdrop image element
  * @param cardEl - The card element
  * @param imageUrls - Array of image URLs for fallback
- * @param options - The render's `signal`, and the layout and failure hooks
+ * @param options - The render's `signal`, the layout and failure hooks, and the surface's `refill`
  */
 export function setupBackdropImageLoader(
   imgEl: HTMLImageElement,
   cardEl: HTMLElement,
   imageUrls: string[],
-  options: CardImageOptions = {}
+  options: BackdropImageLoaderOptions = {}
 ): void {
-  const { signal, onLayoutUpdate, onFailed } = options;
+  const { signal, onLayoutUpdate, onFailed, refill } = options;
   // Apply cached metadata immediately (prevents flash on re-render)
-  applyCachedImageMetadata(imgEl.src, cardEl);
+  applyCachedImageMetadata(ratioKeyOf(imgEl), cardEl);
 
   // Handle already-loaded images synchronously
   if (isLoadedUnhandled(imgEl, cardEl)) {
@@ -832,10 +917,9 @@ export function setupBackdropImageLoader(
     signal,
     onLayoutUpdate,
     onFailed,
-    show: (raw) => {
-      imgEl.removeClass('dynamic-views-hidden');
-      imgEl.src = raw;
-    },
+    refill,
+    // Through the frame record, which unhides the element and starts a YouTube entry at its first rung not known missing
+    show: (raw) => assignFrame(imgEl, raw),
   });
 
   const stopWatch = watchFirstRows(imgEl, cardEl, onLayoutUpdate);

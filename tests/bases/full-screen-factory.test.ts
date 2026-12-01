@@ -4,6 +4,7 @@ import {
   installAnimateRecorder,
   type AnimateRecorder,
 } from '../helpers/viewer-fixtures';
+import { StubResizeObserver } from '../helpers/resize-observer';
 
 // full-screen.ts captures the Capacitor StatusBar plugin at module load; vi.hoisted runs this ahead of the import above, so the capture finds the stub.
 const statusBar = vi.hoisted(() => {
@@ -16,20 +17,6 @@ const statusBar = vi.hoisted(() => {
   };
   return stub;
 });
-
-/** jsdom has no ResizeObserver; this one records each observer so a test can deliver a callback by hand. */
-class ResizeObserverStub {
-  static instances: ResizeObserverStub[] = [];
-  readonly targets: Element[] = [];
-  constructor(readonly callback: ResizeObserverCallback) {
-    ResizeObserverStub.instances.push(this);
-  }
-  observe(target: Element): void {
-    this.targets.push(target);
-  }
-  unobserve(): void {}
-  disconnect(): void {}
-}
 
 // FullScreenController.mount reads CSS variables + getBoundingClientRect —
 // stub just enough DOM to avoid throws in jsdom.
@@ -90,8 +77,8 @@ describe('createFullScreenController', () => {
     }
     document.body.className = '';
     // Every mount without is-android takes the iOS path, which observes .view-content
-    ResizeObserverStub.instances = [];
-    vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+    StubResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', StubResizeObserver);
   });
 
   afterEach(() => {
@@ -423,8 +410,8 @@ describe('createFullScreenController', () => {
 
     /** Deliver the recorded ResizeObserver callback for `target`, as the browser does after it resizes. */
     function deliverResize(target: Element): void {
-      const observer = ResizeObserverStub.instances.find((o) =>
-        o.targets.includes(target)
+      const observer = StubResizeObserver.instances.find((o) =>
+        o.observed.includes(target)
       )!;
       observer.callback([], observer);
     }
@@ -483,8 +470,8 @@ describe('createFullScreenController', () => {
       expect(leafContent.style.getPropertyValue(PANE_VAR)).toBe('');
 
       setPaneHeight(600);
-      const observer = ResizeObserverStub.instances.find((o) =>
-        o.targets.includes(viewContent)
+      const observer = StubResizeObserver.instances.find((o) =>
+        o.observed.includes(viewContent)
       )!;
       observer.callback([], observer);
 

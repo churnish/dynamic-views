@@ -529,6 +529,16 @@ describe('PersistenceManager', () => {
   });
 
   describe('cleanupTemplateSettings (via load)', () => {
+    // '' equals VIEW_DEFAULTS.titleProperty, but in a template it means the title was cleared: new views start from the seed, not ''
+    it('keeps an empty titleProperty', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: { grid: { titleProperty: '', cardSize: 400 } },
+      });
+      await manager.load();
+
+      expect(manager.getSettingsTemplate('grid')?.titleProperty).toBe('');
+    });
+
     it('should remove stale keys not in ViewDefaults', async () => {
       mockPlugin.loadData = vi.fn().mockResolvedValue({
         templates: { grid: { cardSize: 400, deletedSetting: 'stale' } },
@@ -593,9 +603,9 @@ describe('PersistenceManager', () => {
     });
 
     it('should reset invalid enum values to the default and drop them as sparse', async () => {
-      // The reset now lands on VIEW_DEFAULTS' own default ('inline') with no
-      // overlay to keep it, so the sparse pass strips it like any other
-      // default-equal key — a second key proves the rest of the template survives.
+      // The reset lands on VIEW_DEFAULTS' own default ('inline'), so the sparse
+      // pass strips it like any other default-equal key — a second key proves
+      // the rest of the template survives.
       mockPlugin.loadData = vi.fn().mockResolvedValue({
         templates: {
           grid: { propertyNames: 'invalid-mode', cardSize: 400 },
@@ -687,7 +697,7 @@ describe('PersistenceManager', () => {
     });
 
     it("should keep a template's non-default propertyNames ('hide')", async () => {
-      // 'inline' is now the plain VIEW_DEFAULTS default, so 'hide' is a genuine
+      // 'inline' is the VIEW_DEFAULTS default, so 'hide' is a genuine
       // non-default choice and survives sparse cleanup like any other value.
       mockPlugin.loadData = vi.fn().mockResolvedValue({
         templates: { grid: { propertyNames: 'hide' } },

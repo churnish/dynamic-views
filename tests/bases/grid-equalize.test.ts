@@ -2,10 +2,7 @@
  * Tests for Grid row equalization (src/bases/grid-equalize.ts).
  *
  * These drive the shipped equalizeRowRatios and the shipped cover and poster
- * configs. They replaced a hand-copied replica that had drifted: it computed
- * "fixed height active" as the absence of the grid and both values, the
- * opposite of production's presence of masonry or none, and asserted that both,
- * then the default, clears the row variable when production trims it.
+ * configs, not a hand-copied replica, which drifts from production unnoticed.
  */
 
 import { describe, it, expect, vi } from 'vitest';

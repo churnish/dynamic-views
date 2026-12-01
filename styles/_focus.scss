@@ -1,6 +1,6 @@
-/* Focus ring colour, resolved at the CONTAINER rather than read at the card.
+/* Focus ring color, resolved at the CONTAINER rather than read at the card.
    A var() inside a custom property's value is substituted at computed-value time
-   on the element that declares it, so this pins the theme's real muted colour
+   on the element that declares it, so this pins the theme's real muted color
    here and every card inherits the resolved value. That matters because the
    over-image treatment RE-POINTS --dynamic-views-text-muted on the card itself,
    to keep text legible over a photograph: read at the card, the ring's outer
@@ -68,11 +68,11 @@ body
   border-radius: inherit;
   /* Same two inset rings Obsidian draws around a selected image, same tokens: a muted
      line at the card edge over a page-surface band. The line reads the container-scoped
-     copy of the muted colour, never --dynamic-views-text-muted directly — see the note
+     copy of the muted color, never --dynamic-views-text-muted directly — see the note
      at the top of this file. First shadow paints on top, so it
      reads 2px line then 2px gap inward. The gap separates the line from whatever the
      card renders at its border, which is what keeps it legible over a full-bleed cover;
-     where the card is already the page colour it simply does not show, leaving a plain
+     where the card is already the page color it simply does not show, leaving a plain
      muted line. Muted rather than accent in every case, including the accent border
      preset, where the ring's box-shadow REPLACES the border's on this shared ::after
      and an accent ring was indistinguishable from the resting border. */

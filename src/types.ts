@@ -41,8 +41,7 @@ export type RevealInNotebookNavigatorPreset =
   (typeof REVEAL_IN_NOTEBOOK_NAVIGATOR_PRESETS)[number];
 
 /**
- * Settings previously configured through a third-party settings plugin — now
- * typed plugin settings. JS reads these values directly;
+ * Display settings. JS reads these values directly;
  * src/core/display-styles.ts writes the body classes and CSS variables the
  * stylesheet reads.
  */
@@ -151,7 +150,6 @@ export interface ViewDefaults {
   customPropertyValueColor: string;
   propertyValueColorProperty: string;
   showPropertiesSideBySide: boolean;
-  rightSidePropertyPosition: 'left' | 'column' | 'right';
   invertPairingForProperty: string;
   urlProperty: string;
   // Card
@@ -228,25 +226,28 @@ export type LayoutSource =
   | 'image-load'
   | 'expand-group'
   | 'queued-update'
-  | 'card-disconnected-fallback';
+  | 'card-disconnected-fallback'
+  | 'picture-unpark';
 
 // ============================================================================
 // View State Interfaces (shared between grid-view.ts and masonry-view.ts)
 // ============================================================================
 
 /** What a file's image property resolved to. Written as one unit, because the
- *  six fields are decided together and any split lets a card read a color
+ *  seven fields are decided together and any split lets a card read a color
  *  that belongs to a different outcome. */
 export interface ImageOutcome {
   images: string | string[] | null;
+  /** The pictures past `images`' cap, in order — the property images first, then the note's embeds — which refill a slot whose picture fails at runtime. Null when there are none. */
+  reserveImages: string[] | null;
   hasImage: boolean;
   /** CSS color the image property resolved to, or null when it named images. */
   color: string | null;
   /** Registered icon id the image property resolved to, or null. Never set alongside `color`. */
   icon: string | null;
   /** Text the image property resolved to — any plain text that is not a link or URL, kept whole and trimmed, with glued emoji in emoji presentation — or null. Never set alongside `color`, `icon` or `html`. */
-  emoji: string | null;
-  /** Raw HTML of an `html()` value the image property resolved to, trimmed, or null. Set only when the value holds text once its media is dropped. Never set alongside `color`, `icon` or `emoji`. */
+  text: string | null;
+  /** Raw HTML of an `html()` value the image property resolved to, trimmed, or null. Set only when the value holds text once its media is dropped. Never set alongside `color`, `icon` or `text`. */
   html: string | null;
 }
 
@@ -264,7 +265,7 @@ export interface ContentCache {
   images: WeakMap<TFile, ImageOutcome>;
 }
 
-/** The previous render's hashes and version, which both views' processDataUpdate compares to choose a render path, and the abort control of the render in flight. The hashes are written only by CardViewShared.claimRenderHashes() — lastCollapsedHash by claimDrawnFoldSet() too — and cleared only by invalidateRender(). */
+/** The previous render's hashes and version, which both views' processDataUpdate compares to choose a render path, and the abort control of the render in flight. The hashes are written only by CardViewShared.claimRenderHashes() — lastDrawnFolds by claimDrawnFoldSet() too — and cleared only by invalidateRender(). */
 export interface RenderState {
   version: number;
   abortController: AbortController | null;
@@ -282,8 +283,8 @@ export interface RenderState {
   lastRenderHashExcludingOrder: string | null;
   /** formulaDefinitionsKey() of the last full render, null before the first — a change drops the content caches, which hold formula results by file. */
   lastFormulasKey: string | null;
-  /** collapsedHash of the fold set the cards show, null before the first render: claimed whole by the full render and the property reorder, and one group at a time by a surgical collapse or a finished surgical expand (claimDrawnFoldSet()), which changes only the group it drew. The early return, the in-place path and the reorder fast path run only while it matches the current fold set, so a fold changed without being drawn — fold-all, unfold-all, a fold restore on a view switch, a toggle that bailed — reaches the full render, even after a later toggle draws another group. invalidateRender() leaves it: its cleared lastRenderHash already forces that render. */
-  lastCollapsedHash: string | null;
+  /** The fold set the cards show, null before the first render: claimed whole (a copy of collapsedGroups) by the property reorder and by the full render, which claims it again as its tail begins drawing, since a heading toggled during its load moves the set the tail draws; and one group at a time (claimDrawnFoldSet()), changing only that group, by a surgical collapse, a finished surgical expand, or an expand below a group the render budget cut short, which leaves its cards to appendBatch. The early return, the in-place path and the reorder fast path run only while it holds the current fold set (sameFoldSet()), so a fold changed without being drawn — fold-all, unfold-all, a fold restore on a view switch, a toggle that bailed or was queued behind a load — reaches the full render, even after a later toggle draws another group. invalidateRender() leaves it: its cleared lastRenderHash already forces that render. */
+  lastDrawnFolds: Set<string> | null;
   lastMtimes: Map<string, number>;
 }
 
@@ -307,10 +308,12 @@ export interface SortState {
   lastMethod: string | null;
 }
 
-/** Keyboard focus state */
-export interface FocusState {
-  cardIndex: number;
-  hoveredEl: HTMLElement | null;
+/** What keyboard navigation remembers about a view's cards between presses: where Tab re-enters the view, and which card the pointer holds hover intent on. The ring, its fade and the delete hold are per-container state in keyboard-nav/focus-state.ts instead. */
+export interface CardNavMemory {
+  /** Path of the note a card last took focus on, or null before any has: its card keeps the view's one tab stop (tabindex 0) while any of it shows in the pane. A path rather than an item index, which a render or a group collapse renumbers. Written by each card's focus listener, through the card hooks' onFocusChange. */
+  lastFocusedPath: string | null;
+  /** The card holding hover intent, which an arrow press starts navigation from, or null. Set and cleared by the card hooks' onHoverStart and onHoverEnd, and dropped once its card leaves the DOM. */
+  hoveredCard: HTMLElement | null;
 }
 
 /** What a view remembers about a card being deleted, so the render that

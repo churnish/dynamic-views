@@ -21,6 +21,9 @@ export const VALID_IMAGE_EXTENSIONS: string[] = [
 
 /** Bases view type strings the plugin registers. Single source of truth —
  *  grid-view.ts and masonry-view.ts import these rather than declaring their own. */
+/** Dynamic Views Help, the site built from `help/`; keep in step with `baseUrl` in `help/quartz.config.yaml`. Opened by the Open help command and the Help row in the settings tab. */
+export const HELP_URL = 'https://churnish.github.io/dynamic-views/';
+
 export const GRID_VIEW_TYPE = 'dynamic-views-grid';
 export const MASONRY_VIEW_TYPE = 'dynamic-views-masonry';
 
@@ -68,8 +71,7 @@ export const VIEW_KINDS: readonly ViewKind[] = Object.values(CARD_VIEWS).map(
 );
 
 /**
- * Defaults for settings previously configured through a third-party settings
- * plugin — see DisplaySettings (types.ts) for the field-by-field source.
+ * Defaults for the display settings — see DisplaySettings (types.ts).
  */
 export const DISPLAY_SETTINGS: DisplaySettings = {
   // Title
@@ -158,7 +160,7 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   titleColorProperty: '',
   iconProperty: '',
   iconPosition: 'top',
-  // Matches titleColor: a deliberately colored title no longer tints the icon
+  // Matches titleColor: a deliberately colored title does not tint the icon
   // unless the icon is set to match.
   iconColor: 'normal',
   iconCustomColor: '',
@@ -196,7 +198,6 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   customPropertyValueColor: '',
   propertyValueColorProperty: '',
   showPropertiesSideBySide: false,
-  rightSidePropertyPosition: 'column',
   invertPairingForProperty: '',
   urlProperty: '',
   // Card
@@ -278,7 +279,7 @@ export function effectiveViewDefaults(viewKind?: ViewKind): ViewDefaults {
 //
 // Color and shadow-depth keys are NOT spelled here — they never alter card
 // geometry or content either, but re-spelling the same ~30 keys view-colors.ts
-// already tables risked exactly the drift this comment used to warn about.
+// already tables would let the two lists drift apart.
 // change-detection.ts derives them from VIEW_COLOR_SETTINGS / VIEW_BACKGROUND_SETTING
 // (key, customKey, propertyKey) and unions them with this set into the
 // CSS_ONLY_SETTINGS_KEYS it exports.
@@ -295,8 +296,6 @@ export const NON_COLOR_CSS_ONLY_SETTINGS_KEYS: ReadonlySet<string> = new Set<
   // .card-title-block and differ only by flex `order`, so the class swap alone
   // moves it — no card DOM changes.
   'subtitlePosition',
-  // The class swap alone re-lays out every pair — no card DOM changes.
-  'rightSidePropertyPosition',
   // The class swap alone repaints every card's shadow — no card DOM changes.
   'showShadowOnHoverOnly',
 ]);

@@ -42,8 +42,8 @@ const extractedEmbeds = (
   traces: Partial<Omit<ExtractedImageEmbeds, 'urls'>> = {}
 ): ExtractedImageEmbeds => ({
   urls,
+  reserve: [],
   unresolvedLinkPaths: [],
-  transientYouTubeIds: [],
   ...traces,
 });
 
@@ -119,10 +119,11 @@ describe('content-loader', () => {
           mockFile,
           {
             images: 'cached-image.png',
+            reserveImages: null,
             hasImage: true,
             color: null,
             icon: null,
-            emoji: null,
+            text: null,
             html: null,
           },
         ],
@@ -235,13 +236,13 @@ describe('content-loader', () => {
         mockFile,
         mockApp,
         { includeYoutube: true, includeCardLink: true },
-        MAX_MULTI_IMAGES - 1
+        MAX_MULTI_IMAGES - 1,
+        ['property.png']
       );
     });
 
-    // Pre-started YouTube probes are bounded by this budget, so the slots the
-    // property images already hold must come off it
-    it('hands embed extraction only the slots the property images leave', async () => {
+    // The slots the property images already hold come off the embeds' budget, and an embed repeating one of them takes no slot
+    it('hands embed extraction only the slots the property images leave, and the property images as already seen', async () => {
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
         externalUrls: ['a.png', 'b.png', 'c.png'],
@@ -259,7 +260,8 @@ describe('content-loader', () => {
         mockFile,
         mockApp,
         expect.anything(),
-        MAX_MULTI_IMAGES - 3
+        MAX_MULTI_IMAGES - 3,
+        ['a.png', 'b.png', 'c.png']
       );
     });
 
@@ -275,31 +277,23 @@ describe('content-loader', () => {
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(1);
     });
 
-    // A result missing a thumbnail only because the network failed must not outlive the view that loaded it
-    it('answers its caller but does not promote a result with a YouTube probe that failed on the network', async () => {
-      mockImageUtils.extractImageEmbeds.mockResolvedValue(
-        extractedEmbeds(['embed.png'], { transientYouTubeIds: ['AAAAAAAAAAA'] })
-      );
-      const firstCache = new WeakMap<TFile, ImageOutcome>();
+    // A property image listed twice would take two slots, and the renderer's own dedup then shows one fewer
+    it('gives a property image listed twice one slot', async () => {
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: [],
+        externalUrls: ['a.png', 'b.png', 'a.png'],
+      });
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
-      await loadImageForEntry(mockFile, mockApp, [], 'always', firstCache);
-      await loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap());
-
-      expect(firstCache.get(mockFile)?.images).toBe('embed.png');
-      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(2);
-    });
-
-    it('promotes a result with no YouTube probe that failed on the network', async () => {
-      mockImageUtils.extractImageEmbeds.mockResolvedValue(
-        extractedEmbeds(['embed.png'])
+      await loadImageForEntry(
+        mockFile,
+        mockApp,
+        plain('a.png', 'b.png', 'a.png'),
+        'never',
+        imageCache
       );
 
-      await loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap());
-      const secondCache = new WeakMap<TFile, ImageOutcome>();
-      await loadImageForEntry(mockFile, mockApp, [], 'always', secondCache);
-
-      expect(secondCache.get(mockFile)?.images).toBe('embed.png');
-      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(1);
+      expect(imageCache.get(mockFile)?.images).toEqual(['a.png', 'b.png']);
     });
 
     it('should use embeds only when unavailable with showFileImages "if-unavailable"', async () => {
@@ -420,10 +414,11 @@ describe('content-loader', () => {
           imageFile,
           {
             images: 'pre-existing-url',
+            reserveImages: null,
             hasImage: true,
             color: null,
             icon: null,
-            emoji: null,
+            text: null,
             html: null,
           },
         ],
@@ -537,9 +532,103 @@ describe('content-loader', () => {
     });
   });
 
+  // The pictures past the cap, which refill a slot whose picture fails at runtime
+  describe('reserve', () => {
+    const names = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, i) => `${prefix}-${i}.png`);
+
+    it('holds the embeds’ reserve after the slots the property images and embeds fill', async () => {
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: [],
+        externalUrls: ['p-0.png', 'p-1.png'],
+      });
+      mockImageUtils.extractImageEmbeds.mockResolvedValue({
+        ...extractedEmbeds(names('e', MAX_MULTI_IMAGES - 2)),
+        reserve: ['r-0.png', 'r-1.png'],
+      });
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
+
+      await loadImageForEntry(
+        mockFile,
+        mockApp,
+        plain('p-0.png', 'p-1.png'),
+        'always',
+        imageCache
+      );
+
+      expect(imageCache.get(mockFile)?.images).toHaveLength(MAX_MULTI_IMAGES);
+      expect(imageCache.get(mockFile)?.reserveImages).toEqual([
+        'r-0.png',
+        'r-1.png',
+      ]);
+    });
+
+    // Ten or more property images leave no slot for an embed, so extraction never runs
+    it.each(['always', 'never'] as const)(
+      'holds the property images past the cap alone under %s',
+      async (showFileImages) => {
+        const properties = names('p', MAX_MULTI_IMAGES + 2);
+        mockImageUtils.processImagePaths.mockReturnValue({
+          internalPaths: [],
+          externalUrls: properties,
+        });
+        const imageCache = new WeakMap<TFile, ImageOutcome>();
+
+        await loadImageForEntry(
+          mockFile,
+          mockApp,
+          plain(...properties),
+          showFileImages,
+          imageCache
+        );
+
+        expect(mockImageUtils.extractImageEmbeds).not.toHaveBeenCalled();
+        expect(imageCache.get(mockFile)?.images).toEqual(
+          properties.slice(0, MAX_MULTI_IMAGES)
+        );
+        expect(imageCache.get(mockFile)?.reserveImages).toEqual(
+          properties.slice(MAX_MULTI_IMAGES)
+        );
+      }
+    );
+
+    it('is null when nothing is left past the cap', async () => {
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(
+        extractedEmbeds(['e-0.png'])
+      );
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
+
+      await loadImageForEntry(mockFile, mockApp, [], 'always', imageCache);
+
+      expect(imageCache.get(mockFile)?.reserveImages).toBeNull();
+    });
+
+    // An edit to a vault picture the outcome would refill a slot with must reach it; a web URL never names a vault file, and an uncapped reserve would fill the index with them
+    it('files the reserve’s vault images for an image edit, and its web images not at all', async () => {
+      mockImageUtils.extractImageEmbeds.mockResolvedValue({
+        ...extractedEmbeds(['app://x/vault/slot.png?1']),
+        reserve: [
+          'app://x/vault/Utility/reserve.png?2',
+          'https://example.com/Utility/web.png',
+        ],
+      });
+      const load = () =>
+        loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap());
+
+      await load();
+      invalidateImageResultsReferencing('Utility/web.png');
+      await load();
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(1);
+
+      invalidateImageResultsReferencing('Utility/reserve.png');
+      await load();
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('image property holding a CSS color', () => {
     // jsdom has no color parser, so isCssColor's engine call is stubbed. Every
-    // value here is unique to this block: isCssColor memoises at module scope,
+    // value here is unique to this block: isCssColor memoizes at module scope,
     // and a value another test already ran through the file-wide reject-all stub
     // would answer from that memo instead of this one.
     const COLORS = new Set(['red', 'blue', '#ff0000']);
@@ -758,7 +847,7 @@ describe('content-loader', () => {
     it('shows prose as text, neither icon nor color', async () => {
       await load(['not an icon at all']);
 
-      expect(imageCache.get(mockFile)?.emoji).toBe('not an icon at all');
+      expect(imageCache.get(mockFile)?.text).toBe('not an icon at all');
       expect(imageCache.get(mockFile)?.icon).toBeNull();
       expect(imageCache.get(mockFile)?.color).toBeNull();
       expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
@@ -787,7 +876,7 @@ describe('content-loader', () => {
     it('resolves an emoji instead of an image', async () => {
       await load(['🎉']);
 
-      expect(imageCache.get(mockFile)?.emoji).toBe('🎉');
+      expect(imageCache.get(mockFile)?.text).toBe('🎉');
       expect(imageCache.get(mockFile)?.images).toBeNull();
       expect(imageCache.get(mockFile)?.color).toBeNull();
       expect(imageCache.get(mockFile)?.icon).toBeNull();
@@ -799,7 +888,7 @@ describe('content-loader', () => {
     it('records a bare glyph as typed', async () => {
       await load(['❤']);
 
-      expect(imageCache.get(mockFile)?.emoji).toBe('❤');
+      expect(imageCache.get(mockFile)?.text).toBe('❤');
     });
 
     it.each(['always', 'if-unavailable'] as const)(
@@ -812,14 +901,14 @@ describe('content-loader', () => {
         await load(['🎉'], showFileImages);
 
         expect(mockImageUtils.extractImageEmbeds).not.toHaveBeenCalled();
-        expect(imageCache.get(mockFile)?.emoji).toBe('🎉');
+        expect(imageCache.get(mockFile)?.text).toBe('🎉');
         expect(imageCache.get(mockFile)?.images).toBeNull();
       }
     );
 
     it('clears a stale emoji when the path later resolves to an image', async () => {
       await load(['🎉']);
-      expect(imageCache.get(mockFile)?.emoji).toBe('🎉');
+      expect(imageCache.get(mockFile)?.text).toBe('🎉');
 
       imageCache.delete(mockFile);
       mockImageUtils.processImagePaths.mockReturnValue({
@@ -830,20 +919,20 @@ describe('content-loader', () => {
       await load(['photo.png']);
 
       expect(imageCache.get(mockFile)?.images).toBe('photo.png');
-      expect(imageCache.get(mockFile)?.emoji).toBeNull();
+      expect(imageCache.get(mockFile)?.text).toBeNull();
     });
 
     it('judges a list on its first non-empty entry', async () => {
       await load(['', '🎉', 'photo.png']);
 
-      expect(imageCache.get(mockFile)?.emoji).toBe('🎉');
+      expect(imageCache.get(mockFile)?.text).toBe('🎉');
       expect(imageCache.get(mockFile)?.images).toBeNull();
     });
 
     it('keeps text that opens with a letter whole', async () => {
       await load(['hi 🎉']);
 
-      expect(imageCache.get(mockFile)?.emoji).toBe('hi 🎉');
+      expect(imageCache.get(mockFile)?.text).toBe('hi 🎉');
       expect(imageCache.get(mockFile)?.icon).toBeNull();
       expect(imageCache.get(mockFile)?.color).toBeNull();
       expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
@@ -853,7 +942,7 @@ describe('content-loader', () => {
     it('reads a link in the first slot as a path', async () => {
       await load(['[[Reading list]]', 'photo.png']);
 
-      expect(imageCache.get(mockFile)?.emoji).toBeNull();
+      expect(imageCache.get(mockFile)?.text).toBeNull();
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledWith([
         '[[Reading list]]',
         'photo.png',
@@ -868,7 +957,7 @@ describe('content-loader', () => {
     ])('keeps %j whole', async (value, text) => {
       await load([value]);
 
-      expect(imageCache.get(mockFile)?.emoji).toBe(text);
+      expect(imageCache.get(mockFile)?.text).toBe(text);
       expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
     });
 
@@ -881,7 +970,7 @@ describe('content-loader', () => {
 
       await load(['~photo.png']);
 
-      expect(imageCache.get(mockFile)?.emoji).toBeNull();
+      expect(imageCache.get(mockFile)?.text).toBeNull();
       expect(imageCache.get(mockFile)?.images).toBe('~photo.png');
     });
   });
@@ -892,7 +981,7 @@ describe('content-loader', () => {
 
     beforeEach(() => {
       imageCache = new WeakMap();
-      // `crimson` is unique to this block: isCssColor memoises its verdict per string at module scope
+      // `crimson` is unique to this block: isCssColor memoizes its verdict per string at module scope
       originalSupports = (globalThis as any).CSS.supports;
       (globalThis as any).CSS.supports = (property: string, value: string) =>
         property === 'color' && value === 'crimson';
@@ -920,7 +1009,7 @@ describe('content-loader', () => {
 
       expect(imageCache.get(mockFile)?.html).toBe('crimson');
       expect(imageCache.get(mockFile)?.color).toBeNull();
-      expect(imageCache.get(mockFile)?.emoji).toBeNull();
+      expect(imageCache.get(mockFile)?.text).toBeNull();
       expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
     });
 
@@ -976,7 +1065,7 @@ describe('content-loader', () => {
     it('never shows a link value naming no image as text', async () => {
       await load([{ text: 'Reading list', type: 'link' }]);
 
-      expect(imageCache.get(mockFile)?.emoji).toBeNull();
+      expect(imageCache.get(mockFile)?.text).toBeNull();
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledWith([
         'Reading list',
       ]);
@@ -1331,13 +1420,15 @@ describe('content-loader', () => {
         mockFile,
         mockApp,
         { includeYoutube: true, includeCardLink: false },
-        MAX_MULTI_IMAGES
+        MAX_MULTI_IMAGES,
+        []
       );
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledWith(
         mockFile,
         mockApp,
         { includeYoutube: false, includeCardLink: true },
-        MAX_MULTI_IMAGES
+        MAX_MULTI_IMAGES,
+        []
       );
     });
 
@@ -2235,7 +2326,7 @@ describe('content-loader', () => {
     });
   });
 
-  // Every settings combination a file was ever shown under used to stay resident
+  // A file keeps only its latest results resident, not one per settings combination it was ever shown under
   describe('module cache bound', () => {
     it('keeps only the two most recently written image results per file', async () => {
       const load = (value: string) =>

@@ -13,7 +13,8 @@
   .card.card-cover-left.image-format-cover.has-cover
   > .card-content {
   max-width: calc(100% - var(--side-cover-offset));
-  margin-left: var(--side-cover-offset);
+  /* Logical, as the wrappers in card/_cover.scss are, so the content clears a cover that mirrors in a right-to-left view */
+  margin-inline-start: var(--side-cover-offset);
 }
 
 /* Cover-right: content padding */

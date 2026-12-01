@@ -20,7 +20,8 @@ export interface CorrectionGuardState {
  *  - 'require': scroll-concurrent path — runs ONLY during that window
  *  - 'ignore': paths that must correct at rest regardless of the window —
  *    resize-correction itself (it sets the flag), content-update relayout,
- *    batch-settle drift catch. Deferring those would strand drift: the 2s
+ *    batch-settle drift catch, css-change relayout, unpark remeasure.
+ *    Deferring those would strand drift: the 2s
  *    idle timeout clears the flag WITHOUT correcting, and cardResizeObserver
  *    swallowed the height notification while the flag was up. */
 export function isCorrectionBlocked(

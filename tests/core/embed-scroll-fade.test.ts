@@ -4,6 +4,7 @@ import {
   createEmbedScrollFade,
   FADE_DISTANCE,
 } from '../../src/core/embed-scroll-fade';
+import { StubResizeObserver } from '../helpers/resize-observer';
 
 describe('computeEdgeFade', () => {
   // A 400px pane over 1000px of content: 600px of overflow.
@@ -66,23 +67,6 @@ describe('computeEdgeFade', () => {
 });
 
 describe('createEmbedScrollFade', () => {
-  /** jsdom has no ResizeObserver, and the controller constructs one unconditionally. */
-  class StubResizeObserver {
-    static instances: StubResizeObserver[] = [];
-    observed: Element[] = [];
-    disconnected = false;
-    constructor(public callback: () => void) {
-      StubResizeObserver.instances.push(this);
-    }
-    observe(el: Element): void {
-      this.observed.push(el);
-    }
-    unobserve(): void {}
-    disconnect(): void {
-      this.disconnected = true;
-    }
-  }
-
   /** .bases-view holding the single content child the strips must bracket. */
   function mount(): { scrollEl: HTMLElement; containerEl: HTMLElement } {
     const scrollEl = document.createElement('div');

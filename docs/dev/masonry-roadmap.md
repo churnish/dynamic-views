@@ -2,7 +2,7 @@
 title: Masonry optimization roadmap
 description: Masonry performance optimization tracking — per-system optimizations, priority table from profiling, and status.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-12-01
 ---
 # Masonry optimization roadmap
 
@@ -60,7 +60,7 @@ Sections below are ordered by **system/concern area**, not by priority or chrono
 
 | Optimization | Status | Notes |
 |---|---|---|
-| Proportional resize scaling | Done | Zero-DOM-read `height * (newWidth / oldWidth)` at ~60fps. Single-pass `proportionalResizeLayout` with zero intermediate allocations — inlines greedy shortest-column, updates VirtualItems in-place, writes styles to mounted cards in one iteration. **T6: 93ms→43ms avg (54%), 189ms→56ms worst (70%).** Deferred `syncResponsiveClasses` + `initializeScrollGradientsForCards` to post-resize correction. ~42ms floor = Blink style recalc for 70 cards with inline style writes. |
+| Proportional resize scaling | Done | Zero-DOM-read `height * (newWidth / oldWidth)` at ~60fps. Single-pass `proportionalResizeLayout` with zero intermediate allocations on same-count frames — stored column assignments, VirtualItems updated in-place, styles written to mounted cards in one iteration. The column-count-change frame assigns columns through `assignMasonryColumns` (balanced tail at end of data). **T6: 93ms→43ms avg (54%), 189ms→56ms worst (70%).** Deferred `syncResponsiveClasses` + `initializeScrollGradientsForCards` to post-resize correction. ~42ms floor = Blink style recalc for 70 cards with inline style writes. |
 | Synchronous ResizeObserver layout | Done | Layout runs synchronously inside RO callback — no RAF deferral. RO fires at most once per frame, providing native coalescing. Replaced 100ms throttle + double-RAF (~7.5fps). Chromium throttles RAF for 400ms-3s after rapid `setBounds`, so RAF-based deferral caused stale layouts. |
 | `pendingResizeWidth` cache | Done | Eliminates `getBoundingClientRect` during resize. |
 | Explicit card height during resize | Done | `style.height` set on mounted cards during resize prevents layout/render mismatch between proportional positions and `height: auto` render. Cleared on correction. |

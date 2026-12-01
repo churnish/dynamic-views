@@ -3,12 +3,13 @@ import {
   updateElementScrollGradient,
   updateScrollGradient,
   setupElementScrollGradient,
-  setupScrollGradients,
+  watchPropertyScrollGradients,
   initializeScrollGradients,
   initializeScrollGradientsForCards,
   hasStaleScrollGradients,
 } from '../../src/core/scroll-gradient';
 import { SCROLL_TOLERANCE } from '../../src/core/constants';
+import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
 
 /**
  * Creates a mock scrollable element with configurable dimensions
@@ -60,7 +61,7 @@ function createPropertyField(options: {
   });
 
   const wrapper = document.createElement('div');
-  wrapper.className = 'property-content-wrapper';
+  wrapper.className = 'property-value-wrapper';
   Object.defineProperty(wrapper, 'scrollLeft', {
     value: options.wrapperScrollLeft ?? 0,
     writable: true,
@@ -73,7 +74,7 @@ function createPropertyField(options: {
   });
 
   const content = document.createElement('div');
-  content.className = 'property-content';
+  content.className = 'property-value';
   Object.defineProperty(content, 'scrollWidth', {
     value: options.contentScrollWidth ?? 100,
     writable: true,
@@ -260,7 +261,7 @@ describe('scroll-gradient', () => {
 
       updateScrollGradient(field);
 
-      const wrapper = field.querySelector('.property-content-wrapper')!;
+      const wrapper = field.querySelector('.property-value-wrapper')!;
       expect(wrapper.classList.contains('scroll-gradient-right')).toBe(true);
     });
 
@@ -273,7 +274,7 @@ describe('scroll-gradient', () => {
 
       updateScrollGradient(field);
 
-      const wrapper = field.querySelector('.property-content-wrapper')!;
+      const wrapper = field.querySelector('.property-value-wrapper')!;
       expect(wrapper.classList.contains('scroll-gradient-right')).toBe(false);
     });
 
@@ -288,7 +289,7 @@ describe('scroll-gradient', () => {
 
       expect(
         field
-          .querySelector('.property-content-wrapper')!
+          .querySelector('.property-value-wrapper')!
           .classList.contains('scroll-gradient-right')
       ).toBe(false);
     });
@@ -313,7 +314,7 @@ describe('scroll-gradient', () => {
       });
 
       const wrapper = document.createElement('div');
-      wrapper.className = 'property-content-wrapper';
+      wrapper.className = 'property-value-wrapper';
       field.appendChild(wrapper);
 
       expect(() => updateScrollGradient(field)).not.toThrow();
@@ -330,7 +331,7 @@ describe('scroll-gradient', () => {
 
       expect(
         field
-          .querySelector('.property-content-wrapper')!
+          .querySelector('.property-value-wrapper')!
           .classList.contains('scroll-gradient-right')
       ).toBe(false);
     });
@@ -346,7 +347,7 @@ describe('scroll-gradient', () => {
 
       expect(
         field
-          .querySelector('.property-content-wrapper')!
+          .querySelector('.property-value-wrapper')!
           .classList.contains('scroll-gradient-right')
       ).toBe(false);
     });
@@ -361,7 +362,7 @@ describe('scroll-gradient', () => {
 
       updateScrollGradient(field);
 
-      const wrapper = field.querySelector('.property-content-wrapper')!;
+      const wrapper = field.querySelector('.property-value-wrapper')!;
       // In middle: should have both gradients
       expect(wrapper.classList.contains('scroll-gradient-both')).toBe(true);
     });
@@ -414,54 +415,166 @@ describe('scroll-gradient', () => {
     });
   });
 
-  describe('setupScrollGradients', () => {
-    it('✓ attaches listeners to all property fields', () => {
-      const container = document.createElement('div');
-      const field1 = createPropertyField({ wrapperClientWidth: 100 });
-      const field2 = createPropertyField({ wrapperClientWidth: 100 });
-      container.appendChild(field1);
-      container.appendChild(field2);
+  describe('watchPropertyScrollGradients', () => {
+    let raf: FakeRaf;
+    let stopWatching: (() => void) | null;
 
-      const wrapper1 = field1.querySelector('.property-content-wrapper')!;
-      const wrapper2 = field2.querySelector('.property-content-wrapper')!;
-      const spy1 = vi.spyOn(wrapper1, 'addEventListener');
-      const spy2 = vi.spyOn(wrapper2, 'addEventListener');
-
-      setupScrollGradients(container, updateScrollGradient);
-
-      expect(spy1).toHaveBeenCalledWith('scroll', expect.any(Function), {
-        signal: undefined,
-      });
-      expect(spy2).toHaveBeenCalledWith('scroll', expect.any(Function), {
-        signal: undefined,
-      });
+    beforeEach(() => {
+      // The suite's synchronous frame stub would hide whether an update waits for the frame
+      vi.mocked(window.requestAnimationFrame).mockRestore();
+      raf = installFakeRaf();
+      stopWatching = null;
     });
 
-    it('✓ skips fields without wrapper', () => {
-      const container = document.createElement('div');
-      const field = document.createElement('div');
-      field.className = 'property';
-      container.appendChild(field);
-
-      expect(() =>
-        setupScrollGradients(container, updateScrollGradient)
-      ).not.toThrow();
+    afterEach(() => {
+      stopWatching?.();
+      raf.restore();
     });
 
-    it('✓ reuses throttled function instances', () => {
+    /** A row at the start of an overflowing value, inside a card inside the view container. */
+    function mountRow(container: HTMLElement): {
+      field: HTMLElement;
+      wrapper: HTMLElement;
+    } {
+      const field = createPropertyField({
+        wrapperScrollLeft: 0,
+        wrapperClientWidth: 100,
+        contentScrollWidth: 200,
+        contentClientWidth: 200,
+      });
+      container.createDiv('card').appendChild(field);
+      return {
+        field,
+        wrapper: field.querySelector<HTMLElement>('.property-value-wrapper')!,
+      };
+    }
+
+    /** A user scroll of `wrapper` to `scrollLeft`: a scroll event does not bubble, so only a capturing ancestor sees it. */
+    function scrollTo(wrapper: HTMLElement, scrollLeft: number): void {
+      Object.defineProperty(wrapper, 'scrollLeft', {
+        value: scrollLeft,
+        writable: true,
+        configurable: true,
+      });
+      wrapper.dispatchEvent(new Event('scroll'));
+    }
+
+    it('✓ updates a scrolled row in the next frame', () => {
       const container = document.createElement('div');
-      const field = createPropertyField({ wrapperClientWidth: 100 });
-      container.appendChild(field);
+      const { wrapper } = mountRow(container);
+      stopWatching = watchPropertyScrollGradients(container);
 
-      const updateFn = vi.fn();
+      scrollTo(wrapper, 50);
+      expect(wrapper.classList.contains('scroll-gradient-both')).toBe(false);
+      raf.flush();
 
-      // Call twice
-      setupScrollGradients(container, updateFn);
-      setupScrollGradients(container, updateFn);
+      expect(wrapper.classList.contains('scroll-gradient-both')).toBe(true);
+    });
 
-      // Wrapper should only have listener attached from first call
-      const wrapper = field.querySelector('.property-content-wrapper')!;
-      expect(wrapper).toBeDefined();
+    // A card mounted after the watch started, as every virtual mount is, needs no wiring of its own
+    it('✓ covers rows mounted after the watch started', () => {
+      const container = document.createElement('div');
+      stopWatching = watchPropertyScrollGradients(container);
+      const { wrapper } = mountRow(container);
+
+      scrollTo(wrapper, 100);
+      raf.flush();
+
+      expect(wrapper.classList.contains('scroll-gradient-left')).toBe(true);
+    });
+
+    it('✓ attaches no listener to a row', () => {
+      const container = document.createElement('div');
+      const { wrapper } = mountRow(container);
+      const addListener = vi.spyOn(wrapper, 'addEventListener');
+
+      stopWatching = watchPropertyScrollGradients(container);
+
+      expect(addListener).not.toHaveBeenCalled();
+    });
+
+    // Scroll events arrive several times a frame
+    it('✓ updates every row scrolled within a frame in one frame, each once', () => {
+      const container = document.createElement('div');
+      const first = mountRow(container);
+      const second = mountRow(container);
+      stopWatching = watchPropertyScrollGradients(container);
+
+      scrollTo(first.wrapper, 20);
+      scrollTo(first.wrapper, 40);
+      scrollTo(second.wrapper, 100);
+      expect(raf.pending()).toBe(1);
+      // Each update reads the row's scrollLeft once
+      let firstReads = 0;
+      Object.defineProperty(first.wrapper, 'scrollLeft', {
+        get: () => {
+          firstReads++;
+          return 40;
+        },
+        configurable: true,
+      });
+      raf.flush();
+
+      expect(firstReads).toBe(1);
+      expect(first.wrapper.classList.contains('scroll-gradient-both')).toBe(
+        true
+      );
+      expect(second.wrapper.classList.contains('scroll-gradient-left')).toBe(
+        true
+      );
+    });
+
+    // Titles, subtitles and poster bodies keep listeners of their own
+    it('✓ ignores a scroll of anything but a row wrapper', () => {
+      const container = document.createElement('div');
+      const title = container.createDiv('card').createDiv('card-title');
+      stopWatching = watchPropertyScrollGradients(container);
+
+      title.dispatchEvent(new Event('scroll'));
+
+      expect(raf.pending()).toBe(0);
+    });
+
+    it('✓ removes the listener and cancels a pending frame when stopped', () => {
+      const container = document.createElement('div');
+      const { wrapper } = mountRow(container);
+      const stop = watchPropertyScrollGradients(container);
+      scrollTo(wrapper, 50);
+
+      stop();
+      expect(raf.pending()).toBe(0);
+      scrollTo(wrapper, 60);
+
+      expect(raf.pending()).toBe(0);
+      expect(wrapper.classList.contains('scroll-gradient-both')).toBe(false);
+    });
+
+    // A view moved into a popout must schedule from the popout's window: a frame left pending in the window it left may never run
+    it("✓ moves a pending frame to the container's new window", () => {
+      const container = document.createElement('div');
+      const { wrapper } = mountRow(container);
+      stopWatching = watchPropertyScrollGradients(container);
+      scrollTo(wrapper, 50);
+      expect(raf.pending()).toBe(1);
+      const popoutFrames: FrameRequestCallback[] = [];
+      const popoutWindow = {
+        requestAnimationFrame: vi.fn((cb: FrameRequestCallback) => {
+          popoutFrames.push(cb);
+          return 7;
+        }),
+        cancelAnimationFrame: vi.fn(),
+      };
+      Object.defineProperty(container, 'ownerDocument', {
+        value: { defaultView: popoutWindow },
+        configurable: true,
+      });
+
+      scrollTo(wrapper, 100);
+
+      expect(raf.pending()).toBe(0);
+      expect(popoutWindow.requestAnimationFrame).toHaveBeenCalledTimes(1);
+      popoutFrames[0](0);
+      expect(wrapper.classList.contains('scroll-gradient-left')).toBe(true);
     });
   });
 
@@ -483,8 +596,8 @@ describe('scroll-gradient', () => {
 
       initializeScrollGradients(container);
 
-      const wrapper1 = field1.querySelector('.property-content-wrapper')!;
-      const wrapper2 = field2.querySelector('.property-content-wrapper')!;
+      const wrapper1 = field1.querySelector('.property-value-wrapper')!;
+      const wrapper2 = field2.querySelector('.property-value-wrapper')!;
 
       expect(wrapper1.classList.contains('scroll-gradient-right')).toBe(true);
 
@@ -509,7 +622,7 @@ describe('scroll-gradient', () => {
 
       expect(
         field
-          .querySelector('.property-content-wrapper')!
+          .querySelector('.property-value-wrapper')!
           .classList.contains('scroll-gradient-right')
       ).toBe(true);
     });
@@ -536,7 +649,7 @@ describe('scroll-gradient', () => {
 
       expect(
         field
-          .querySelector('.property-content-wrapper')!
+          .querySelector('.property-value-wrapper')!
           .classList.contains('scroll-gradient-right')
       ).toBe(true);
     });
@@ -554,7 +667,7 @@ describe('scroll-gradient', () => {
 
       expect(
         field
-          .querySelector('.property-content-wrapper')!
+          .querySelector('.property-value-wrapper')!
           .classList.contains('scroll-gradient-right')
       ).toBe(false);
     });
@@ -572,7 +685,7 @@ describe('scroll-gradient', () => {
 
       expect(
         field
-          .querySelector('.property-content-wrapper')!
+          .querySelector('.property-value-wrapper')!
           .classList.contains('scroll-gradient-right')
       ).toBe(false);
     });
@@ -585,7 +698,7 @@ describe('scroll-gradient', () => {
         contentClientWidth: 80,
       });
       field
-        .querySelector('.property-content-wrapper')!
+        .querySelector('.property-value-wrapper')!
         .classList.add('scroll-gradient-right');
       container.appendChild(field);
 
@@ -593,7 +706,7 @@ describe('scroll-gradient', () => {
 
       expect(
         field
-          .querySelector('.property-content-wrapper')!
+          .querySelector('.property-value-wrapper')!
           .classList.contains('scroll-gradient-right')
       ).toBe(false);
     });
@@ -617,7 +730,7 @@ describe('scroll-gradient', () => {
         contentScrollWidth: options.overflowing ? 200 : 80,
         contentClientWidth: options.overflowing ? 100 : 80,
       });
-      const content = field.querySelector<HTMLElement>('.property-content')!;
+      const content = field.querySelector<HTMLElement>('.property-value')!;
       // jsdom inherits no font size from an ancestor, so the value's own computed size must be set on it
       content.style.fontSize = '10px';
       content.getBoundingClientRect = () => new DOMRect(0, 0, 100, 20);
@@ -682,7 +795,7 @@ describe('scroll-gradient', () => {
       });
       card.appendChild(field);
       const wrapper = field.querySelector<HTMLElement>(
-        '.property-content-wrapper'
+        '.property-value-wrapper'
       )!;
       return { card, field, wrapper };
     }
@@ -717,13 +830,13 @@ describe('scroll-gradient', () => {
 
       expect(
         hidden.field
-          .querySelector('.property-content-wrapper')!
+          .querySelector('.property-value-wrapper')!
           .classList.contains('scroll-gradient-right')
       ).toBe(false);
       expect(hasStaleScrollGradients(hidden.card)).toBe(true);
       expect(
         visible.field
-          .querySelector('.property-content-wrapper')!
+          .querySelector('.property-value-wrapper')!
           .classList.contains('scroll-gradient-right')
       ).toBe(true);
       expect(hasStaleScrollGradients(visible.card)).toBe(false);
@@ -795,9 +908,7 @@ describe('scroll-gradient', () => {
       const container = document.createElement('div');
 
       expect(() => initializeScrollGradients(container)).not.toThrow();
-      expect(() =>
-        setupScrollGradients(container, updateScrollGradient)
-      ).not.toThrow();
+      expect(() => watchPropertyScrollGradients(container)()).not.toThrow();
     });
   });
 
@@ -885,11 +996,11 @@ describe('scroll-gradient', () => {
       container.appendChild(field);
 
       const wrapper = field.querySelector(
-        '.property-content-wrapper'
+        '.property-value-wrapper'
       ) as HTMLElement;
 
-      // Setup via container function
-      setupScrollGradients(container, updateScrollGradient);
+      // Setup via the view-level watch
+      const stopWatching = watchPropertyScrollGradients(container);
       initializeScrollGradients(container);
 
       expect(wrapper.classList.contains('scroll-gradient-right')).toBe(true);
@@ -904,6 +1015,7 @@ describe('scroll-gradient', () => {
       wrapper.dispatchEvent(new Event('scroll'));
 
       expect(wrapper.classList.contains('scroll-gradient-left')).toBe(true);
+      stopWatching();
     });
   });
 });

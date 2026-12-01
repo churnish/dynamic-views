@@ -2,7 +2,7 @@
 title: SCSS organization
 description: SCSS partial structure, loading order rationale, dependency relationships, and file categories — documents the stylesheet architecture and why partials are organized as they are.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # SCSS organization
 
@@ -67,7 +67,7 @@ Card container structure: flexbox layout, padding, backgrounds, borders, content
 
 ### Image formats (`card/_cover*`, `card/_image`, `card/_backdrop`, `card/_poster`, `card/_image-color`, `card/_multi-image`)
 
-Format-specific styling for the four image formats (cover, backdrop, poster, thumbnail). The cover subsystem is split across five files by concern: flexbox system (`_cover`), element styling and hover zoom (`_cover-elements`), placeholder/skeleton visibility (`_cover-placeholders`), side-cover Grid adjustments (`_cover-side`), and shared cross-format image rules (`_image`). `card/_image-color` handles the color-filled, icon-filled and emoji-filled image outcomes, and loads after `_poster` because its color-fill rule only ties with the poster background variants on specificity.
+Format-specific styling for the four image formats (cover, backdrop, poster, thumbnail). The cover subsystem is split across five files by concern: flexbox system (`_cover`), element styling and hover zoom (`_cover-elements`), placeholder/skeleton visibility (`_cover-placeholders`), side-cover Grid adjustments (`_cover-side`), and shared cross-format image rules (`_image`). `card/_image-color` handles the color-filled, icon-filled and text-filled image outcomes, and loads after `_poster` because its color-fill rule only ties with the poster background variants on specificity.
 
 ### Data display (`_properties`, `_property-colors`, `_tags`, `_hover-and-touch`, `_text-selection`, `_scroll-gradient`)
 
@@ -95,7 +95,7 @@ Many partials contain selectors gated on `body.dynamic-views-*` classes. These a
 
 Several partials `@use` one another for shared Sass values and mixins, alongside the built-in `sass:list`/`sass:map`/`sass:string` modules `_property-colors.scss` imports for its `@mixin color-setting()` generator and card preset palette:
 
-- `_color-presets.scss` — the shared `$preset-colors` list, plus the `$dark-veil-cards` selectors and the `$dark-stock-palette` fallbacks the card preset palette in `_property-colors.scss` re-points dark-veil cards with — is used by `_property-colors.scss`, `_grid-masonry-shared.scss`, `card/_core.scss` and `card/_border-colors.scss`.
+- `_color-presets.scss` — the shared `$preset-colors` list, plus the per-format dark-veil selectors (`$dark-veil-poster-fade`, `$dark-veil-poster-overlay`, `$dark-veil-backdrop`, together `$dark-veil-cards`) and their light-veil mirrors (`$light-veil-*`, together `$light-veil-cards`), `palette-color()`, a probed preset color of either theme with its stock value from `$stock-palette`, which the card preset palette in `_property-colors.scss` re-points veil cards with, and `scale-rung()`, a probed `--color-base-*` rung with its stock value from `$stock-scale` — is used by `_property-colors.scss`, `_grid-masonry-shared.scss`, `card/_core.scss`, `card/_border-colors.scss`, `card/_backdrop.scss` (`overlay-text-colors()` and the tint-dark and tint-light text arms) and `card/_poster.scss` (the tint-dark and tint-light text arms).
 - `_selectors.scss` — the shared `plugin-view` mixin and `$bases-leaf` selector — is used by `_container.scss`, `_hover-and-touch.scss`, `_grid-masonry-shared.scss`, `_masonry-view.scss` and `card/_core.scss`.
 - `card/_url-button-selectors.scss` — the shared URL button selector variables, marking the cards whose corner is on an image — is used by `card/_url-button.scss`.
 - `card/_backdrop.scss` exports `@mixin overlay-text-colors()`, reused by `card/_poster.scss` for its own tint text colors.

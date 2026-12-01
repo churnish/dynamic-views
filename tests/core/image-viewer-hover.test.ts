@@ -1,20 +1,27 @@
 /**
  * Hover-state handover across an image viewer round trip.
  *
- * The image viewer is not a fourth source of `.interact` — `viewer-active` makes the hover-intent deactivation in shared-renderer.ts early-return, so the real pointerleave is swallowed and never fires again. Closing the image viewer is therefore standing in for that missing exit, and it must move the hover source and nothing else.
+ * The image viewer is not a fourth source of `.interact` — `viewer-active` makes the card hover intent's deactivation (`setupCardHoverIntent`) early-return, so the real pointerleave is swallowed and never fires again. Closing the image viewer is therefore standing in for that missing exit: of the three sources it moves the hover source and nothing else, and with the cursor off the card it ends the card's whole hover as a leave would.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { App } from 'obsidian';
 import { Platform } from 'obsidian';
 
-import { handleImageViewerTrigger } from '../../src/core/image-viewer';
+import {
+  handleImageViewerTrigger,
+  setViewerScrubHandle,
+} from '../../src/core/image-viewer';
+import type { ViewerHost } from '../../src/core/image-viewer-session';
 import { registerHistoryBack } from '../../src/core/history-back';
-import { setInteractSource } from '../../src/core/hover-and-touch';
+import {
+  setInteractSource,
+  setupCardHoverIntent,
+} from '../../src/core/hover-and-touch';
 import {
   buildCard,
   CARD_RECT,
-  finishAnimations,
+  completeRecordedAnimations,
   lastScopeHandler,
   setupViewerHarness,
   stubRect,
@@ -27,7 +34,7 @@ vi.mock('../../src/core/history-back', () => ({
   registerHistoryBack: vi.fn(() => vi.fn()),
 }));
 
-/** `.card > .card-thumbnail.multi-image > .dynamic-views-image-embed > img`, the shape the scrub handlers listen on. `surface` swaps the thumbnail for a cover, the one surface whose hover zoom a close can resume. */
+/** `.card > .card-thumbnail.multi-image > .dynamic-views-image-embed > img`, the shape of a scrub surface. `surface` swaps the thumbnail for a cover, the one surface whose hover zoom a close can resume. */
 function buildMultiImageCard(
   surface: 'card-thumbnail' | 'card-cover' = 'card-thumbnail'
 ): { card: HTMLElement; scrub: HTMLElement; embed: HTMLElement } {
@@ -75,55 +82,30 @@ function sendToOverlay(
 
 describe('closeImageViewer hover handover', () => {
   let app: App;
-  let cleanupFns: Map<HTMLElement, () => void>;
-  let clones: Map<HTMLElement, HTMLElement>;
+  let host: ViewerHost;
   // jsdom loads no picture, so every close here lands while the image viewer still waits on its download and fades the chrome out first: the handover runs at teardown, once that fade finishes
   let animateCalls: AnimateCall[];
 
   beforeEach(() => {
-    ({ app, cleanupFns, clones, animateCalls } = setupViewerHarness());
+    ({ app, host, animateCalls } = setupViewerHarness());
   });
 
   afterEach(() => {
-    teardownViewerHarness({ app, cleanupFns, clones });
+    teardownViewerHarness({ app, host });
   });
 
   it('opening marks the card viewer-active so the overlay pointerleave is ignored', () => {
     const { card, embed } = buildCard();
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
     expect(card.classList.contains('viewer-active')).toBe(true);
-    expect(clones.size).toBe(1);
+    expect(host.sessions.size).toBe(1);
   });
 
   it('closing with the cursor over the card restores the hover source only', () => {
     const { card, embed } = buildCard();
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    finishAnimations(animateCalls);
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    completeRecordedAnimations(animateCalls);
 
     expect(card.classList.contains('interact-hover')).toBe(true);
     expect(card.classList.contains('interact')).toBe(true);
@@ -135,56 +117,53 @@ describe('closeImageViewer hover handover', () => {
   it('closing with the cursor outside the card releases the hover source', () => {
     const { card, embed } = buildCard();
     setInteractSource(card, 'hover', true);
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
     // Cursor has moved off the card while the overlay was up
     stubRect(card, { left: 500, top: 500, right: 700, bottom: 700 });
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    finishAnimations(animateCalls);
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    completeRecordedAnimations(animateCalls);
 
     expect(card.classList.contains('interact-hover')).toBe(false);
     expect(card.classList.contains('interact')).toBe(false);
+  });
+
+  // Keyboard navigation's hovered card and a Slide cover's wheel listener hang off the card's hover end, which no leave will run now
+  it("closing with the cursor outside the card runs the card's hover end", () => {
+    const { card, embed } = buildCard();
+    const onEnd = vi.fn();
+    const intent = new AbortController();
+    setupCardHoverIntent(card, { onStart: () => {}, onEnd }, intent.signal);
+    setInteractSource(card, 'hover', true);
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    stubRect(card, { left: 500, top: 500, right: 700, bottom: 700 });
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    completeRecordedAnimations(animateCalls);
+
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    intent.abort();
+  });
+
+  it("closing with the cursor over the card leaves the card's hover running", () => {
+    const { card, embed } = buildCard();
+    const onEnd = vi.fn();
+    const intent = new AbortController();
+    setupCardHoverIntent(card, { onStart: () => {}, onEnd }, intent.signal);
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    completeRecordedAnimations(animateCalls);
+
+    expect(onEnd).not.toHaveBeenCalled();
+    intent.abort();
   });
 
   it('a press held through the round trip survives the cursor-outside release', () => {
     const { card, embed } = buildCard();
     setInteractSource(card, 'hover', true);
     setInteractSource(card, 'press', true);
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
     stubRect(card, { left: 500, top: 500, right: 700, bottom: 700 });
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    finishAnimations(animateCalls);
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    completeRecordedAnimations(animateCalls);
 
     expect(card.classList.contains('interact-hover')).toBe(false);
     expect(card.classList.contains('interact-press')).toBe(true);
@@ -198,26 +177,10 @@ describe('closeImageViewer hover handover', () => {
     try {
       const { card, embed } = buildCard();
       setInteractSource(card, 'hover', true);
-      handleImageViewerTrigger(
-        triggerClick(embed, 10, 10),
-        'n.md',
-        app,
-        cleanupFns,
-        clones,
-        false,
-        false
-      );
+      handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
       stubRect(card, { left: 500, top: 500, right: 700, bottom: 700 });
-      handleImageViewerTrigger(
-        triggerClick(embed, 10, 10),
-        'n.md',
-        app,
-        cleanupFns,
-        clones,
-        false,
-        false
-      );
-      finishAnimations(animateCalls);
+      handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+      completeRecordedAnimations(animateCalls);
 
       expect(card.classList.contains('interact-hover')).toBe(false);
       expect(card.classList.contains('interact')).toBe(false);
@@ -232,24 +195,18 @@ describe('closeImageViewer hover handover', () => {
     setInteractSource(card, 'hover', true);
     handleImageViewerTrigger(
       triggerClick(embed, 10, 10, 'touch'),
-      'n.md',
       app,
-      cleanupFns,
-      clones,
-      false,
+      host,
       false
     );
     stubRect(card, { left: 500, top: 500, right: 700, bottom: 700 });
     handleImageViewerTrigger(
       triggerClick(embed, 10, 10, 'touch'),
-      'n.md',
       app,
-      cleanupFns,
-      clones,
-      false,
+      host,
       false
     );
-    finishAnimations(animateCalls);
+    completeRecordedAnimations(animateCalls);
 
     expect(card.classList.contains('interact-hover')).toBe(true);
   });
@@ -261,23 +218,17 @@ describe('closeImageViewer hover handover', () => {
     setInteractSource(card, 'hover', true);
     handleImageViewerTrigger(
       triggerClick(embed, 10, 10, 'pen'),
-      'n.md',
       app,
-      cleanupFns,
-      clones,
-      false,
+      host,
       false
     );
     handleImageViewerTrigger(
       triggerClick(embed, 10, 10, 'pen'),
-      'n.md',
       app,
-      cleanupFns,
-      clones,
-      false,
+      host,
       false
     );
-    finishAnimations(animateCalls);
+    completeRecordedAnimations(animateCalls);
 
     expect(card.classList.contains('interact-hover')).toBe(false);
     expect(card.classList.contains('interact')).toBe(false);
@@ -289,26 +240,20 @@ describe('closeImageViewer hover handover', () => {
     setInteractSource(card, 'hover', true);
     handleImageViewerTrigger(
       triggerClick(embed, 10, 10, 'pen'),
-      'n.md',
       app,
-      cleanupFns,
-      clones,
-      false,
+      host,
       false
     );
-    const overlay = clones.get(embed);
+    const overlay = host.sessions.get(embed)?.clone;
     expect(overlay).toBeDefined();
     sendToOverlay(overlay!, 'pointermove', 'pen', 10, 10);
     handleImageViewerTrigger(
       triggerClick(embed, 10, 10, 'pen'),
-      'n.md',
       app,
-      cleanupFns,
-      clones,
-      false,
+      host,
       false
     );
-    finishAnimations(animateCalls);
+    completeRecordedAnimations(animateCalls);
 
     expect(card.classList.contains('interact-hover')).toBe(true);
   });
@@ -316,20 +261,32 @@ describe('closeImageViewer hover handover', () => {
 
 describe('closeImageViewer scrub handover', () => {
   let app: App;
-  let cleanupFns: Map<HTMLElement, () => void>;
-  let clones: Map<HTMLElement, HTMLElement>;
+  let host: ViewerHost;
   // The scrub resumes at teardown, which a close over a picture still downloading — jsdom's every picture — reaches once its chrome fade finishes
   let animateCalls: AnimateCall[];
 
   beforeEach(() => {
-    ({ app, cleanupFns, clones, animateCalls } = setupViewerHarness());
+    ({ app, host, animateCalls } = setupViewerHarness());
   });
 
   afterEach(() => {
-    teardownViewerHarness({ app, cleanupFns, clones });
+    teardownViewerHarness({ app, host });
   });
 
-  /** Opens the image viewer from a tap inside the scrub surface, runs `whileOpen` against its overlay, closes it, and returns what the surface received. `slid` marks the surface's frame as one a swipe slid in, as the touch swipe does. `press` is the pointer type the press beginning each click reports, and `parts` a card the caller built, for a test that inspects it afterwards. */
+  /** What the close drove on the surface's scrub, through the handle the renderer registers. */
+  type ScrubCall = { type: 'resumeAt'; x: number } | { type: 'reset' };
+
+  /** Every call the close makes into the scrub registered for `embed`, from here on. */
+  function recordScrub(embed: HTMLElement): ScrubCall[] {
+    const received: ScrubCall[] = [];
+    setViewerScrubHandle(embed, {
+      resumeAt: (x) => received.push({ type: 'resumeAt', x }),
+      reset: () => received.push({ type: 'reset' }),
+    });
+    return received;
+  }
+
+  /** Opens the image viewer from a tap inside the scrub surface, runs `whileOpen` against its overlay, closes it, and returns what the surface's scrub received. `slid` marks the surface's frame as one a swipe slid in, as the touch swipe does. `press` is the pointer type the press beginning each click reports, and `parts` a card the caller built, for a test that inspects it afterwards. */
   function roundTrip(
     whileOpen?: (overlay: HTMLElement) => void,
     {
@@ -341,29 +298,23 @@ describe('closeImageViewer scrub handover', () => {
       press?: 'mouse' | 'pen' | 'touch';
       parts?: { scrub: HTMLElement; embed: HTMLElement };
     } = {}
-  ): PointerEvent[] {
+  ): ScrubCall[] {
     const { scrub, embed } = parts;
     if (slid) scrub.dataset.slidFrame = '1';
-    const received: PointerEvent[] = [];
-    const record = (e: Event) => received.push(e as PointerEvent);
-    scrub.addEventListener('pointermove', record);
-    scrub.addEventListener('pointerleave', record);
+    const received = recordScrub(embed);
     const click = () =>
       handleImageViewerTrigger(
         triggerClick(embed, 10, 10, press),
-        'n.md',
         app,
-        cleanupFns,
-        clones,
-        false,
+        host,
         false
       );
     click();
-    const overlay = clones.get(embed);
+    const overlay = host.sessions.get(embed)?.clone;
     expect(overlay).toBeDefined();
     whileOpen?.(overlay!);
     click();
-    finishAnimations(animateCalls);
+    completeRecordedAnimations(animateCalls);
     return received;
   }
 
@@ -371,9 +322,7 @@ describe('closeImageViewer scrub handover', () => {
     window.matchMedia = vi.fn(() => ({ matches: true })) as never;
     const received = roundTrip();
 
-    expect(received.map((e) => e.type)).toEqual(['pointermove']);
-    expect(received[0].clientX).toBe(10);
-    expect(received[0].pointerType).toBe('mouse');
+    expect(received).toEqual([{ type: 'resumeAt', x: 10 }]);
   });
 
   // A frame no swipe slid in counts as a scrub: with no hover pointer to resume at, the close resets it
@@ -381,9 +330,7 @@ describe('closeImageViewer scrub handover', () => {
     window.matchMedia = vi.fn(() => ({ matches: false })) as never;
     const received = roundTrip(undefined, { press: 'touch' });
 
-    expect(received.map((e) => e.type)).toEqual(['pointerleave']);
-    // The scrub handlers drop anything isHoverPointer rejects
-    expect(received[0].pointerType).toBe('mouse');
+    expect(received.map((e) => e.type)).toEqual(['reset']);
   });
 
   // Scrub resets, slide keeps: a frame a swipe slid in stays whatever the device and wherever the pointer rests
@@ -404,7 +351,7 @@ describe('closeImageViewer scrub handover', () => {
     mockPencilOnlyMedia();
     const received = roundTrip(undefined, { press: 'pen' });
 
-    expect(received.map((e) => e.type)).toEqual(['pointerleave']);
+    expect(received.map((e) => e.type)).toEqual(['reset']);
   });
 
   it('resumes scrubbing under a Pencil still hovering over the surface', () => {
@@ -414,8 +361,7 @@ describe('closeImageViewer scrub handover', () => {
       { press: 'pen' }
     );
 
-    expect(received.map((e) => e.type)).toEqual(['pointermove']);
-    expect(received[0].clientX).toBe(20);
+    expect(received).toEqual([{ type: 'resumeAt', x: 20 }]);
   });
 
   // WebKit reports a Pencil already hovering where the overlay opens with a pointerover, before it moves
@@ -426,7 +372,7 @@ describe('closeImageViewer scrub handover', () => {
       { press: 'pen' }
     );
 
-    expect(received.map((e) => e.type)).toEqual(['pointermove']);
+    expect(received.map((e) => e.type)).toEqual(['resumeAt']);
   });
 
   it('resets once the Pencil is lifted out of hover range', () => {
@@ -439,7 +385,7 @@ describe('closeImageViewer scrub handover', () => {
       { press: 'pen' }
     );
 
-    expect(received.map((e) => e.type)).toEqual(['pointerleave']);
+    expect(received.map((e) => e.type)).toEqual(['reset']);
   });
 
   it('never takes a finger over the overlay for a cursor', () => {
@@ -449,7 +395,7 @@ describe('closeImageViewer scrub handover', () => {
       { press: 'touch' }
     );
 
-    expect(received.map((e) => e.type)).toEqual(['pointerleave']);
+    expect(received.map((e) => e.type)).toEqual(['reset']);
   });
 
   // A trackpad iPad reports `any-hover: hover`, and a finger tap to close must not move the cursor to the tap
@@ -460,8 +406,7 @@ describe('closeImageViewer scrub handover', () => {
       sendToOverlay(overlay, 'pointermove', 'touch', 500, 500);
     });
 
-    expect(received.map((e) => e.type)).toEqual(['pointermove']);
-    expect(received[0].clientX).toBe(30);
+    expect(received).toEqual([{ type: 'resumeAt', x: 30 }]);
   });
 
   // The measured iPad bug: a trackpad iPad matches every hover query and WebKit reports the tap's click as a mouse, so only the finger's press stops its point being taken for a cursor resting on the card
@@ -470,7 +415,7 @@ describe('closeImageViewer scrub handover', () => {
     const parts = buildMultiImageCard('card-cover');
     const received = roundTrip(undefined, { press: 'touch', parts });
 
-    expect(received.map((e) => e.type)).toEqual(['pointerleave']);
+    expect(received.map((e) => e.type)).toEqual(['reset']);
     expect(parts.card.classList.contains('interact-hover')).toBe(false);
     expect(parts.card.classList.contains('interact')).toBe(false);
     expect(parts.card.dataset.zoomResume).toBeUndefined();
@@ -482,7 +427,7 @@ describe('closeImageViewer scrub handover', () => {
       sendToOverlay(overlay, 'pointerleave', 'mouse', -1, -1)
     );
 
-    expect(received.map((e) => e.type)).toEqual(['pointerleave']);
+    expect(received.map((e) => e.type)).toEqual(['reset']);
   });
 
   /** A click on the embed that no recorded press began — the embed's capture listener never saw one. */
@@ -496,78 +441,57 @@ describe('closeImageViewer scrub handover', () => {
     return e;
   }
 
-  /** Every scrub event the surface receives from here on. */
-  function recordScrub(scrub: HTMLElement): PointerEvent[] {
-    const received: PointerEvent[] = [];
-    const record = (e: Event) => received.push(e as PointerEvent);
-    scrub.addEventListener('pointermove', record);
-    scrub.addEventListener('pointerleave', record);
-    return received;
-  }
-
   const trigger = (e: MouseEvent) =>
-    handleImageViewerTrigger(e, 'n.md', app, cleanupFns, clones, false, false);
+    handleImageViewerTrigger(e, app, host, false);
 
   // Nothing tells a finger from a hover pointer without the press, so a click with none seeds nothing
   it('seeds no cursor from a click with no recorded press', () => {
     window.matchMedia = vi.fn(() => ({ matches: true })) as never;
-    const { scrub, embed } = buildMultiImageCard();
-    const received = recordScrub(scrub);
+    const { embed } = buildMultiImageCard();
+    const received = recordScrub(embed);
 
     trigger(clickWithoutPress(embed));
-    expect(clones.get(embed)).toBeDefined();
+    expect(host.sessions.get(embed)?.clone).toBeDefined();
     trigger(clickWithoutPress(embed));
-    finishAnimations(animateCalls);
+    completeRecordedAnimations(animateCalls);
 
-    expect(received.map((e) => e.type)).toEqual(['pointerleave']);
+    expect(received.map((e) => e.type)).toEqual(['reset']);
   });
 
   // The click consumes the press it takes, so a later click the same press never began cannot answer for it
   it('lets one mouse press seed only the click it began', () => {
     window.matchMedia = vi.fn(() => ({ matches: true })) as never;
-    const { scrub, embed } = buildMultiImageCard();
-    const received = recordScrub(scrub);
+    const { embed } = buildMultiImageCard();
+    const received = recordScrub(embed);
     trigger(triggerClick(embed, 10, 10));
     trigger(clickWithoutPress(embed));
-    finishAnimations(animateCalls);
+    completeRecordedAnimations(animateCalls);
     // The press seeded the round trip it began
-    expect(received.map((e) => e.type)).toEqual(['pointermove']);
+    expect(received.map((e) => e.type)).toEqual(['resumeAt']);
 
     trigger(clickWithoutPress(embed));
-    expect(clones.get(embed)).toBeDefined();
+    expect(host.sessions.get(embed)?.clone).toBeDefined();
     trigger(clickWithoutPress(embed));
-    finishAnimations(animateCalls);
+    completeRecordedAnimations(animateCalls);
 
-    expect(received.map((e) => e.type)).toEqual([
-      'pointermove',
-      'pointerleave',
-    ]);
+    expect(received.map((e) => e.type)).toEqual(['resumeAt', 'reset']);
   });
 });
 
 describe('image viewer keyboard handling', () => {
   let app: App;
-  let cleanupFns: Map<HTMLElement, () => void>;
-  let clones: Map<HTMLElement, HTMLElement>;
+  let host: ViewerHost;
   let animateCalls: AnimateCall[];
 
   const open = (embed: HTMLElement) =>
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
 
   beforeEach(() => {
-    ({ app, cleanupFns, clones, animateCalls } = setupViewerHarness());
+    ({ app, host, animateCalls } = setupViewerHarness());
   });
 
   afterEach(() => {
-    teardownViewerHarness({ app, cleanupFns, clones });
+    teardownViewerHarness({ app, host });
   });
 
   it("'=' returns false", () => {
@@ -595,49 +519,40 @@ describe('image viewer keyboard handling', () => {
   it('Space keydown leaves the image viewer open, and the keyup closes it', () => {
     const { embed } = buildCard();
     open(embed);
-    expect(clones.size).toBe(1);
+    expect(host.sessions.size).toBe(1);
 
     const keydownResult = lastScopeHandler(app)(
       new KeyboardEvent('keydown', { key: ' ' })
     );
     expect(keydownResult).toBe(false);
     // Armed, not yet closed — only the release closes it
-    expect(clones.size).toBe(1);
+    expect(host.sessions.size).toBe(1);
 
     window.dispatchEvent(new KeyboardEvent('keyup', { key: ' ' }));
     // The picture is still downloading, so the close fades the chrome out before teardown
-    finishAnimations(animateCalls);
+    completeRecordedAnimations(animateCalls);
 
-    expect(clones.size).toBe(0);
+    expect(host.sessions.size).toBe(0);
   });
 });
 
 describe('image viewer history back', () => {
   let app: App;
-  let cleanupFns: Map<HTMLElement, () => void>;
-  let clones: Map<HTMLElement, HTMLElement>;
+  let host: ViewerHost;
   let animateCalls: AnimateCall[];
 
   beforeEach(() => {
-    ({ app, cleanupFns, clones, animateCalls } = setupViewerHarness());
+    ({ app, host, animateCalls } = setupViewerHarness());
     vi.mocked(registerHistoryBack).mockClear();
   });
 
   afterEach(() => {
-    teardownViewerHarness({ app, cleanupFns, clones });
+    teardownViewerHarness({ app, host });
   });
 
   it('opening registers one history entry, after the image viewer scope is pushed', () => {
     const { embed } = buildCard();
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
 
     expect(registerHistoryBack).toHaveBeenCalledTimes(1);
     const pushOrder = vi.mocked(app.keymap.pushScope).mock
@@ -656,38 +571,29 @@ describe('image viewer history back', () => {
     });
 
     const { embed } = buildCard();
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    expect(clones.size).toBe(1);
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    expect(host.sessions.size).toBe(1);
 
     onBack?.();
     // Released at teardown, which a close over a picture still downloading reaches once its chrome fade finishes
     expect(release).not.toHaveBeenCalled();
-    finishAnimations(animateCalls);
+    completeRecordedAnimations(animateCalls);
 
-    expect(clones.size).toBe(0);
+    expect(host.sessions.size).toBe(0);
     expect(release).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('image viewer trigger on an image with no pixels yet', () => {
   let app: App;
-  let cleanupFns: Map<HTMLElement, () => void>;
-  let clones: Map<HTMLElement, HTMLElement>;
+  let host: ViewerHost;
 
   beforeEach(() => {
-    ({ app, cleanupFns, clones } = setupViewerHarness());
+    ({ app, host } = setupViewerHarness());
   });
 
   afterEach(() => {
-    teardownViewerHarness({ app, cleanupFns, clones });
+    teardownViewerHarness({ app, host });
   });
 
   // A picture still downloading behaves like any other card image: the press belongs to the image viewer, and a real bubbling click is what shows stopPropagation keeping it off the card
@@ -705,12 +611,12 @@ describe('image viewer trigger on an image with no pixels yet', () => {
     const cardClick = vi.fn();
     card.addEventListener('click', cardClick);
     embed.addEventListener('click', (e) =>
-      handleImageViewerTrigger(e, 'n.md', app, cleanupFns, clones, false, false)
+      handleImageViewerTrigger(e, app, host, false)
     );
 
     embed.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
-    expect(clones.get(embed)?.isConnected).toBe(true);
+    expect(host.sessions.get(embed)?.clone.isConnected).toBe(true);
     expect(cardClick).not.toHaveBeenCalled();
   });
 });

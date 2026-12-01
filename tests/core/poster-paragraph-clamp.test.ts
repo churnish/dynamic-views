@@ -100,6 +100,11 @@ function makePosterCard(
   header.appendChild(subtitleEl);
   content.appendChild(header);
 
+  // The clipper collects the text preview and the rows from the body, as the renderer builds them
+  const body = doc.createElement('div');
+  body.className = 'card-body';
+  content.appendChild(body);
+
   const wrapper = doc.createElement('div');
   wrapper.className = 'card-text-preview-wrapper';
   mockRect(wrapper, 40, 140);
@@ -120,7 +125,7 @@ function makePosterCard(
     return p;
   });
   wrapper.appendChild(textPreviewEl);
-  content.appendChild(wrapper);
+  body.appendChild(wrapper);
 
   const propsBottom = doc.createElement('div');
   propsBottom.className = 'card-properties-bottom';
@@ -128,7 +133,7 @@ function makePosterCard(
   propRow.className = 'property-row';
   mockRect(propRow, 140, 160);
   propsBottom.appendChild(propRow);
-  content.appendChild(propsBottom);
+  body.appendChild(propsBottom);
 
   card.appendChild(content);
   container.appendChild(card);

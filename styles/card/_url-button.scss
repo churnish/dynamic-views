@@ -1,34 +1,17 @@
 // Dynamic Views — URL button styles.
-// Everything that paints or positions .card-title-url-icon: the in-header icon,
-// its glyph, and the absolutely positioned variants that leave the header for a
-// cover's top-right corner. Header and body layout that exists because of the
-// URL button — the header's icon strip and the .card-body give-backs — stays in
-// card/_title-area.scss.
-// Loaded after card/title-area purely to keep the two files adjacent. No other
-// partial sets `color` on .card-title-url-icon, which is what the cascade here
-// depends on; card/_poster.scss and _utilities.scss do style the button and its
-// svg, but only opacity, pointer-events, background and mask.
-//
-// PLANNED: the URL button is to be separated from .card-title-area entirely. Only
-// the poster-with-image variant is a real DOM move today (pinsUrlButtonToCard in
-// shared-renderer.ts); every other variant, the cover top-right ones included,
-// stays a title-area child and merely resolves its absolute position against
-// .card. Weigh any change here against that direction rather than entrenching the
-// button's place in the header.
-//
-// Two consequences worth knowing before touching either side.
-// It is the button that forces .card-title-area to exist on a titleless card --
-// createTitleArea() builds the area for a title, a subtitle OR an in-area button.
-// Once the button leaves, a titleless card has .card-body as .card-content's first
-// child, both padding-box tops coincide, and the .card-body.marker-host split in
-// card/_title-area.scss can collapse back to .card-content alone.
-// It does NOT make .card-title-area usable as the gutter glyph's containing block.
-// Poster declares overflow: clip on the area for its own reasons, which survives
-// the separation, so that host stays ruled out. See the host comment in
-// card/_title-area.scss for both measurements.
+// Everything that paints, positions or makes room for .card-url-button. The
+// button is a child of .card in every format (createUrlIcon in
+// shared-renderer.ts), pinned at the card's top-right corner, so it never moves
+// with the title and no title area exists for it alone. The card's first visible
+// element, which the renderer marks (url-clear, url-clear-pair,
+// url-previews-first), reserves room beside it; the $url-button-* selectors in
+// card/_url-button-selectors.scss mark the cards whose corner is on an image,
+// where nothing is reserved and the glyph takes the over-image look.
+// No other partial sets `color` on .card-url-button, which is what the
+// cascade here depends on; card/_poster.scss and _utilities.scss do style the
+// button and its svg, but only opacity, pointer-events, background and mask.
 
-// Shared with card/_title-area.scss, which styles the header and body layout the
-// same cards need. See card/_url-button-selectors.scss for what each enumerates.
+// See card/_url-button-selectors.scss for what each enumerates.
 @use 'url-button-selectors' as *;
 // For $grid-covers-untrimmed, which the top-right placeholder rule's trimmed Contain exclusion gates on.
 @use '../selectors' as *;
@@ -39,16 +22,6 @@
 $glyph-dir: 'clamp(-1, (0.5001 - l) * 10000000, 1)';
 
 .dynamic-views {
-  .card-title-url-icon {
-    flex-shrink: 0;
-    /* Cancels .text-icon-button's padding: var(--size-2-2) per side, so the
-       icon's margin box stays glyph-sized (20px desktop, 28px mobile) and the
-       padding costs the title block no width — do NOT drop these to avoid
-       overflow. Its border box then bleeds one --size-2-2 past the header on
-       every side, which is what the strips above are sized to contain. */
-    margin: calc(-1 * var(--size-2-2));
-  }
-
   /* Source box for the multi-image icon's geometry. Three values elsewhere are
      computed against it and have to be recomputed together if it changes: the
      12.578px --dynamic-views-multi-image-icon-size in _variables.scss, and the
@@ -56,11 +29,11 @@ $glyph-dir: 'clamp(-1, (0.5001 - l) * 10000000, 1)';
      card/_multi-image.scss works from. Equal boxes do NOT draw equal glyphs —
      Lucide's copy fills far more of its viewBox than arrow-up-right does, which
      is why that arithmetic exists at all. */
-  .card-title-url-icon svg {
+  .card-url-button svg {
     width: 20px;
     height: 20px;
     /* Glyph is the card's own surface pushed away from itself, so it tracks every
-       background preset instead of sitting at a fixed grey.
+       background preset instead of sitting at a fixed gray.
        Magnitude is the separation between --text-faint and --background-primary in
        the stock desktop palette (light #ffffff -> #ababab, dark #1C1C1C ->
        #666666), which makes desktop Flat reproduce --text-faint exactly. A palette
@@ -97,28 +70,16 @@ $glyph-dir: 'clamp(-1, (0.5001 - l) * 10000000, 1)';
 
   /* Gated on an image being present: inherit is only right over one, where the card re-points --text-muted at the tint. Without an image the card keeps the standard tokens, so inherit would resolve to Obsidian's .text-icon-button color (--text-muted) and render the icon darker than the same imageless card in every other image format. */
   /* Backdrop re-points the same tokens as poster, so it takes the same treatment. Leaving it on the base --text-faint made it the only over-image format at the faint alpha, which also weakened the hover background below — that mixes off currentColor, so a faint glyph produced a proportionally faint surface. */
-  .card.image-format-poster.has-poster .card-title-url-icon svg,
-  .card.image-format-backdrop.has-backdrop .card-title-url-icon svg {
+  .card.image-format-poster.has-poster .card-url-button svg,
+  .card.image-format-backdrop.has-backdrop .card-url-button svg {
     color: inherit;
-  }
-}
-
-.dynamic-views {
-  #{$url-button-over-cover} .card-title-url-icon {
-    /* Cancels the base rule's negative margin and re-insets the glyph to exactly
-       where the header puts it. The anchor's border box carries --size-2-2 of
-       .text-icon-button padding per side, so a margin of card-padding − that
-       lands the glyph card-padding from the edge — the same distance the header's
-       own padding box gives it. Tracks the padding variable rather than a
-       literal, so the two layouts stay aligned at any padding. */
-    margin: calc(var(--dynamic-views-card-padding, 8px) - var(--size-2-2));
   }
 }
 
 /* Dark magnitude and floor for the derived glyph color above. Flat, not nested,
    matching the theme arms below. Both numbers are the dark palette's own: #1C1C1C
    to #666666 is 0.284 of OKLCH lightness, and 0.5103 is where #666666 sits. */
-.theme-dark .dynamic-views .card-title-url-icon svg {
+.theme-dark .dynamic-views .card-url-button svg {
   color: oklch(
     from var(--card-bg)
       calc(max(l + #{$glyph-dir} * 0.284, #{$glyph-dir} * 0.5103)) c h / 1
@@ -131,18 +92,21 @@ $glyph-dir: 'clamp(-1, (0.5001 - l) * 10000000, 1)';
    over the photo. Poster gets away with `inherit` because it re-points
    --text-muted at its fade color; a cover re-points nothing. Same color pair
    and shadow token as the multi-image icon. */
-.theme-light .dynamic-views #{$url-button-over-cover} .card-title-url-icon,
-.theme-light .dynamic-views #{$url-button-tr-image} .card-title-url-icon {
+.theme-light .dynamic-views #{$url-button-over-cover} .card-url-button,
+.theme-light .dynamic-views #{$url-button-tr-image} .card-url-button,
+.theme-light .dynamic-views #{$url-button-tr-thumb} .card-url-button {
   color: white;
 }
 
-.theme-dark .dynamic-views #{$url-button-over-cover} .card-title-url-icon,
-.theme-dark .dynamic-views #{$url-button-tr-image} .card-title-url-icon {
+.theme-dark .dynamic-views #{$url-button-over-cover} .card-url-button,
+.theme-dark .dynamic-views #{$url-button-tr-image} .card-url-button,
+.theme-dark .dynamic-views #{$url-button-tr-thumb} .card-url-button {
   color: var(--dynamic-views-color-base-100);
 }
 
-.dynamic-views #{$url-button-over-cover} .card-title-url-icon svg,
-.dynamic-views #{$url-button-tr-image} .card-title-url-icon svg {
+.dynamic-views #{$url-button-over-cover} .card-url-button svg,
+.dynamic-views #{$url-button-tr-image} .card-url-button svg,
+.dynamic-views #{$url-button-tr-thumb} .card-url-button svg {
   color: inherit;
   filter: var(--dynamic-views-icon-shadow);
 }
@@ -155,20 +119,20 @@ $glyph-dir: 'clamp(-1, (0.5001 - l) * 10000000, 1)';
 .theme-light
   .dynamic-views.poster-mode-fade
   .card.image-format-poster.has-poster
-  .card-title-url-icon {
+  .card-url-button {
   color: white;
 }
 
 .theme-dark
   .dynamic-views.poster-mode-fade
   .card.image-format-poster.has-poster
-  .card-title-url-icon {
+  .card-url-button {
   color: var(--dynamic-views-color-base-100);
 }
 
 .dynamic-views.poster-mode-fade
   .card.image-format-poster.has-poster
-  .card-title-url-icon
+  .card-url-button
   svg {
   color: inherit;
   filter: var(--dynamic-views-icon-shadow);
@@ -180,7 +144,7 @@ $glyph-dir: 'clamp(-1, (0.5001 - l) * 10000000, 1)';
    other, and a white glyph at 65% over a photo loses legibility. Held at full
    opacity; the hover background below is the whole hover affordance. Beats
    Obsidian's (0,2,0) rule on specificity rather than on load order. */
-.dynamic-views .card-title-url-icon:is(:hover, :active) {
+.dynamic-views .card-url-button:is(:hover, :active) {
   opacity: 1;
 }
 
@@ -190,38 +154,40 @@ $glyph-dir: 'clamp(-1, (0.5001 - l) * 10000000, 1)';
    except over an image, whose hover background below carries no media gate. Supplied here
    instead, keyed on interact-hover: that class is only ever set by a genuine
    hover pointer, so it expresses the intent directly and needs no query. */
-.dynamic-views .card.interact-hover .card-title-url-icon:is(:hover, :active) {
+.dynamic-views .card.interact-hover .card-url-button:is(:hover, :active) {
   background-color: var(--background-modifier-hover);
 }
 
 /* Hover surface for a URL button sitting over an image, in any image format. There
    is no card background under it for --background-modifier-hover to read against,
    so the hover background mixes off the icon's own forced color instead — white
-   over a cover, poster's fade color over a poster. One rule for all three
-   selector families on purpose: they are the same decision, and splitting them is
-   how the cover and poster values drifted apart before.
+   over a cover or a right thumbnail, poster's fade color over a poster. One rule
+   for every selector family on purpose: they are the same decision, and splitting
+   them lets the cover and poster values drift apart.
 
-   Every arm is gated on an image being present (`has-cover`, `has-poster`).
+   Every arm is gated on an image being present (`has-cover`, `has-poster`,
+   `url-previews-thumb`, which only a drawn thumbnail sets).
    Without one the card keeps the standard tokens, currentColor resolves to
    --text-muted, and the mix comes out a dark smudge — so an imageless card falls
    through to Obsidian's own `.text-icon-button:hover` like every other URL button.
 
-   Backdrop is included now that its glyph inherits the tint like poster's. It was
-   held out only while it still sat on the faint token, where currentColor was not
-   a forced light color and the mix came out as that smudge.
+   Backdrop is included because its glyph inherits the tint like poster's.
  */
 .dynamic-views
   #{$url-button-over-cover}.interact
-  .card-title-url-icon:is(:hover, :active),
+  .card-url-button:is(:hover, :active),
 .dynamic-views
   #{$url-button-tr-image}.interact
-  .card-title-url-icon:is(:hover, :active),
+  .card-url-button:is(:hover, :active),
+.dynamic-views
+  #{$url-button-tr-thumb}.interact
+  .card-url-button:is(:hover, :active),
 .dynamic-views
   .card:is(
     .image-format-poster.has-poster,
     .image-format-backdrop.has-backdrop
   ).interact
-  .card-title-url-icon:is(:hover, :active) {
+  .card-url-button:is(:hover, :active) {
   background-color: color-mix(in srgb, currentColor 20%, transparent);
   /* Follows Obsidian's own button radius, so the background keeps whatever
      shape the platform gives every other icon button — a circle on mobile,
@@ -253,25 +219,219 @@ $glyph-dir: 'clamp(-1, (0.5001 - l) * 10000000, 1)';
     .image-format-poster.has-poster,
     .image-format-backdrop.has-backdrop
   ).interact
-  .card-title-url-icon:is(:hover, :active),
+  .card-url-button:is(:hover, :active),
 body.theme-light
   .dynamic-views.tint-adapt
   .card:is(
     .image-format-poster.has-poster,
     .image-format-backdrop.has-backdrop
   ).interact
-  .card-title-url-icon:is(:hover, :active) {
+  .card-url-button:is(:hover, :active) {
   background-color: color-mix(in srgb, currentColor 7%, transparent);
 }
 
-/* The URL button belongs at the card's top-right in every cover layout. In these
-   two it does not get there on its own: cover-top puts the header below the
-   cover, cover-right squeezes it against the cover's inner edge. Absolute rather
-   than a DOM move — the icon keeps its listeners, its
-   urlButtonRerenderController lifecycle, and updateUrlButton()'s header-empty
-   cleanup unchanged.
-   A top-cover placeholder card under trimmed Contain keeps the button in its header, collapsed or not: while its row knows no shape the placeholder is 0 tall and the corner button sat over the title (measured 4px from the card top, the title at 9px), and no class marks which state the row is in. :where() keeps the exclusion at zero specificity. The two placeholder arms in card/_title-area.scss carry the same exclusion. */
-.dynamic-views #{$url-button-tr-image} .card-title-url-icon,
+/* The URL button sits at the card's top-right corner in every format: a child of
+   .card (createUrlIcon in shared-renderer.ts), not of .card-content, which in
+   poster carries the reveal slide's transform and would be the containing block
+   for an absolutely positioned descendant.
+   Logical, so in a right-to-left interface (body.mod-rtl, a right-to-left note)
+   the button sits at the top-left, and the Left gutter and its glyph mirror
+   with it (padding-inline-start, inset-inline-start). Physical, the button
+   covered a Left glyph in a right-to-left view by 24 × 19px (measured). */
+.dynamic-views .card > .card-url-button {
+  position: absolute;
+  /* The anchor's border box carries --size-2-2 of .text-icon-button padding per
+     side, so subtracting it lands the glyph at exactly card-padding from the
+     card edge. Tracks the padding variable rather than a literal, so the glyph
+     stays aligned at any value. */
+  inset-block-start: calc(
+    var(--dynamic-views-card-padding, 8px) - var(--size-2-2)
+  );
+  inset-inline-end: calc(
+    var(--dynamic-views-card-padding, 8px) - var(--size-2-2)
+  );
+  /* .card-poster is z-index 0 and is created after the button inside the card's
+     isolation: isolate context, so at `auto` the image paints over the button.
+     4 matches the cover convention: above .card-content at 1, below the card
+     border ::after at 5, which is pointer-events: none. Above a cover's
+     multi-image frames (2) and icon (3) too. */
+  z-index: 4;
+}
+
+/* Clearance: the card's first visible element reserves room beside the button,
+   so no first row, preview or title runs under it. The renderer marks that
+   element by structure alone (syncUrlClearanceMarks in shared-renderer.ts):
+   url-clear on the title area, a Top marker row hung above a lead, an unpaired
+   row or the text wrapper, url-clear-pair
+   on a pair, url-previews-first and url-previews-thumb on the card. The rules
+   below decide what the mark reserves from the layout classes they already read
+   (compact-mode, thumbnail-stack), so no layout change needs a resync.
+   The inline reserve is the glyph box (20px, 28px on mobile) plus --size-4-2 of
+   separation. The block reserve is what the next element must clear: the phone
+   button box's bottom (the 28px glyph plus one --size-2-2 of padding, past the
+   card padding) — 32px. Desktop needs none: the element after the marked one
+   starts at 32.9–33.5px, below the 32px box; after a one-row lead the title
+   area starts at 30.9px, inside it by 1.1px, but its text starts below the
+   glyph and its first line box at the box's edge (measured).
+   Declared on the view, so the card-level zeroing rule further down wins by
+   inheritance alone, with no specificity contest.
+   The box extent is how far the button box reaches below the card's top padding (the glyph plus one --size-2-2; measured box bottoms 32px desktop, 40px mobile). Never zeroed: the Fade poster cap further down reads it on cards whose reserves are. */
+.dynamic-views {
+  --dynamic-views-url-button-reserve: calc(20px + var(--size-4-2));
+  --dynamic-views-url-button-reserve-block: 0px;
+  --dynamic-views-url-button-box-block: calc(20px + var(--size-2-2));
+}
+
+.is-mobile .dynamic-views {
+  --dynamic-views-url-button-reserve: calc(28px + var(--size-4-2));
+  --dynamic-views-url-button-box-block: calc(28px + var(--size-2-2));
+  --dynamic-views-url-button-reserve-block: var(
+    --dynamic-views-url-button-box-block
+  );
+}
+
+/* Every reserve follows the computed direction of the card's own boxes, the same
+   source as the button's logical position. Not :dir(): it matches only the dir
+   attribute chain, and Obsidian's right-to-left interface sets direction by class
+   (.mod-rtl .workspace, .mod-rtl .bases-embed). Measured: under body.mod-rtl a
+   :dir()-keyed reserve stayed on the right while the button moved left, and 81 of
+   216 states put text under the button; the rules below were clear in all 216.
+   The title area and the text wrapper inherit the card's direction. The second
+   selector is the poster clip's case: when the clip hides the lead
+   (clipLeadsPushingOutTitle in poster.ts), the marked lead row is display: none
+   and the title ran under the button (measured 24 × 18px). :first-child leaves
+   out a lead under a Top marker row, which ensureMarkerRow hangs ahead of it:
+   that row is the marked element, and the title under it is clear of the box. */
+.dynamic-views .card.has-url-icon .url-clear:not(.property),
+.dynamic-views
+  .card.has-url-icon
+  .card-content
+  > .card-lead.poster-clip-hidden:first-child
+  + .card-title-area {
+  padding-inline-end: var(--dynamic-views-url-button-reserve);
+}
+
+/* An unpaired row: .property is direction: ltr, but its container follows the
+   card, so the row is narrowed and set to the container's start, leaving the
+   reserve on the button's side in either direction. */
+.dynamic-views .card.has-url-icon .card-properties > .property.url-clear {
+  width: calc(100% - var(--dynamic-views-url-button-reserve));
+  align-self: flex-start;
+}
+
+.dynamic-views {
+  /* A pair inherits the card's direction, so the reserve is its own padding. */
+  .card.has-url-icon .url-clear-pair {
+    padding-inline-end: var(--dynamic-views-url-button-reserve);
+  }
+
+  /* On a wide card the left field keeps the half line of the pairs below it —
+     half of the line the pair would have without the reserve — and the right
+     field takes what is left. Measured: the marked pair's line matched the pair
+     below in both directions, and inline names and names above cleared. */
+  .card:not(.compact-mode) .url-clear-pair > .pair-left {
+    flex: 0 0
+      calc(
+        (100% + var(--dynamic-views-url-button-reserve) - var(--size-4-3)) / 2
+      );
+    max-width: none;
+  }
+
+  .card:not(.compact-mode) .url-clear-pair > .pair-right {
+    max-width: none;
+  }
+
+  /* An unpaired row beside pairs is already capped to the left half, away from
+     the button, so a marked one needs no narrowing. */
+  .card:not(.compact-mode) .card-properties.has-pairs > .property.url-clear {
+    width: auto;
+    align-self: auto;
+  }
+}
+
+/* The thumbnail owns the corner: beside an unstacked right thumbnail, below a top
+   one, or below a stacked left one, the text sits clear of the button already.
+   Zeroed on the wrapper itself, which reads the variable. */
+.dynamic-views
+  .card.url-previews-first.url-previews-thumb.card-thumbnail-right:not(
+    .thumbnail-stack
+  )
+  .card-text-preview-wrapper.url-clear,
+.dynamic-views
+  .card.url-previews-first.url-previews-thumb.card-thumbnail-top
+  .card-text-preview-wrapper.url-clear,
+.dynamic-views
+  .card.url-previews-first.url-previews-thumb.card-thumbnail-left.thumbnail-stack
+  .card-text-preview-wrapper.url-clear {
+  --dynamic-views-url-button-reserve: 0px;
+}
+
+/* Block reserve: every marked element is at least as tall as the button's box
+   reaches, so the element after it starts below. Measured at phone sizes without
+   it: a one-line title's first body row, a titleless card's second row and a
+   compact pair's stacked field ran under the box by 32 × 6.5–7.3px. A one-row
+   lead is covered through its marked first row, so the lead itself takes no
+   min-height, which turned on the bottom rows' margin-top: auto (measured
+   7–15px drop). */
+.dynamic-views .card.has-url-icon .url-clear,
+.dynamic-views .card.has-url-icon .url-clear-pair,
+.dynamic-views
+  .card.has-url-icon
+  .card-content
+  > .card-lead.poster-clip-hidden:first-child
+  + .card-title-area {
+  min-height: var(--dynamic-views-url-button-reserve-block);
+}
+
+/* A marked row keeps its content at the top of the taller box, as a title does,
+   without losing the row's own centering: its single flex line packs at the top
+   and keeps its height, so the inline name, the value and a pair's shorter field
+   center inside it as on an unmarked row. Measured: no vertical difference from the unmarked row in 120 states,
+   apart from the taller box at phone sizes; without it the text moved down by
+   half the added height (7.5px).
+   Not align-items: flex-start, which ties _properties.scss's align-items: center
+   (loaded later) and would un-center the inline name and a pair's shorter field
+   by up to 1.2px everywhere, desktop and zeroed cards included (measured). No
+   other rule sets flex-wrap or align-content on these boxes. A row with its name
+   above is a column, already top-packed. */
+.dynamic-views .property.url-clear:not(.has-name-above),
+.dynamic-views .card:not(.compact-mode) .url-clear-pair {
+  flex-wrap: wrap;
+  align-content: flex-start;
+}
+
+/* Beside or below a thumbnail the text wrapper needs no block reserve: the
+   thumbnail is the element the button meets (measured: a one-line preview got
+   8–16px of empty space otherwise). The box takes the floor instead, so a flat
+   thumbnail still pushes the next element clear — measured at Image ratio 0.25,
+   the row after a left or right thumbnail ran under the box by 32 × 3.5px at
+   phone sizes; with the floor it clears, and nothing changes at ratio 1 or in
+   the stacked, top and bottom states. */
+.dynamic-views .card.url-previews-thumb .card-text-preview-wrapper.url-clear {
+  min-height: 0;
+}
+
+.dynamic-views
+  .card.has-url-icon.url-previews-thumb:not(.thumbnail-stack)
+  .card-previews {
+  min-height: var(--dynamic-views-url-button-reserve-block);
+}
+
+/* The corner is on an image: nothing runs under the button, so every reserve
+   above is zeroed at once through the two variables it reads — a full-width
+   calc(100% - 0px) row and the left field's half-line basis with a 0px reserve
+   reduce to the unmarked layout (measured identical to an unmarked card in 48 states on a
+   cover-right image card and a Grid placeholder card, and in 24 on a Fade
+   poster). The .is-mobile values sit on .dynamic-views too, so this wins there
+   as well.
+   The Grid gate on the placeholder arm matters: Masonry cards carry
+   has-cover-placeholder while the placeholder never shows, and the ungated arm
+   let the title run under the button (measured).
+   A top-cover placeholder card under trimmed Contain keeps its reserve: while its
+   row knows no shape the placeholder is 0 tall and the button sits beside the
+   title (measured 4px from the card top, the title at 9px), and no class marks
+   which state the row is in. :where() keeps the exclusion at zero specificity. */
+.dynamic-views #{$url-button-tr-image},
 .dynamic-views
   .dynamic-views-grid
   #{$url-button-tr-ph}:not(
@@ -280,52 +440,39 @@ body.theme-light
         .dynamic-views.image-fit-contain
         .card.card-cover-top
     )
-  )
-  .card-title-url-icon {
-  position: absolute;
-  /* The anchor's border box carries --size-2-2 of .text-icon-button padding per
-     side, so subtracting it lands the glyph at exactly card-padding from the
-     card edge — the same distance the header's own padding box gives it, and
-     the same the collapsed overlay reaches via margin. Tracks the padding
-     variable rather than a literal, so all variants stay aligned at any value. */
-  top: calc(var(--dynamic-views-card-padding, 8px) - var(--size-2-2));
-  right: calc(var(--dynamic-views-card-padding, 8px) - var(--size-2-2));
-  /* The base rule's negative margin cancels .text-icon-button padding in flow;
-     out of flow it would shift the icon off its inset. */
-  margin: 0;
-  z-index: 4;
+  ),
+.dynamic-views.poster-mode-fade .card.image-format-poster.has-poster {
+  --dynamic-views-url-button-reserve: 0px;
+  --dynamic-views-url-button-reserve-block: 0px;
 }
 
-/* Poster with an image pins the button to the card's top-right, the same place
-   every cover layout puts it. Reparented to .card by the renderer rather than
-   positioned from inside the header: .card-content carries the reveal slide's
-   transform, which makes it the containing block for its abspos descendants.
-
-   Scoped by the child combinator, NOT by .has-poster. handleAllImagesFailed()
-   strips that class at runtime, which would drop the button out of position and
-   into flow at the card's end; the combinator matches only the reparented button
-   and survives the removal. It also leaves an imageless poster card's in-header
-   button — which is never a child of .card — untouched. */
-.dynamic-views .card.image-format-poster > .card-title-url-icon {
-  position: absolute;
-  /* Same arithmetic and the same rationale as the cover variants above. */
-  top: calc(var(--dynamic-views-card-padding, 8px) - var(--size-2-2));
-  right: calc(var(--dynamic-views-card-padding, 8px) - var(--size-2-2));
-  /* The base rule's negative margin cancels .text-icon-button padding in flow;
-     out of flow it would shift the icon off its inset. */
-  margin: 0;
-  /* .card-poster is z-index 0 and is created after the button inside the card's
-     isolation: isolate context, so at `auto` the image paints over the button.
-     4 matches the cover convention: above .card-content at 1, below the card
-     border ::after at 5, which is pointer-events: none. */
-  z-index: 4;
+/* A Fade poster's corner counts as on the image, so the rule above zeroes its reserves, and the 70%-capped, bottom-aligned content reached the button box: a lead row or the title ran under the glyph and its hover background (measured: 64 of 464 states, e.g. 32 × 12.3px at Image ratio 0.25 on mobile). This caps the content box so its top stays at or below the box's bottom. It needs no JS: clipPosterStaticOverflowBatch, clipLeadsPushingOutTitle (poster.ts) and the revealed scroll all read .card-content's box.
+   has-url-icon: cards without a button keep 70% untouched.
+   min(70%, …): every state already clear keeps 70%.
+   100% − box: the content box's top stays at or below the button box's bottom.
+   max(…, one title line): without it, cards 47–57px tall got a 0px content box (no text, mobile) or a 6–16px title sliver (desktop), since the title is never hidden and clampToFit (poster.ts) returns 0 when no line fits.
+   Residue, never more than without the cap: cards under ~60px tall (desktop) or ~66px (mobile) can still meet the box (Image ratio 0.25 on cards narrower than ~240px or ~265px; 28 states measured, each at most the baseline), and on Left-glyph cards under ~77px tall (desktop) or ~85px (mobile, whose button box reaches 40px; measured on the Pixel: 79px card 17.67 × 4.86px, 83px card 17.67 × 0.86px, both equal to the uncapped overlap) the gutter's min-height on .card-content (card/_title-area.scss) outranks max-height (measured: 288 × 72px card, 24.0 × 5.0px overlap against 24.0 × 7.2px uncapped).
+   (0,7,0), above card/_poster.scss's (0,6,0) max-height: 70%. */
+.dynamic-views.poster-mode-fade
+  .card.image-format-poster.has-poster.has-url-icon
+  .card-content {
+  max-height: min(
+    70%,
+    max(
+      calc(100% - var(--dynamic-views-url-button-box-block)),
+      calc(
+        var(--dynamic-views-font-ui-medium) *
+          var(--dynamic-views-line-height-tight)
+      )
+    )
+  );
 }
 
 /* The desktop box × 1.4. That same 1.4 is the factor card/_multi-image.scss scales
    the multi-image cover icon's mobile box and inset by, so the two glyphs hold
    their desktop relationship on both platforms — change this box and those
    follow. */
-.is-mobile .dynamic-views .card-title-url-icon svg.svg-icon {
+.is-mobile .dynamic-views .card-url-button svg.svg-icon {
   width: 28px;
   height: 28px;
   stroke-width: 1.5;
@@ -336,7 +483,7 @@ body.theme-light
    card and tags get on Android and desktop, simply never opens (#430). Opting
    the callout out hands the gesture back to the page. Inert on Chromium, so it
    needs no platform gate. */
-.dynamic-views .card-title-url-icon {
+.dynamic-views .card-url-button {
   -webkit-touch-callout: none;
 }
 
@@ -349,20 +496,13 @@ body.theme-light
   body:not(.dynamic-views-dragging):not(.is-mobile)
     .dynamic-views
     .card:not(.interact)
-    .card-title-url-icon {
+    .card-url-button {
     pointer-events: none;
   }
 
   /* Suppress Obsidian's .text-icon-button:hover background during drag —
      :hover pseudo-class stays stuck on drag source (Chromium quirk) */
-  body.dynamic-views-dragging .card-title-url-icon {
+  body.dynamic-views-dragging .card-url-button {
     background-color: transparent !important;
-  }
-}
-
-.dynamic-views {
-  /* When URL button is only child (no title/subtitle), push to right */
-  .card-title-area .card-title-url-icon:only-child {
-    margin-left: auto;
   }
 }

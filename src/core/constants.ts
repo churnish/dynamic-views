@@ -92,6 +92,9 @@ export const MOMENTUM_GUARD_MS = 3000;
 /** Max wait (ms) for uncached batch images before layout proceeds — stalled requests must not strand batch flags; partial heights self-correct via the batch-settle remeasure. 2s, not 3s: measured for 30 fresh remote images, a whole batch lands in 1.0-2.0s unthrottled and on Fast 4G, so this cap never bites there, while on Slow 4G the batch takes 6s+ and the third second loaded only ~5 more of 30 images for a longer blank wait. */
 export const BATCH_IMAGE_WAIT_MS = 2000;
 
+/** How long (ms) an element waits on one YouTube thumbnail rung before taking it as a network failure. An unreachable host takes 42–141s to fire `error` (measured), all that time an empty, hidden picture area. */
+export const YOUTUBE_RUNG_TIMEOUT_MS = 5000;
+
 /** Delay for safety net remeasure after initial render.
  * Catches slow async height changes that the double-rAF deferred remeasure misses. */
 export const INITIAL_REMEASURE_MS = 500;
@@ -180,8 +183,8 @@ export const MAX_HOVER_SCALE = 1.04;
 export const VISIBLE_BODY_SELECTOR =
   '.card-properties-top, .card-properties-bottom, .card-previews:not(.thumbnail-placeholder-only)';
 
-/** Selector for the URL button anchor in a card header — used by shared-renderer and poster clipping. */
-export const URL_ICON_SELECTOR = '.card-title-url-icon';
+/** Selector for the URL button anchor, a child of `.card` pinned to its top-right corner — used by shared-renderer. */
+export const URL_ICON_SELECTOR = '.card-url-button';
 
 /** Size-adaptive hover scale for a card — consistent gap consumption regardless of height.
     Returns empty string for invalid heights (removes property, falls back to CSS default). */
@@ -218,7 +221,7 @@ export const FULL_SCREEN_TOP_ZONE = 50;
 export const FULL_SCREEN_TOGGLE_COOLDOWN_MS = 300;
 /** Deferred reveal delay (ms) for header-tap during scroll. If downward
  *  scroll events exceed REVEAL_CANCEL_DELTA within this window, the
- *  reveal is cancelled. Matches native emergent behavior: fast momentum
+ *  reveal is canceled. Matches native behavior: fast momentum
  *  suppresses reveal, slow/dying momentum allows it. */
 export const FULL_SCREEN_REVEAL_DEFER_MS = 100;
 /** Minimum positive scroll delta (px) per event to cancel a pending
@@ -231,7 +234,7 @@ export const FULL_SCREEN_REVEAL_RECENCY_MS = 200;
 export const FULL_SCREEN_SCROLL_IDLE_MS = 2000;
 /** Android settle debounce — must exceed FULL_SCREEN_ANIM_MS (300ms) so
  *  WAAPI show animations complete before idle cleanup cancels them.
- *  Cancelling mid-animation snaps header opacity from ~50% to 100%, causing
+ *  Canceling mid-animation snaps header opacity from ~50% to 100%, causing
  *  a white flash. 500ms = 300ms animation + 200ms buffer. */
 export const FULL_SCREEN_SCROLL_IDLE_ANDROID_MS = 500;
 /** Bar hide/show animation duration (ms) — independent of TOGGLE_COOLDOWN_MS */

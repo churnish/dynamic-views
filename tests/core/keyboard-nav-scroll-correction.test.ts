@@ -42,13 +42,13 @@ function sample(count = 1): void {
   vi.advanceTimersByTime(SAMPLE_MS * count);
 }
 
-/** The corrective scroll, which is instant where the reveal's own was smooth. */
-function correctionsOf(card: HTMLElement): unknown[][] {
-  return vi
-    .mocked(card.scrollIntoView)
-    .mock.calls.filter(
-      ([options]) => typeof options === 'object' && options.behavior === 'auto'
-    );
+/** The corrective scrolls of `port`, which are instant where the reveal's own was smooth. */
+function correctionsOf(port: HTMLElement): unknown[][] {
+  // The reveal calls the options form only, which the mock's types, read off the last overload, cannot express
+  const calls = vi.mocked(port.scrollTo).mock.calls as unknown as [
+    ScrollToOptions,
+  ][];
+  return calls.filter(([options]) => options.behavior === 'auto');
 }
 
 describe('post-scroll correction', () => {
@@ -70,7 +70,7 @@ describe('post-scroll correction', () => {
   /** Reveal a card the pane is about to bring in from `contentTop`, running the reveal's two frames so its scroll and correction start. */
   function revealFrom(contentTop: number, scrollTop = 0): Fixture {
     const fixture = setup(contentTop, scrollTop);
-    revealIfClipped(fixture.card);
+    revealIfClipped(fixture.card, fixture.port);
     raf.flush();
     raf.flush();
     return fixture;
@@ -78,89 +78,110 @@ describe('post-scroll correction', () => {
 
   it('waits for the scroll to stop before judging it, however far off it is mid-way', () => {
     // 1000px down: bottom-aligned once scrollTop reaches 700
-    const { port, card } = revealFrom(1000);
-    expect(card.scrollIntoView).toHaveBeenCalledExactlyOnceWith({
-      block: 'end',
+    const { port } = revealFrom(1000);
+    expect(port.scrollTo).toHaveBeenCalledExactlyOnceWith({
+      top: 700,
       behavior: 'smooth',
     });
     for (const scrollTop of [300, 600, 650]) {
       port.scrollTop = scrollTop;
       sample();
     }
-    expect(correctionsOf(card)).toHaveLength(0);
+    expect(correctionsOf(port)).toHaveLength(0);
     // Stopped 50px short of the bottom edge
     sample();
-    expect(correctionsOf(card)).toEqual([[{ block: 'end', behavior: 'auto' }]]);
+    expect(correctionsOf(port)).toEqual([[{ top: 700, behavior: 'auto' }]]);
+  });
+
+  // The glide stop's reveal after a Tab takes back a few pixels, so it jumps as a held arrow key's reveal does
+  it('jumps without the smooth scroll when asked to be instant', () => {
+    const { card, port } = setup(1000);
+    revealIfClipped(card, port, { instant: true });
+    expect(port.scrollTo).toHaveBeenCalledWith({
+      top: 700,
+      behavior: 'instant',
+    });
+    expect(port.scrollTo).not.toHaveBeenCalledWith(
+      expect.objectContaining({ behavior: 'smooth' })
+    );
+  });
+
+  // A momentum stop hides the view scroller's overflow, which hides it from the reveal's own scroller search
+  it('reveals in the port it is handed when its overflow is hidden', () => {
+    const { card, port } = setup(1000);
+    port.style.overflowY = 'hidden';
+    revealIfClipped(card, port, { instant: true, port });
+    expect(port.scrollTo).toHaveBeenCalledWith({
+      top: 700,
+      behavior: 'instant',
+    });
   });
 
   it("holds an end landing to the port's bottom scroll padding", () => {
     const fixture = setup(1000);
     fixture.port.style.scrollPaddingBottom = '6px';
-    revealIfClipped(fixture.card);
+    revealIfClipped(fixture.card, fixture.port);
     raf.flush();
     raf.flush();
     // Flush with the port's bottom edge, 6px past the padding line
     fixture.port.scrollTop = 700;
     sample(2);
-    expect(correctionsOf(fixture.card)).toEqual([
-      [{ block: 'end', behavior: 'auto' }],
+    expect(correctionsOf(fixture.port)).toEqual([
+      [{ top: 706, behavior: 'auto' }],
     ]);
   });
 
   it('reads the landing line once, when the correction starts', () => {
-    const { port, card } = revealFrom(1000);
+    const { port } = revealFrom(1000);
     port.style.scrollPaddingBottom = '6px';
     // On the line the correction started with, though 6px past the padding the port has since gained
     port.scrollTop = 700;
     sample(4);
-    expect(correctionsOf(card)).toHaveLength(0);
+    expect(correctionsOf(port)).toHaveLength(0);
   });
 
   it("holds a start landing to the port's scroll padding plus the target's own scroll margin", () => {
     const fixture = setup(100, 500);
     fixture.port.style.scrollPaddingTop = '8px';
     fixture.card.style.scrollMarginTop = '10px';
-    revealIfClipped(fixture.card);
+    revealIfClipped(fixture.card, fixture.port);
     raf.flush();
     raf.flush();
-    expect(fixture.card.scrollIntoView).toHaveBeenCalledExactlyOnceWith({
-      block: 'start',
+    // Top 18px into the port: on its landing line, which the padding alone would put 10px higher
+    expect(fixture.port.scrollTo).toHaveBeenCalledExactlyOnceWith({
+      top: 82,
       behavior: 'smooth',
     });
-    // Top 18px into the port: on its landing line, which the padding alone would put 10px higher
     fixture.port.scrollTop = 82;
     sample(4);
-    expect(correctionsOf(fixture.card)).toHaveLength(0);
+    expect(correctionsOf(fixture.port)).toHaveLength(0);
   });
 
   it('corrects a start landing further off its line than the tolerance, and not one within it', () => {
     const within = setup(100, 500);
-    revealIfClipped(within.card);
+    revealIfClipped(within.card, within.port);
     raf.flush();
     raf.flush();
     within.port.scrollTop = 100 - TOLERANCE;
     sample(4);
-    expect(correctionsOf(within.card)).toHaveLength(0);
+    expect(correctionsOf(within.port)).toHaveLength(0);
 
     const beyond = setup(100, 500);
-    revealIfClipped(beyond.card);
+    revealIfClipped(beyond.card, beyond.port);
     raf.flush();
     raf.flush();
     beyond.port.scrollTop = 100 - TOLERANCE - 1;
     sample(2);
-    expect(correctionsOf(beyond.card)).toEqual([
-      [{ block: 'start', behavior: 'auto' }],
+    expect(correctionsOf(beyond.port)).toEqual([
+      [{ top: 100, behavior: 'auto' }],
     ]);
   });
 
   describe('nearest', () => {
-    /** ArrowRight onto a card whose bottom the port clips, the reveal that plans `nearest`. Its on-screen top follows the port's scrollTop. */
-    function pressOntoClippedCard(): {
-      port: HTMLElement;
-      target: HTMLElement;
-    } {
+    /** ArrowRight onto a card whose bottom the port clips, the reveal that plans `nearest`, returning the port. The card's on-screen top follows the port's scrollTop. */
+    function pressOntoClippedCard(): HTMLElement {
       const port = makeScrollPort({ rect: rect(0, 0, 400, 400) });
-      const { container, cards, rects } = makeGridRects(
+      const grid = makeGridRects(
         [
           { x: 0, y: 300 },
           { x: 100, y: 350, h: CARD_HEIGHT },
@@ -168,30 +189,29 @@ describe('post-scroll correction', () => {
         { w: 80, h: 60 },
         port
       );
-      setKeyboardNavActive(container, true, { animate: false });
-      cards[1].getBoundingClientRect = () =>
+      setKeyboardNavActive(grid.container, true, { animate: false });
+      grid.cards[1].getBoundingClientRect = () =>
         rect(100, 350 - port.scrollTop, 80, CARD_HEIGHT);
-      pressArrow('ArrowRight', cards[0], rects);
-      return { port, target: cards[1] };
+      pressArrow('ArrowRight', grid, 0);
+      return port;
     }
 
     it('starts at once and corrects a target the settled scroll still clips', () => {
-      const { target } = pressOntoClippedCard();
-      expect(target.scrollIntoView).toHaveBeenCalledExactlyOnceWith({
-        block: 'nearest',
+      const port = pressOntoClippedCard();
+      // The least scroll that brings the target's bottom in
+      expect(port.scrollTo).toHaveBeenCalledExactlyOnceWith({
+        top: 50,
         behavior: 'smooth',
       });
       sample(2);
-      expect(correctionsOf(target)).toEqual([
-        [{ block: 'nearest', behavior: 'auto' }],
-      ]);
+      expect(correctionsOf(port)).toEqual([[{ top: 50, behavior: 'auto' }]]);
     });
 
     it('leaves a target that fits, wherever in the port it settled', () => {
-      const { port, target } = pressOntoClippedCard();
+      const port = pressOntoClippedCard();
       port.scrollTop = 50;
       sample(4);
-      expect(correctionsOf(target)).toHaveLength(0);
+      expect(correctionsOf(port)).toHaveLength(0);
     });
   });
 
@@ -199,7 +219,7 @@ describe('post-scroll correction', () => {
     /** Two cards side by side, both wholly inside the port. */
     function makeVisibleRow() {
       const port = makeScrollPort({ rect: rect(0, 0, 400, 400) });
-      return makeGridRects(
+      const row = makeGridRects(
         [
           { x: 0, y: 100 },
           { x: 100, y: 100 },
@@ -207,14 +227,17 @@ describe('post-scroll correction', () => {
         { w: 80, h: 60 },
         port
       );
+      return { port, row };
     }
 
-    it('scrolls nowhere and starts no correction when no reveal is in flight', () => {
-      const { cards, rects } = makeVisibleRow();
+    it('scrolls nowhere, reports no scroll and starts no correction when no reveal is in flight', () => {
+      const { port, row } = makeVisibleRow();
+      const onSmoothScroll = vi.fn();
       // Not vi.getTimerCount(): jsdom's focus() queues a selectionchange timer of its own
       const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
-      pressArrow('ArrowRight', cards[0], rects);
-      expect(cards[1].scrollIntoView).not.toHaveBeenCalled();
+      pressArrow('ArrowRight', { ...row, onSmoothScroll }, 0);
+      expect(port.scrollTo).not.toHaveBeenCalled();
+      expect(onSmoothScroll).not.toHaveBeenCalled();
       expect(setTimeoutSpy).not.toHaveBeenCalledWith(
         expect.any(Function),
         SAMPLE_MS
@@ -223,27 +246,31 @@ describe('post-scroll correction', () => {
 
     it('keeps the nearest scroll while an earlier reveal is in flight, and stands that reveal down', () => {
       const earlier = setup(1000);
-      revealIfClipped(earlier.card);
-      const { cards, rects } = makeVisibleRow();
-      pressArrow('ArrowRight', cards[0], rects);
-      expect(cards[1].scrollIntoView).toHaveBeenCalledExactlyOnceWith({
-        block: 'nearest',
+      revealIfClipped(earlier.card, earlier.port);
+      const { port, row } = makeVisibleRow();
+      const onSmoothScroll = vi.fn();
+      pressArrow('ArrowRight', { ...row, onSmoothScroll }, 0);
+      // Nowhere further: the target already fits
+      expect(port.scrollTo).toHaveBeenCalledExactlyOnceWith({
+        top: 0,
         behavior: 'smooth',
       });
+      // A scroll that moves nothing fires no scrollend, so reporting it would hold the view's writes for the guard's whole ceiling
+      expect(onSmoothScroll).not.toHaveBeenCalled();
       raf.flush();
       raf.flush();
-      expect(earlier.card.scrollIntoView).not.toHaveBeenCalled();
+      expect(earlier.port.scrollTo).not.toHaveBeenCalled();
     });
   });
 
   it('corrects at most once, then stops watching', () => {
-    const { port, card } = revealFrom(1000);
+    const { port } = revealFrom(1000);
     port.scrollTop = 600;
     sample(2);
-    expect(correctionsOf(card)).toHaveLength(1);
+    expect(correctionsOf(port)).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(0);
     sample(SAMPLE_CEILING);
-    expect(correctionsOf(card)).toHaveLength(1);
+    expect(correctionsOf(port)).toHaveLength(1);
   });
 
   it('stops watching once the landing has held for three samples, well before the ceiling', () => {
@@ -269,7 +296,7 @@ describe('post-scroll correction', () => {
   });
 
   it('gives up without correcting a scroll that never stops', () => {
-    const { port, card } = revealFrom(1000);
+    const { port } = revealFrom(1000);
     for (let i = 0; i < SAMPLE_CEILING - 1; i++) {
       port.scrollTop = 10 * (i + 1);
       sample();
@@ -278,52 +305,53 @@ describe('post-scroll correction', () => {
     port.scrollTop += 10;
     sample();
     expect(vi.getTimerCount()).toBe(0);
-    expect(correctionsOf(card)).toHaveLength(0);
+    expect(correctionsOf(port)).toHaveLength(0);
   });
 
   describe('cancellation', () => {
     it('stands down when a newer reveal takes over', () => {
       const first = revealFrom(1000);
       first.port.scrollTop = 600;
-      revealIfClipped(setup(2000).card);
+      const second = setup(2000);
+      revealIfClipped(second.card, second.port);
       sample(SAMPLE_CEILING);
-      expect(correctionsOf(first.card)).toHaveLength(0);
+      expect(correctionsOf(first.port)).toHaveLength(0);
     });
 
     it('stands down when the ring is switched off, as Escape does', () => {
-      const { port, container, card } = revealFrom(1000);
+      const { port, container } = revealFrom(1000);
       port.scrollTop = 600;
       setKeyboardNavActive(container, false);
       expect(vi.getTimerCount()).toBe(0);
       sample(SAMPLE_CEILING);
-      expect(correctionsOf(card)).toHaveLength(0);
+      expect(correctionsOf(port)).toHaveLength(0);
     });
 
     it('stops a reveal still waiting out its two frames when the ring is switched off', () => {
-      const { container, card } = setup(1000);
-      revealIfClipped(card);
+      const { port, container, card } = setup(1000);
+      revealIfClipped(card, port);
       setKeyboardNavActive(container, false);
       raf.flush();
       raf.flush();
-      expect(card.scrollIntoView).not.toHaveBeenCalled();
+      expect(port.scrollTo).not.toHaveBeenCalled();
     });
 
     it("leaves a reveal running when another view's ring is switched off", () => {
-      const { port, card } = revealFrom(1000);
+      const { port } = revealFrom(1000);
       const otherView = setup(0).container;
       port.scrollTop = 600;
       setKeyboardNavActive(otherView, false);
       sample(2);
-      expect(correctionsOf(card)).toHaveLength(1);
+      expect(correctionsOf(port)).toHaveLength(1);
     });
 
     it('stands down on a user scroll over the port', () => {
-      const { port, card } = revealFrom(1000);
+      const { port } = revealFrom(1000);
       port.scrollTop = 600;
       port.dispatchEvent(new Event('wheel'));
       expect(vi.getTimerCount()).toBe(0);
       sample(SAMPLE_CEILING);
-      expect(correctionsOf(card)).toHaveLength(0);
+      expect(correctionsOf(port)).toHaveLength(0);
     });
 
     it('stops watching a card that has been unmounted', () => {

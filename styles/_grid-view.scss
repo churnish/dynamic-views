@@ -99,8 +99,8 @@ body.is-ios .dynamic-views-grid .card.dynamic-views-height-locked {
   );
   position: relative;
   /* The element also carries Obsidian's .bases-cards-group, which draws its own
-     bottom border. This rule used to override it; now that the divider is an
-     ::after, zero it explicitly or both lines render. */
+     bottom border. The divider is an ::after, so zero the border explicitly or
+     both lines render. */
   border-bottom: none;
 }
 
@@ -152,7 +152,7 @@ body.is-ios .dynamic-views-grid .card.dynamic-views-height-locked {
      It is the ONLY thing between the group divider and the next group's heading, so
      it is what native Bases' 8px container gap has to be matched against; the space
      ABOVE the line is the group's own padding and keeps tracking the card gap, which
-     is why the line is not centred in the band. Card rows are unaffected — they are
+     is why the line is not centered in the band. Card rows are unaffected — they are
      spaced by .dynamic-views-group's own row-gap, not by this one.
      column-gap must keep tracking the card gap: sections are subgrid and inherit it. */
   .dynamic-views-grid {
@@ -283,7 +283,8 @@ body:not(#{$grid-covers-untrimmed})
   .dynamic-views-grid
   .card.image-format-cover:is(.card-cover-top, .card-cover-bottom):not(
     .has-card-content,
-    .has-title-area
+    .has-title-block,
+    .has-promoted-markers
   ) {
   --dynamic-views-unknown-cover-ratio: var(--dynamic-views-image-aspect-ratio);
 }

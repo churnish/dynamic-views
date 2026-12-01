@@ -41,6 +41,7 @@ import {
   formatTimestamp,
   extractTimestamp,
   isTimestampProperty,
+  resolveListSeparator,
   type TimestampFormatSettings,
 } from './render-utils';
 import {
@@ -119,7 +120,7 @@ function resolveFileLinksProperty(
   return items.length === 0 ? null : toListMarker(items);
 }
 
-/** `MetadataCache.iterateAllRefs` (undocumented API, app.js 1.14.2): one callback per frontmatter link, link and embed in every Markdown file, then per reference in every canvas — the walk `getBacklinksForFile` makes to answer for a single file. Declared here, not in the shared augments, because only the backlink index reads it. */
+/** `MetadataCache.iterateAllRefs` (undocumented API, Obsidian 1.14.2): one callback per frontmatter link, link and embed in every Markdown file, then per reference in every canvas — the references `getBacklinksForFile` draws on for a single file. Declared here, not in the shared augments, because only the backlink index reads it. */
 interface MetadataCacheWithRefWalk extends MetadataCache {
   iterateAllRefs(
     callback: (sourcePath: string, reference: Reference) => void
@@ -225,8 +226,7 @@ function readTagValues(
 
 /** The single substitution smart timestamps perform for one sort: every known
  *  name form of the timestamp NOT being sorted by, plus the property name they
- *  all collapse to. Held apart from both entry points so the row list and a
- *  lone title or subtitle resolve it identically. */
+ *  all collapse to. */
 interface SmartTimestampSwap {
   targetProperty: string;
   replaceForms: Set<string>;
@@ -295,47 +295,12 @@ function resolveSmartTimestampSwap(
   };
 }
 
-/** `property` under an already resolved swap: the sorted timestamp when it names the other one, else unchanged — so a caller holding a swap never resolves it again. */
+/** `property` under an already resolved swap: the sorted timestamp when it names the other one, else unchanged. */
 function swapTimestampProperty(
   property: string,
   swap: SmartTimestampSwap
 ): string {
   return swap.replaceForms.has(property) ? swap.targetProperty : property;
-}
-
-/**
- * The title and subtitle properties after substitution, resolved together.
- *
- * The pair has to be resolved as a pair, not one at a time. Substituting either
- * in isolation can land it on the property the other already holds — a title on
- * created beside a subtitle on modified, sorted by modified, gives two rows
- * showing the modified date. Role de-duplication cannot prevent it: that runs in
- * `readBasesSettings` against the STORED values, and this substitution happens
- * afterwards.
- *
- * The guard is `applySmartTimestamp`'s own rule, applied to the pair rather than
- * to the row list: when the two between them already name both timestamps, the
- * user can see both dates already and there is nothing for a substitution to
- * reveal — so neither moves.
- */
-export function smartTimestampForTitlePair(
-  titleProperty: string,
-  subtitleProperty: string,
-  sortMethod: string,
-  settings: ResolvedSettings
-): { titleProperty: string; subtitleProperty: string } {
-  const swap = resolveSmartTimestampSwap(sortMethod, settings);
-  if (!swap) return { titleProperty, subtitleProperty };
-
-  const namesBoth =
-    [titleProperty, subtitleProperty].some((p) => swap.createdForms.has(p)) &&
-    [titleProperty, subtitleProperty].some((p) => swap.modifiedForms.has(p));
-  if (namesBoth) return { titleProperty, subtitleProperty };
-
-  return {
-    titleProperty: swapTimestampProperty(titleProperty, swap),
-    subtitleProperty: swapTimestampProperty(subtitleProperty, swap),
-  };
 }
 
 /**
@@ -367,7 +332,7 @@ export function applySmartTimestamp(
  * Resolve timestamp property to formatted string
  * Shared by title, text preview, and property display
  * @param format - The date, time and shortening settings the timestamp prints with
- * @param styled - Apply the recent/past shortening rules (for styled property display)
+ * @param styled - Apply the recent/past shortening rules: property rows only, never the title, subtitle or text preview
  */
 export function resolveTimestampProperty(
   propertyName: string,
@@ -394,8 +359,9 @@ export function resolveTimestampProperty(
 /**
  * Resolve the title Bases would show for a card: the first non-empty value
  * across the title property list, trying the timestamp shortcut first, then a
- * Bases DateValue, then an array join, then a scalar, for each property in
- * turn. Empty when the list is empty or every candidate resolves to nothing.
+ * Bases DateValue, then a list joined by the List separator, then a scalar,
+ * for each property in turn. Empty when the list is empty or every candidate
+ * resolves to nothing.
  *
  * Shared by `basesEntryToCardData` and `loadContentForEntries`'s first-line
  * comparison so the rendered title and the "does the first line already match
@@ -425,17 +391,17 @@ export function resolveCardTitle(
     // renders empty
     const timestampData = extractTimestamp(titleValue);
     if (timestampData) {
+      // Never shortened: Shorten recent and past timestamps apply to property rows only
       return formatTimestamp(
         timestampData.timestamp,
         settings,
-        timestampData.isDateOnly,
-        isTimestampProperty(prop, settings)
+        timestampData.isDateOnly
       );
     }
 
     const titleData = (titleValue as { data?: unknown } | null)?.data;
     if (Array.isArray(titleData) && titleData.length > 0) {
-      return titleData.map(String).join(', ');
+      return titleData.map(String).join(resolveListSeparator(settings));
     }
     if (
       titleData != null &&
@@ -521,7 +487,9 @@ export interface CardDataContext {
   titleProperties: readonly string[];
   /** The property rows after the smart timestamp swap, de-duplicated. */
   rowProperties: readonly string[];
-  /** The subtitle property list after the smart timestamp swap, in fallback order. */
+  /** `titleSplitRow()`'s cut: the number of rows that sit above the title, or -1 when the Title property is not in the order. */
+  titleRow: number;
+  /** The subtitle property list, in fallback order. */
   subtitleProperties: readonly string[];
   /** The URL property list, in fallback order. */
   urlProperties: readonly string[];
@@ -533,43 +501,71 @@ export interface CardDataContext {
   colorPropertyReads: readonly ColorPropertyRead[];
 }
 
-/** Derive a batch's `CardDataContext` — every list split and the smart timestamp swap resolved once, not once per card. */
+/**
+ * The card's property rows and where the title cuts them: rows with an index below `titleRow` sit above the title.
+ *
+ * `titleRow` counts the kept rows whose place in `visibleProperties` comes before the Title property's, or is -1 when the Title property is not in the order. Match timestamp to sort order switches rows only and the title always shows the property it names, so `settings.titleProperty` is the title's place in the menu. A cut, not the title's own row: with `[note.a, file.ctime, note.b]`, Title `file.ctime` and a sort by modified time, the rows are `[note.a, file.mtime, note.b]` and `titleRow` is 1, while the row at 1 is a plain `file.mtime` row that renders below the title.
+ */
+export function titleSplitRow(
+  settings: ResolvedSettings,
+  sortMethod: string,
+  visibleProperties: readonly string[]
+): { rows: string[]; titleRow: number } {
+  // Resolve properties from config.getOrder() visible list. No leading slice:
+  // the title and subtitle name their own properties, and dropping their
+  // rows is getPropertiesRenderedElsewhere's job, downstream of here.
+  const titleProperties = splitPropertyNames(settings.titleProperty);
+  const subtitleProperties = splitPropertyNames(settings.subtitleProperty);
+
+  // Match timestamp to sort order switches property rows only: the title and
+  // subtitle always show the timestamp they name. They still join the check,
+  // so rows hold still when the card already shows both timestamps between
+  // them — a switch then would only print one date twice.
+  const props = applySmartTimestamp(
+    [...visibleProperties, ...titleProperties, ...subtitleProperties],
+    sortMethod,
+    settings
+  );
+
+  const titleIndex = settings.titleProperty
+    ? visibleProperties.indexOf(settings.titleProperty)
+    : -1;
+  let titleRow = titleIndex === -1 ? -1 : 0;
+
+  // Deduplicate (earlier properties take priority)
+  const seen = new Set<string>();
+  const rows: string[] = [];
+  for (let i = 0; i < visibleProperties.length; i++) {
+    const prop = props[i];
+    if (!prop || seen.has(prop)) continue;
+    seen.add(prop);
+    rows.push(prop);
+    if (i < titleIndex) titleRow++;
+  }
+
+  return { rows, titleRow };
+}
+
+/** Derive a batch's `CardDataContext` — every list split and the rows' smart timestamp swap resolved once, not once per card. */
 export function createCardDataContext(
   settings: ResolvedSettings,
   sortMethod: string,
   visibleProperties: readonly string[]
 ): CardDataContext {
-  // Resolve properties from config.getOrder() visible list. No leading slice:
-  // the title and subtitle name their own properties now, and dropping their
-  // rows is getPropertiesRenderedElsewhere's job, downstream of here.
-
-  // Include subtitle properties for smart timestamp check
-  const subtitlePropsList = splitPropertyNames(settings.subtitleProperty);
-
-  // Apply smart timestamp logic (includes subtitle fallbacks)
-  const props = applySmartTimestamp(
-    [...visibleProperties, ...subtitlePropsList],
+  const titleProperties = splitPropertyNames(settings.titleProperty);
+  const subtitleProperties = splitPropertyNames(settings.subtitleProperty);
+  const { rows: rowProperties, titleRow } = titleSplitRow(
+    settings,
     sortMethod,
-    settings
+    visibleProperties
   );
-
-  // Deduplicate (earlier properties take priority)
-  const seen = new Set<string>();
-  const rowProperties = props
-    .slice(0, visibleProperties.length)
-    .filter((prop) => {
-      if (!prop || prop === '') return false;
-      if (seen.has(prop)) return false;
-      seen.add(prop);
-      return true;
-    });
 
   return {
     settings,
-    titleProperties: splitPropertyNames(settings.titleProperty),
+    titleProperties,
     rowProperties,
-    // Extract processed subtitle props back out
-    subtitleProperties: props.slice(visibleProperties.length),
+    titleRow,
+    subtitleProperties,
     urlProperties: splitPropertyNames(settings.urlProperty),
     // Only fetch tags when needed for display or subtitle
     needsTags:
@@ -592,8 +588,9 @@ export function basesEntryToCardData(
   imageUrl?: string | string[],
   imageColor?: string,
   imageIcon?: string,
-  imageEmoji?: string,
-  imageHtml?: string
+  imageText?: string,
+  imageHtml?: string,
+  reserveImageUrls?: string[]
 ): CardData {
   const { settings } = context;
 
@@ -634,11 +631,13 @@ export function basesEntryToCardData(
     folderPath,
     textPreview,
     imageUrl,
+    reserveImageUrls,
     imageColor,
     imageIcon,
-    imageEmoji,
+    imageText,
     imageHtml,
     properties: [],
+    titleRow: context.titleRow,
   };
 
   // The same two-step the image and color paths run, so a list yields its
@@ -707,6 +706,7 @@ export function basesEntryToCardData(
       settings,
       meta,
       context.backlinks,
+      false,
       true
     );
     if (resolved !== null && resolved !== '') {
@@ -763,8 +763,9 @@ export function transformBasesEntries(
       outcome?.images ?? undefined,
       outcome?.color ?? undefined,
       outcome?.icon ?? undefined,
-      outcome?.emoji ?? undefined,
-      outcome?.html ?? undefined
+      outcome?.text ?? undefined,
+      outcome?.html ?? undefined,
+      outcome?.reserveImages ?? undefined
     );
   });
 }
@@ -778,7 +779,8 @@ function resolveFileProperty(
   cardData: CardData,
   app: App,
   backlinks: BacklinkIndexSource,
-  format: TimestampFormatSettings
+  format: TimestampFormatSettings,
+  shortenTimestamps: boolean
 ): string | null | undefined {
   if (isPathProperty(propertyName)) {
     const path = cardData.path;
@@ -814,7 +816,7 @@ function resolveFileProperty(
     cardData.ctime,
     cardData.mtime,
     format,
-    true
+    shortenTimestamps
   );
   if (timestamp) return timestamp;
 
@@ -826,7 +828,8 @@ function resolveFileProperty(
  * Returns null for missing/empty properties
  * @param meta - Optional out-param: set `isDate` when the value is a formatted date. An out-param
  * keeps the `string | null` return that every caller and assertion already relies on.
- * @param backlinks - The batch's backlink index. A lone call builds its own, one vault walk, as each card's used to cost.
+ * @param backlinks - The batch's backlink index. A lone call builds its own: one vault walk per call.
+ * @param shortenTimestamps - Apply Shorten recent and past timestamps to a created or modified timestamp: true for property rows, false for the subtitle, which shows timestamps in full like the title and text preview
  * @param htmlAsPlainText - Resolve an `html()` value, alone or in a list, to its plain text instead of a marker: true for the subtitle only, which draws no markup. A value holding no text resolves to `''`, so the subtitle falls through to its next property
  */
 export function resolveBasesProperty(
@@ -837,6 +840,7 @@ export function resolveBasesProperty(
   settings: ResolvedSettings,
   meta?: { isDate?: boolean },
   backlinks: BacklinkIndexSource = createBacklinkIndexSource(),
+  shortenTimestamps: boolean = true,
   htmlAsPlainText: boolean = false
 ): string | null {
   if (!propertyName || propertyName === '') {
@@ -848,7 +852,8 @@ export function resolveBasesProperty(
     cardData,
     app,
     backlinks,
-    settings
+    settings,
+    shortenTimestamps
   );
   if (fileResult !== undefined) return fileResult;
 
@@ -867,8 +872,9 @@ export function resolveBasesProperty(
   // Check if it's a date/datetime value - format regardless of property type
   const timestampData = extractTimestamp(value);
   if (timestampData) {
-    // Use styled formatting only for recognised timestamp properties — the Created and Modified time properties count whenever they are set, the same test the renderer applies
-    const isCustomTimestamp = isTimestampProperty(propertyName, settings);
+    // Use styled formatting only for recognized timestamp properties — the Created and Modified time properties count whenever they are set, the same test the renderer applies
+    const isCustomTimestamp =
+      shortenTimestamps && isTimestampProperty(propertyName, settings);
     if (meta) meta.isDate = true;
     return formatTimestamp(
       timestampData.timestamp,
@@ -944,50 +950,70 @@ export function resolveBasesProperty(
 
   // Handle arrays - join elements
   if (Array.isArray(data)) {
+    // A list nested in the list, such as a list property inside a formula's list, adds its items to the outer list, so the row's List separator reaches every item
+    const listItemTexts = (item: unknown): (string | null)[] => {
+      if (Array.isArray(item)) return item.flatMap(listItemTexts);
+      if (
+        item &&
+        typeof item === 'object' &&
+        'data' in item &&
+        Array.isArray(item.data)
+      ) {
+        return (item.data as unknown[]).flatMap(listItemTexts);
+      }
+      return [listItemText(item)];
+    };
+    const listItemText = (item: unknown): string | null => {
+      // Safe ahead of the null-item guard: the marker reads an item only once it is an image(), icon() or html() value. Null and '' drop in the filter below.
+      const itemResult = resolveFunctionValue(item, htmlAsPlainText);
+      if (itemResult !== undefined) return itemResult;
+      // A date item carries .date/.time and no .data, so it is read here or it drops from the list
+      const itemTimestamp = extractTimestamp(item);
+      if (itemTimestamp) {
+        return formatTimestamp(
+          itemTimestamp.timestamp,
+          settings,
+          itemTimestamp.isDateOnly
+        );
+      }
+      // Handle nested Bases objects with .data
+      if (item && typeof item === 'object' && 'data' in item) {
+        const nestedData = item.data;
+        if (nestedData == null || nestedData === '') return null;
+        if (typeof nestedData === 'string') {
+          return stripMarkerSentinel(nestedData);
+        }
+        if (typeof nestedData === 'number' || typeof nestedData === 'boolean') {
+          return String(nestedData);
+        }
+        // Handle nested Link objects in .data
+        // Check link first (original text), fall back to path (resolved)
+        if (typeof nestedData === 'object' && nestedData !== null) {
+          if ('link' in nestedData) {
+            const linkValue = nestedData.link;
+            if (typeof linkValue === 'string' && linkValue.trim() !== '') {
+              return `[[${linkValue}]]`;
+            }
+          }
+          if ('path' in nestedData) {
+            const pathValue = nestedData.path;
+            if (typeof pathValue === 'string' && pathValue.trim() !== '') {
+              return `[[${pathValue}]]`;
+            }
+          }
+        }
+        return null; // Can't stringify complex nested objects
+      }
+      if (item == null || item === '') return null;
+      // Bases preserves original YAML strings (including wikilinks)
+      if (typeof item === 'string') return stripMarkerSentinel(item);
+      if (typeof item === 'number' || typeof item === 'boolean') {
+        return String(item);
+      }
+      return null; // Can't stringify complex objects
+    };
     const stringElements = data
-      .map((item: unknown) => {
-        // Safe ahead of the null-item guard: the marker reads an item only once it is an image(), icon() or html() value. Null and '' drop in the filter below.
-        const itemResult = resolveFunctionValue(item, htmlAsPlainText);
-        if (itemResult !== undefined) return itemResult;
-        // Handle nested Bases objects with .data
-        if (item && typeof item === 'object' && 'data' in item) {
-          const nestedData = item.data;
-          if (nestedData == null || nestedData === '') return null;
-          if (typeof nestedData === 'string') {
-            return stripMarkerSentinel(nestedData);
-          }
-          if (
-            typeof nestedData === 'number' ||
-            typeof nestedData === 'boolean'
-          ) {
-            return String(nestedData);
-          }
-          // Handle nested Link objects in .data
-          // Check link first (original text), fall back to path (resolved)
-          if (typeof nestedData === 'object' && nestedData !== null) {
-            if ('link' in nestedData) {
-              const linkValue = nestedData.link;
-              if (typeof linkValue === 'string' && linkValue.trim() !== '') {
-                return `[[${linkValue}]]`;
-              }
-            }
-            if ('path' in nestedData) {
-              const pathValue = nestedData.path;
-              if (typeof pathValue === 'string' && pathValue.trim() !== '') {
-                return `[[${pathValue}]]`;
-              }
-            }
-          }
-          return null; // Can't stringify complex nested objects
-        }
-        if (item == null || item === '') return null;
-        // Bases preserves original YAML strings (including wikilinks)
-        if (typeof item === 'string') return stripMarkerSentinel(item);
-        if (typeof item === 'number' || typeof item === 'boolean') {
-          return String(item);
-        }
-        return null; // Can't stringify complex objects
-      })
+      .flatMap(listItemTexts)
       // Whitespace-only items drop here, as resolveFileLinksProperty drops them, so an all-blank list takes the all-empty branch below instead of reaching the renderer as a marker with nothing to show
       .filter((s): s is string => s !== null && s.trim().length > 0);
 
