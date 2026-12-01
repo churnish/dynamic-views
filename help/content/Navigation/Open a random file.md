@@ -13,12 +13,12 @@ You can open a random file from a view in a base, much like the [Random note](ht
 1. Open the [Command palette](https://obsidian.md/help/plugins/command-palette).
 2. Select **Dynamic Views: Open random file from base**.
 
+> [!tip]- Works in any view
+> Opening a random file works in every view of a base, whatever its layout, not just ![[lucide-grid-2x2.svg#icon]] **Grid** and ![[lucide-panels-right-bottom.svg#icon]] **Masonry**.
+
 The command is listed only while a base is open and visible. To run it with a keyboard shortcut, assign it a [hotkey](https://obsidian.md/help/hotkeys).
 
 If the active tab isn't a base, the file is picked from the first base that's visible, starting from the left.
-
-> [!tip]- Works in any view
-> Opening a random file works in every view of a base, whatever its layout, not just ![[lucide-grid-2x2.svg#icon]] **Grid** and ![[lucide-panels-right-bottom.svg#icon]] **Masonry**.
 
 ## Choose where the file opens
 

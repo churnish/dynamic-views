@@ -6,7 +6,7 @@ const ExplorerMenuWidth = () => null;
 
 // Runs in the browser, so it uses nothing from this module.
 function resetExplorerOnPhoneWidth() {
-  // The phone breakpoint, Help's, which prepare-quartz.sh writes into Quartz's explorer styles and menu button.
+  // The phone breakpoint, Help's, which patch-quartz.sh writes into Quartz's explorer styles and menu button.
   const phone = window.matchMedia('(width <= 750px)');
   // Entering phone width closes the menu, as a page loaded there starts; leaving it shows the list, as a page loaded wide does. Navigation replaces the explorer, so it is looked up at each change.
   function sync() {

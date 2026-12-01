@@ -1,6 +1,42 @@
 /* Copied over Quartz's quartz/styles/custom.scss when the help site builds (help.yml, local preview); plain CSS is valid SCSS. Named .css because knip reports a .scss nothing imports as an unused file. Quartz keeps its own styles in cascade layers and this file outside them, so these rules win. */
 
-/* Type scale of Obsidian Help (obsidian.md/help): Obsidian's default heading variables from app.css, and the sizes Help renders body text, code and its sidebars at. */
+/* Obsidian's colors as Help shows them, light and dark, each written once here and named after the Obsidian variable it comes from: --help-red is its --color-red, --help-interactive-accent its --interactive-accent, --help-background-primary-alt its --background-primary-alt; --help-divider is its --background-modifier-border, --help-border-hover its --background-modifier-border-hover and --help-faint its --text-faint. --help-interactive-accent-hover is the same in both themes. The color tokens below alias these, and Quartz's own --light, --dark and --gray where Help's color is the page background, the text color or the muted gray. */
+:root {
+  --help-interactive-accent: #9873f7;
+  --help-interactive-accent-hover: #a68af9;
+  --help-red: #e93147;
+  --help-orange: #ec7500;
+  --help-yellow: #e0ac00;
+  --help-green: #08b94e;
+  --help-cyan: #00bfbc;
+  --help-blue: #086ddd;
+  --help-purple: #7852ee;
+  --help-pink: #d53984;
+  --help-background-primary-alt: #fafafa;
+  --help-background-secondary: #f6f6f6;
+  --help-divider: #e4e4e4;
+  --help-border-hover: #dadada;
+  --help-faint: #ababab;
+}
+
+:root[saved-theme="dark"] {
+  --help-interactive-accent: #8a5cf5;
+  --help-red: #fb464c;
+  --help-orange: #e9973f;
+  --help-yellow: #e0de71;
+  --help-green: #44cf6e;
+  --help-cyan: #53dfdd;
+  --help-blue: #027aff;
+  --help-purple: #a882ff;
+  --help-pink: #fa99cd;
+  --help-background-primary-alt: #232323;
+  --help-background-secondary: #282828;
+  --help-divider: #333333;
+  --help-border-hover: #3f3f3f;
+  --help-faint: #666666;
+}
+
+/* Type scale of Obsidian Help (obsidian.md/help): Obsidian's default heading variables, and the sizes Help renders body text, code and its sidebars at. */
 body {
   line-height: 1.5;
 }
@@ -107,7 +143,7 @@ article {
   font-weight: 600;
 }
 
-/* "Help" in the site name, lighter than the words before it, as in Obsidian Help's logo. prepare-quartz.sh puts the name's last word in this span. */
+/* "Help" in the site name, lighter than the words before it, as in Obsidian Help's logo. patch-quartz.sh puts the name's last word in this span. */
 .page-title-last-word {
   font-weight: 300;
 }
@@ -193,7 +229,7 @@ body:is([data-slug="syntax"], [data-slug="advanced-syntax"]) article a.internal.
   font-weight: 500;
 }
 
-/* The open page as Help marks it: text color at 500 on a row darkened by 6.7% black (white in dark mode) with 8px corners, the background reaching 16px left of the text. The row is the link's list item, which already carries the 5px vertical padding; its negative margin keeps the text in place. Help uses the same tint behind the hovered language button and the highlighted language. */
+/* The open page as Help marks it: text color at 500 on a row darkened by 6.7% black (white in dark mode) with 8px corners, the background reaching 16px left of the text. The row is the link's list item, whose link carries the 5px vertical padding; its negative margin keeps the text in place. Help uses the same tint behind the hovered language button and the highlighted language. */
 :root {
   --help-hover-bg: color-mix(in oklch, black 6.7%, transparent);
 }
@@ -259,7 +295,7 @@ a {
   transition: none;
 }
 
-/* Outline entries stay at full strength, as on Help. Quartz dims them to 35%, or 75% while their section is on screen, and fades between the two; the selector matches Quartz's own so it wins. */
+/* Outline entries stay at full strength, as on Help. Quartz dims them to 80%, or 75% while their section is on screen, and fades between the two. */
 ul.toc-content.overflow > li > a,
 ul.toc-content.overflow > li > a.in-view {
   opacity: 1;
@@ -267,14 +303,6 @@ ul.toc-content.overflow > li > a.in-view {
 }
 
 /* "Links to this page" as Obsidian Help shows it below the page text: a divider, a 14px heading at 500, then one underlined link per line. */
-:root {
-  --help-divider: #e4e4e4;
-}
-
-:root[saved-theme="dark"] {
-  --help-divider: #333333;
-}
-
 .backlinks {
   margin-top: 48px;
   padding-top: 30px;
@@ -399,11 +427,20 @@ ul.toc-content.overflow > li > a.in-view {
   display: none;
 }
 
-/* Help's sidebar rows: each link gets 5px above and below its 14px line (28.2px rows), navigation rows sit 2px apart, and a folder's pages get 2px above and 8px below them; outline rows touch. */
-.explorer-content li.nav-file,
+/* Help's sidebar rows: each link gets 5px above and below its 14px line (28.2px rows), navigation rows sit 2px apart, and a folder's pages get 2px above and 8px below them; outline rows touch. The padding sits inside the page link and the folder row, so, as on Help, the whole row takes a click and shows the pointer, not just its text. */
+.explorer-content li.nav-file {
+  margin-bottom: 2px;
+}
+
+.explorer-content li.nav-file > .nav-file-title {
+  display: block;
+  padding-block: 5px;
+}
+
 .explorer-content .folder-container {
   padding-block: 5px;
   margin-bottom: 2px;
+  cursor: pointer;
 }
 
 /* With folders folding on click, Quartz makes the folder name a button, and the browser's 1px button padding made folder rows 2px taller than page rows */
@@ -454,7 +491,7 @@ ul.toc-content.overflow > li > a.in-view {
 
 /* Blockquotes as Help's: a 2px bar in Obsidian's --interactive-accent (#9873f7, its --color-accent-1, in light mode; #8a5cf5, its --color-accent, in dark mode), the text 24px from it, and no margin above the first block or below the last, so the bar spans the text alone. Quartz drew a 3px bar in its secondary color (the text color here), 16px from the text, and kept the paragraphs' 16px margins inside it. Embeds share Quartz's rule and keep it. */
 article blockquote {
-  border-left: 2px solid #9873f7;
+  border-left: 2px solid var(--help-interactive-accent);
   padding-left: 24px;
   transition: none;
   > :first-child {
@@ -463,9 +500,6 @@ article blockquote {
   > :last-child {
     margin-bottom: 0;
   }
-}
-:root[saved-theme="dark"] article blockquote {
-  border-left-color: #8a5cf5;
 }
 
 /* Callouts carry only their tinted background, without Quartz's outline. */
@@ -503,71 +537,34 @@ article blockquote {
   --callout-icon-quote: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z'/%3E%3Cpath d='M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z'/%3E%3C/svg%3E");
 }
 
-/* Callout colors as Help's, light and dark, measured on Help's Callouts page: each type's color tints its title, icon and fold arrow, and fills the background at 10%, which Help blends with darken (lighten in dark mode). Quartz's own palette was paler and filled at 6.3%. */
+/* Callout colors as Help's, light and dark, measured on Help's Callouts page: each type's color tints its title, icon and fold arrow, and fills the background at 10%, which Help blends with darken (lighten in dark mode); note, info and todo take the first rule's blue. Quartz's own palette was paler and filled at 6.3%. */
 .callout[data-callout] {
-  --color: #086ddd;
+  --color: var(--help-blue);
 }
 
 .callout:is([data-callout="abstract"], [data-callout="tip"]) {
-  --color: #00bfbc;
-}
-
-.callout:is([data-callout="info"], [data-callout="todo"]) {
-  --color: #086ddd;
+  --color: var(--help-cyan);
 }
 
 .callout[data-callout="success"] {
-  --color: #08b94e;
+  --color: var(--help-green);
 }
 
-.callout:is([data-callout="question"], [data-callout="faq"], [data-callout="warning"]) {
-  --color: #ec7500;
+.callout:is([data-callout="question"], [data-callout="warning"]) {
+  --color: var(--help-orange);
 }
 
 .callout:is([data-callout="failure"], [data-callout="danger"], [data-callout="bug"]) {
-  --color: #e93147;
+  --color: var(--help-red);
 }
 
 .callout[data-callout="example"] {
-  --color: #7852ee;
+  --color: var(--help-purple);
 }
 
+/* The same gray in both themes */
 .callout[data-callout="quote"] {
   --color: #9e9e9e;
-}
-
-:root[saved-theme="dark"] {
-  .callout[data-callout] {
-    --color: #027aff;
-  }
-
-  .callout:is([data-callout="abstract"], [data-callout="tip"]) {
-    --color: #53dfdd;
-  }
-
-  .callout:is([data-callout="info"], [data-callout="todo"]) {
-    --color: #027aff;
-  }
-
-  .callout[data-callout="success"] {
-    --color: #44cf6e;
-  }
-
-  .callout:is([data-callout="question"], [data-callout="faq"], [data-callout="warning"]) {
-    --color: #e9973f;
-  }
-
-  .callout:is([data-callout="failure"], [data-callout="danger"], [data-callout="bug"]) {
-    --color: #fb464c;
-  }
-
-  .callout[data-callout="example"] {
-    --color: #a882ff;
-  }
-
-  .callout[data-callout="quote"] {
-    --color: #9e9e9e;
-  }
 }
 
 .callout {
@@ -608,11 +605,10 @@ article blockquote {
   --icon-size: 18px;
   margin-top: 1.4px;
   padding: 0;
-}
-
-/* 8px of room after the fold arrow, as Help's 18px icon has 8px of padding on its right, so a long title wraps where Help's does. A margin, not a wider box: Quartz turns a folded callout's arrow about the box's center, which must stay the arrow's own. */
-.callout > .callout-title > .fold-callout-icon {
+  /* 8px of room after the fold arrow, as Help's 18px icon has 8px of padding on its right, so a long title wraps where Help's does. A margin, not a wider box: Quartz turns a folded callout's arrow about the box's center, which must stay the arrow's own. */
   margin-right: 8px;
+  /* Full strength, as Help draws it; Quartz dims it to 80% */
+  opacity: 1;
 }
 
 .callout:not(.is-collapsed) > .callout-content > :first-child {
@@ -633,7 +629,7 @@ article blockquote {
   padding-block: 0;
 }
 
-/* Search opens in place, as on Help: Quartz's search window, a full-window cover that blurred the page and centered a wide field in it, shrinks to the sidebar box it opens from, so the field it shows sits exactly over the box and the page stays visible, neither dimmed nor blurred, with nothing over it but the results card. Quartz's z-index of 999 stays, and Quartz raises the sidebar to 9999 while search is open, so the card covers the page text. blur(0) rather than none: Quartz's CSS build drops a backdrop-filter of none, leaving the blur in place. */
+/* Search opens in place, as on Help: Quartz's search window, a full-window cover that blurred the page and centered a wide field in it, shrinks to the sidebar box it opens from, so the field it shows sits exactly over the box and the page stays visible, neither dimmed nor blurred, with nothing over it but the results card. Quartz's z-index of 999 stays, and Quartz raises the sidebar to 9999 while search is open, so the card covers the page text. */
 .search {
   position: relative;
 }
@@ -644,7 +640,7 @@ article blockquote {
   width: auto;
   height: auto;
   overflow: visible;
-  backdrop-filter: blur(0);
+  backdrop-filter: none;
 }
 
 .search > .search-container > .search-space {
@@ -653,14 +649,6 @@ article blockquote {
 }
 
 /* The theme toggle as Help's switch (Obsidian Publish's theme toggle): a 50 by 22px pill with a 1px border, white in light mode and filled border-gray in dark mode, a 16px white knob that slides from left (light) to right (dark), and the current mode's Lucide icon (notices in content/Attachments/icons/LICENSE.txt), 16px in the text color, on the side the knob isn't: sun on the right in light mode, moon on the left in dark mode. Quartz's own two icons are hidden; the button keeps Quartz's click handler. It shares the right column's top row with the language switcher, as on Help: 8px right of the switcher's button and centered on it, ending at the column's right edge, with the graph starting 20px below it. */
-:root {
-  --help-border-hover: #dadada;
-}
-
-:root[saved-theme="dark"] {
-  --help-border-hover: #3f3f3f;
-}
-
 /* Quartz wraps each member of the row's group in a div of its own, where the switch, a button, would sit in a 28px line box; as a block it keeps its 22px height. Placed before the phone rules, whose equal-specificity hide must win. */
 .sidebar.right .darkmode {
   display: block;
@@ -695,23 +683,10 @@ article blockquote {
 
 /* The language switcher as Obsidian Help's language menu: a button with a globe, the language's name and a chevron, opening a menu with a filter field over the language list. The markup is our own (help/plugins/language-switcher); its icons are Lucide's, with notices in content/Attachments/icons/LICENSE.txt. Desktop and tablet values here, phone values in the phone block below, which must come later to win at equal specificity. */
 :root {
-  --help-menu-bg: #f6f6f6;
-}
-
-:root[saved-theme="dark"] {
-  --help-menu-bg: #282828;
+  --help-menu-bg: var(--help-background-secondary);
 }
 
 /* Help's button: 14px text at 500 in the text color on a 18.2px line, 4px by 6px padding, 8px corners, its icons 4px from the name */
-/* Help's language button takes the pointer cursor, and its filter field shows no focus ring */
-.language-switcher-button {
-  cursor: pointer;
-}
-
-.language-switcher-filter-input:focus-visible {
-  outline: none;
-}
-
 .language-switcher-button {
   display: flex;
   align-items: center;
@@ -726,6 +701,8 @@ article blockquote {
   font-size: 14px;
   line-height: 18.2px;
   font-weight: 500;
+  /* Help's language button takes the pointer cursor */
+  cursor: pointer;
 }
 
 /* Help tints the hovered button at once, 6.7% black (white in dark mode), with no fade */
@@ -806,6 +783,11 @@ article blockquote {
   line-height: 21px;
 }
 
+/* Help's filter field shows no focus ring */
+.language-switcher-filter-input:focus-visible {
+  outline: none;
+}
+
 /* Help's placeholder, "Switch language...", in faint gray */
 .language-switcher-filter-input::placeholder {
   color: var(--help-faint);
@@ -861,13 +843,15 @@ article blockquote {
     min-width: 0;
     overflow: hidden;
     margin: 0 63.1px 0 0;
-    /* Help's logo shrinks to fit where the header is too narrow for it, the language button and the menu button, keeping 16px before the language button; the name does the same. Its room is 90% of the window less 111.1px (5vw padding on each side; on the right also the 24px menu button, 16px gap, 55.1px language button and 16px gap). The name is not proportional to its size: the system font spaces letters wider at small sizes, so measured, its text is 8.54px per pixel of font size plus 15.5px (within 0.6px from 10px to 18px), and with the icon and gap (1.5556em) the whole name is 10.0956px per pixel plus 15.5px. Solved for the room, less 1px to spare: 18px holds from about 345px wide up. */
+    /* Help's logo shrinks to fit where the header is too narrow for it, the language button and the menu button, keeping 16px before the language button; the name does the same. Its room is 90% of the window less 111.1px (5vw padding on each side; on the right also the 24px menu button, 16px gap, 55.1px language button and 16px gap). The name is not proportional to its size: the system font spaces letters wider at small sizes, so measured, its text is 8.54px per pixel of font size plus 15.5px (within 0.6px from 10px to 18px), and with the icon and gap (1.5556em) the whole name is 10.0956px per pixel plus 15.5px. Solved for the room, less 2px to spare (111.1px + 15.5px + 2px = 128.6px): 18px holds from about 345px wide up. */
     font-size: min(18px, calc((90vw - 128.6px) * 0.09905));
     line-height: 23.4px;
   }
 
   .sidebar.left > .page-title a {
     max-width: 100%;
+    /* Icon and gap in em, so they shrink with the name: 20px and 8px at 18px */
+    gap: 0.4444em;
   }
 
   /* The name stays on one line, ending with an ellipsis only if the scaled size above still falls short by a rounding pixel; set on the name itself, since Quartz's text-wrap: pretty on the link overrides a nowrap inherited from the heading */
@@ -875,11 +859,6 @@ article blockquote {
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-  }
-
-  /* Icon and gap in em, so they shrink with the name: 20px and 8px at 18px */
-  .sidebar.left > .page-title a {
-    gap: 0.4444em;
   }
 
   /* Pulled left by the icon's own inset (its lines start 2 of 24 units in), so its drawn edge, not its box, starts at 5%, where Help's logo ink starts */
@@ -1074,7 +1053,7 @@ article blockquote {
   }
 }
 
-/* Lucide's database-zap icon (ISC license; notices in content/Attachments/icons/LICENSE.txt) before the site name, 1em square in the name's own text color. */
+/* Lucide's database-zap icon (ISC license; notices in content/Attachments/icons/LICENSE.txt) before the site name, 1em square in the name's own text color. Its mask is the same drawing as help/icon.svg, the browser tab's icon, and must change with it. */
 .page-title a {
   display: inline-flex;
   align-items: center;
@@ -1109,21 +1088,16 @@ article blockquote {
   margin: 0 0 11.4px;
 }
 
-/* The local graph's colors, which the graph-look plugin reads each time the graph draws (a theme change redraws it). Pages in Help's muted gray (#5c5c5c / #b3b3b3) and labels in the text color, the open page included; lines in Help's #dadada / #3f3f3f. The hovered page and its lines turn the accent, a lighter one in light mode and the deeper one in dark mode as on Help, with a ring in the link accent color. The highlight is Help's --interactive-accent (#9873f7 / #8a5cf5). */
+/* The graphs' colors, which the graph-look plugin reads for the local and the global graph alike each time one is drawn, and again on a theme change, when it recolors the drawn graphs in place. Pages in Help's muted gray (#5c5c5c / #b3b3b3) and labels in the text color, the open page included; lines in Help's #dadada / #3f3f3f. The hovered page and its lines turn the accent, a lighter one in light mode and the deeper one in dark mode as on Help, with a ring in the link accent color. The highlight is Help's --interactive-accent (#9873f7 / #8a5cf5). */
 :root {
   --help-graph-node: var(--gray);
   --help-graph-text: var(--dark);
-  --help-graph-line: #dadada;
-  --help-graph-highlight: #9873f7;
+  --help-graph-line: var(--help-border-hover);
+  --help-graph-highlight: var(--help-interactive-accent);
   --help-graph-ring: var(--tertiary);
 }
 
-:root[saved-theme="dark"] {
-  --help-graph-line: #3f3f3f;
-  --help-graph-highlight: #8a5cf5;
-}
-
-/* The global graph as Help's, and the local graph its Expand button enlarges into the same box, as Help's does: a box 90% of the window's width and height, centered, with 8px corners, the 1px divider-gray border, the page background and no shadow, its graph inset 4px from the border (help/prepare-quartz.sh sizes the canvas to fit inside). Behind it the page is covered without blur in a 40% light gray (rgb 220) or, in dark mode, 40% near-black (rgb 10). It shows and hides at once, with no fade, as Help's does. */
+/* The global graph as Help's, and the local graph its Expand button enlarges into the same box, as Help's does: a box 90% of the window's width and height, centered, with 8px corners, the 1px divider-gray border, the page background and no shadow, its graph inset 4px from the border (help/patch-quartz.sh sizes the canvas to fit inside). Behind it the page is covered without blur in a 40% light gray (rgb 220) or, in dark mode, 40% near-black (rgb 10). It shows and hides at once, with no fade, as Help's does. */
 :root {
   --help-graph-cover: rgba(220, 220, 220, 0.4);
 }
@@ -1133,7 +1107,7 @@ article blockquote {
 }
 
 .graph > .global-graph-outer {
-  backdrop-filter: blur(0);
+  backdrop-filter: none;
   background-color: var(--help-graph-cover);
 }
 
@@ -1146,7 +1120,7 @@ article blockquote {
   background-color: var(--light);
 }
 
-/* Each graph's canvas sits centered in its box and may be larger than it: help/prepare-quartz.sh grows the canvas when its box outgrows it and never shrinks it, so a window drag doesn't resize the canvas every frame, which makes it blink. The box clips the overflow; the local graph's box keeps the 250px height its canvas gave it. */
+/* Each graph's canvas sits centered in its box and may be larger than it: the graph-look plugin grows the canvas when its box outgrows it and never shrinks it, so a window drag doesn't resize the canvas every frame, which makes it blink. The box clips the overflow; the local graph's box keeps the 250px height its canvas gave it. */
 .graph-container,
 .global-graph-container {
   position: relative;
@@ -1175,7 +1149,7 @@ article blockquote {
   cursor: grabbing !important;
 }
 
-/* The local graph's two buttons where Help puts them: 18px icons 5px below the box's top edge (inside its border), the global-graph button 25px from the right and the Expand button 5px from it, in muted gray with a pointer cursor. On hover each turns the accent color (Help's .graph-icon:hover takes --text-accent), where Quartz gives its 24px global-graph button a gray background at half opacity. The Expand button is our own (help/prepare-quartz.sh adds it), so it takes the whole button look here; Quartz's global-graph button keeps its click handler. */
+/* The local graph's two buttons where Help puts them: 18px icons 5px below the box's top edge (inside its border), the global-graph button 25px from the right and the Expand button 5px from it, in muted gray with a pointer cursor. On hover each turns the accent color (Help's .graph-icon:hover takes --text-accent), where Quartz gives its 24px global-graph button a gray background at half opacity. The Expand button is our own (help/patch-quartz.sh adds it), so it takes the whole button look here; Quartz's global-graph button keeps its click handler. */
 .graph .global-graph-icon,
 .graph .help-graph-expand {
   position: absolute;
@@ -1251,10 +1225,10 @@ article blockquote {
     margin-top: 0;
   }
 
-  /* Help's page title starts 34px from the top, with 42px between it and the first paragraph. The paragraph's own top margin collapses into this one rather than adding to it. */
+  /* Help's page title starts 34.4px from the top (its 24px top padding plus the title's 10.4px margin), with the title's 41.6px margin between it and the first paragraph; Quartz's title row has neither. The paragraph's own top margin collapses into this one rather than adding to it. */
   .page-header {
-    margin-top: 34px;
-    margin-bottom: 42px;
+    margin-top: 34.4px;
+    margin-bottom: 41.6px;
   }
 }
 
@@ -1283,7 +1257,7 @@ article h1 > a[role="anchor"] {
   display: none;
 }
 
-/* Kept while hover previews are off (enablePopovers in quartz.config.yaml); do not delete. A hover preview of a whole page shows its text without its H1 title; one for a link to a heading keeps the title (prepare-quartz.sh marks those). */
+/* Kept while hover previews are off (enablePopovers in quartz.config.yaml); do not delete. A hover preview of a whole page shows its text without its H1 title; one for a link to a heading keeps the title (patch-quartz.sh marks those). */
 .popover:not(.help-popover-heading) h1 {
   display: none;
 }
@@ -1291,13 +1265,11 @@ article h1 > a[role="anchor"] {
 /* The search box as Help draws its search field: a 32px pill with a 1px border, Help's input background, the placeholder and Lucide's search icon (notices in content/Attachments/icons/LICENSE.txt; 18px, 6px from the left edge) in Help's faint text color, and the text starting 31px in. Quartz's own icon is hidden in favor of Help's. */
 :root {
   --help-search-bg: #ffffff;
-  --help-faint: #ababab;
   --help-search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m21 21-4.34-4.34'/%3E%3Ccircle cx='11' cy='11' r='8'/%3E%3C/svg%3E");
 }
 
 :root[saved-theme="dark"] {
   --help-search-bg: #2e2e2e;
-  --help-faint: #666666;
 }
 
 .search > .search-button {
@@ -1332,40 +1304,15 @@ article h1 > a[role="anchor"] {
   color: var(--help-faint);
 }
 
-/* The field search opens, where you type, as Help's: the same 32px pill, border, background and search icon as the box it covers, typed text at Help's 16px starting 31px in (30px padding inside the 1px border), where Quartz drew a taller field with 7px corners, its own padding and a heavy shadow. Help's field gains its focus look as search opens: the border darkens to #bdbdbd (#555555 in dark mode) and a 2px ring of the same gray surrounds it, both fading in over 0.14s; @starting-style runs that fade from the closed box's look as the field appears, since the field and its focus arrive in the same frame. */
+/* The open search's focus ring and results card shadow, light and dark; the rules below describe both */
 :root {
   --help-search-focus: #bdbdbd;
+  --help-search-card-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
 
 :root[saved-theme="dark"] {
   --help-search-focus: #555555;
-}
-
-.search > .search-container > .search-space > .search-prompt > .search-bar {
-  box-sizing: border-box;
-  width: 100%;
-  height: 32px;
-  margin: 0;
-  padding: 4px 8px 4px 30px;
-  border: 1px solid var(--help-divider);
-  border-radius: 32px;
-  background-color: var(--help-search-bg);
-  box-shadow: none;
-  font-size: 16px;
-  line-height: normal;
-  transition: box-shadow 0.14s ease-in-out, border-color 0.14s ease-in-out;
-}
-
-.search > .search-container > .search-space > .search-prompt > .search-bar:focus {
-  border-color: var(--help-search-focus);
-  box-shadow: 0 0 0 2px var(--help-search-focus);
-}
-
-@starting-style {
-  .search > .search-container > .search-space > .search-prompt > .search-bar:focus {
-    border-color: var(--help-divider);
-    box-shadow: none;
-  }
+  --help-search-card-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
 }
 
 /* The box's search icon, drawn over the field at the same place: 18px, 6px from the field's left edge, centered in its height. An input can't hold the icon itself. */
@@ -1382,24 +1329,149 @@ article h1 > a[role="anchor"] {
   pointer-events: none;
 }
 
+/* The open search: its field, the match highlights and the results card */
+.search > .search-container > .search-space > .search-prompt {
+  /* The field search opens, where you type, as Help's: the same 32px pill, border, background and search icon as the box it covers, typed text at Help's 16px starting 31px in (30px padding inside the 1px border), where Quartz drew a taller field with 7px corners, its own padding and a heavy shadow. Help's field gains its focus look as search opens: the border darkens to #bdbdbd (#555555 in dark mode) and a 2px ring of the same gray surrounds it, both fading in over 0.14s; @starting-style runs that fade from the closed box's look as the field appears, since the field and its focus arrive in the same frame. */
+  > .search-bar {
+    box-sizing: border-box;
+    width: 100%;
+    height: 32px;
+    margin: 0;
+    padding: 4px 8px 4px 30px;
+    border: 1px solid var(--help-divider);
+    border-radius: 32px;
+    background-color: var(--help-search-bg);
+    box-shadow: none;
+    font-size: 16px;
+    line-height: normal;
+    transition: box-shadow 0.14s ease-in-out, border-color 0.14s ease-in-out;
+
+    &:focus {
+      border-color: var(--help-search-focus);
+      box-shadow: 0 0 0 2px var(--help-search-focus);
+
+      @starting-style {
+        border-color: var(--help-divider);
+        box-shadow: none;
+      }
+    }
+
+    /* The placeholder as the sidebar box's: Help's faint gray at 14px, where Quartz leaves the browser's default darker gray at the typed text's size */
+    &::placeholder {
+      font-size: 14px;
+      color: var(--help-faint);
+      opacity: 1;
+    }
+  }
+
+  /* Search matches in result excerpts highlighted as Help highlights them: Obsidian's yellow at 30% behind the text, square corners, text color unchanged, where Quartz used the accent at 60% with 5px corners (titles and folders take bold instead, below) */
+  > .search-layout .highlight {
+    background: var(--help-highlight);
+    border-radius: 0;
+  }
+
+  /* Search results in a card as Help shows them: 5px below the field, its left edge on the field's, 400px wide, reaching over the text column (on phones, no wider than the window less Help's 24px on the left and 10px on the right), at most 600px tall and ending at least 10px above the window's bottom (the field stays put as the page scrolls, so the card's top is fixed: 123px from the window's top, 143px on phones), scrolling beyond that, on the page background with a 1px divider-gray border (#e4e4e4 / #333333), 8px corners, a 0 2px 8px shadow of 10% black (30% in dark mode) and 6px padding, above the page text at Help's z-index of 60. Shown only once something is typed, as Quartz shows results only then. Quartz listed them in its search window, under the field and as wide as it. */
+  > .search-layout.display-results {
+    display: contents;
+  }
+
+  > .search-layout > .results-container {
+    position: absolute;
+    top: calc(100% + 5px);
+    left: 0;
+    z-index: 60;
+    box-sizing: border-box;
+    width: 400px;
+    max-width: calc(100vw - 34px);
+    height: auto;
+    max-height: min(600px, 100dvh - 133px);
+    overflow-y: auto;
+    padding: 6px;
+    border: 1px solid var(--help-divider);
+    border-radius: 8px;
+    background-color: var(--light);
+    box-shadow: var(--help-search-card-shadow);
+
+    @media (width <= 750px) {
+      max-height: min(600px, 100dvh - 153px);
+    }
+
+    /* Results as Help's: 6px by 12px padding, 4px corners, 1px apart, the title, excerpts and folder stacked 4px apart, and the arrow pointer. Only the selected result is tinted, black at 6.7% (white in dark mode), the sidebar's open-page tint; pointing at a result selects it, and it stays selected after the pointer leaves, as on Help. Quartz divided results with lines and also tinted the result under the pointer, in a stronger gray. */
+    .result-card {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin: 0 0 1px;
+      padding: 6px 12px;
+      border: none;
+      border-radius: 4px;
+      background: none;
+      cursor: default;
+      transition: none;
+
+      &.focus {
+        background-color: var(--help-hover-bg);
+      }
+
+      /* Result titles as Help's, 14px on an 18px line in the text color, where Quartz sets 17.9px headings, but semibold, a deliberate departure from Help's regular weight so each title stands out from its excerpts */
+      > h3 {
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 18px;
+        color: var(--darkgray);
+      }
+
+      /* Matched words in a title, and in a folder, are bold rather than highlighted, as Help marks them; the yellow stays on excerpts */
+      > :is(h3, .help-search-folder) .highlight {
+        background: none;
+        font-weight: 700;
+      }
+
+      /* A result's excerpts as Help's (help/plugins/search-dropdown picks them, up to three): 12px on an 18px line in muted gray (#5c5c5c / #b3b3b3), each over a 1px divider-gray line 4px below its text */
+      > .help-search-excerpt {
+        padding-bottom: 4px;
+        border-bottom: 1px solid var(--help-divider);
+        font-size: 12px;
+        line-height: 18px;
+        color: var(--gray);
+      }
+
+      /* The page's folder under a result, as Help's note: 11.2px on an 18px line in muted gray, empty for a page at the top level */
+      > .help-search-folder {
+        font-size: 11.2px;
+        line-height: 18px;
+        color: var(--gray);
+      }
+
+      /* The empty search shows only "No results found." (rewritten by patch-quartz.sh), as Help does: 14px on an 18px line in muted gray at 400, centered, with 8px by 20px padding, never selected. Quartz's "Try another search term?" hint under it is hidden. */
+      &.no-match {
+        padding: 8px 20px;
+        text-align: center;
+
+        > h3 {
+          font-weight: 400;
+          color: var(--gray);
+        }
+
+        > p {
+          display: none;
+        }
+      }
+    }
+  }
+}
+
 /* Images in page text as on Help: inline in their paragraph with no margins, so a picture alone in a paragraph sits 16px below the text above and, with the line's descender space, 22px above the text below; 4px corners. Interface screenshots (below) differ: on a line of their own, 32px from the text above and below, with 8px corners. Quartz gave every picture 16px margins inside its line and 5px corners. Interface icons are inline <svg> elements, so this leaves them alone. */
 article img {
   margin: 0;
   border-radius: 4px;
 }
 
-/* Help sets its interface screenshots as blocks 32px from the text. As blocks, their 16px margins would merge with their paragraph's, so the paragraph keeps them apart and the two add up to 32px; Quartz wraps each picture in Obsidian's image-embed span inside the paragraph. */
+/* Help sets its interface screenshots as blocks 32px from the text. As blocks, their 16px margins would merge with their paragraph's, so the paragraph (below) keeps them apart and the two add up to 32px; Quartz wraps each picture in Obsidian's image-embed span inside the paragraph. */
 article img[src$="#interface"] {
   display: block;
   margin-block: 16px;
-}
-
-article p:has(> img[src$="#interface"], > .image-embed > img[src$="#interface"]) {
-  display: flow-root;
-}
-
-/* Interface screenshots as Help's #interface images: 8px corners (Obsidian's --radius-m), a soft four-layer drop shadow and a 1px outline of black at 15% around them, the same in dark mode (Help's white dark-mode edge belongs to its .interface boxes, not to #interface images). Quartz drops the anchor from `![[file.png#interface]]`, so these are written as `![alt](attachments/file.png#interface)`, whose src keeps it. An img cannot take Help's ::before overlay, so an inset outline draws the edge instead. */
-article img[src$="#interface"] {
+  /* Interface screenshots as Help's #interface images: 8px corners (Obsidian's --radius-m), a soft four-layer drop shadow and a 1px outline of black at 15% around them, the same in dark mode (Help's white dark-mode edge belongs to its .interface boxes, not to #interface images). Quartz drops the anchor from `![[file.png#interface]]`, so these are written as `![alt](attachments/file.png#interface)`, whose src keeps it. An img cannot take Help's ::before overlay, so an inset outline draws the edge instead. */
   border-radius: 8px;
   box-shadow:
     0 0.5px 0.9px rgba(0, 0, 0, 0.021),
@@ -1408,6 +1480,10 @@ article img[src$="#interface"] {
     0 10px 20px rgba(0, 0, 0, 0.06);
   outline: 1px solid rgba(0, 0, 0, 0.15);
   outline-offset: -1px;
+}
+
+article p:has(> img[src$="#interface"], > .image-embed > img[src$="#interface"]) {
+  display: flow-root;
 }
 
 /* Interface icons in page text (`![[lucide-<name>.svg#icon]]`, Lucide SVGs from content/Attachments/icons/, notices in content/Attachments/icons/LICENSE.txt) as Help's #icon embeds: 18px, bottom-aligned to the text, 0.8px pulled toward the word after them, black, and white in dark mode. help/plugins/inline-icons writes each into the page as an <svg class="help-icon"> whose strokes take `color`. */
@@ -1425,11 +1501,7 @@ article svg.help-icon {
 
 /* Inline code and code blocks on Help's code background, #fafafa light and #232323 dark, where Quartz gives inline code its light gray (#e5e5e5 / #393639) and code blocks none. */
 :root {
-  --help-code-bg: #fafafa;
-}
-
-:root[saved-theme="dark"] {
-  --help-code-bg: #232323;
+  --help-code-bg: var(--help-background-primary-alt);
 }
 
 article code,
@@ -1477,40 +1549,24 @@ article .callout {
   border-radius: 8px;
 }
 
-/* Syntax colors as Help's: the prism-highlight plugin gives code blocks Prism's tokens, as Help's are, and these are Obsidian's own token rules from Help's stylesheet, in its order (later rules win ties), with the colors its --code-* variables take in each theme. */
+/* Syntax colors as Help's: the code-blocks plugin (help/plugins/code-blocks) gives code blocks Prism's tokens, as Help's are, and these are Obsidian's own token rules from Help's stylesheet, in its order (later rules win ties), with the colors its --code-* variables take in each theme. */
 :root {
-  --help-code-normal: #222222;
-  --help-code-comment: #ababab;
-  --help-code-function: #e0ac00;
-  --help-code-important: #ec7500;
-  --help-code-keyword: #d53984;
-  --help-code-operator: #e93147;
-  --help-code-property: #00bfbc;
-  --help-code-punctuation: #5c5c5c;
-  --help-code-string: #08b94e;
-  --help-code-tag: #e93147;
-  --help-code-value: #7852ee;
-}
-
-:root[saved-theme="dark"] {
-  --help-code-normal: #dadada;
-  --help-code-comment: #666666;
-  --help-code-function: #e0de71;
-  --help-code-important: #e9973f;
-  --help-code-keyword: #fa99cd;
-  --help-code-operator: #fb464c;
-  --help-code-property: #53dfdd;
-  --help-code-punctuation: #b3b3b3;
-  --help-code-string: #44cf6e;
-  --help-code-tag: #fb464c;
-  --help-code-value: #a882ff;
+  --help-code-normal: var(--dark);
+  --help-code-comment: var(--help-faint);
+  --help-code-function: var(--help-yellow);
+  --help-code-important: var(--help-orange);
+  --help-code-keyword: var(--help-pink);
+  --help-code-operator: var(--help-red);
+  --help-code-property: var(--help-cyan);
+  --help-code-punctuation: var(--gray);
+  --help-code-string: var(--help-green);
+  --help-code-tag: var(--help-red);
+  --help-code-value: var(--help-purple);
 }
 
 article pre > code {
   color: var(--help-code-normal);
-}
 
-article pre > code {
   .token.important,
   .token.bold {
     font-weight: 700;
@@ -1637,25 +1693,16 @@ article pre > .copy-code-button.is-copied::before {
 }
 
 :root {
-  --help-success: #08b94e;
+  --help-success: var(--help-green);
 }
 
-:root[saved-theme="dark"] {
-  --help-success: #44cf6e;
-}
-
-/* Search matches in result excerpts highlighted as Help highlights them: Obsidian's yellow at 30% behind the text, square corners, text color unchanged, where Quartz used the accent at 60% with 5px corners (titles and folders take bold instead, below). Values measured on Help, light and dark; the outline's heading flash and ==highlighted== text use the same yellow. */
+/* Obsidian's yellow at 30%, as Help highlights search matches, measured on Help, light and dark: search matches, the outline's heading flash and ==highlighted== text all use it */
 :root {
   --help-highlight: oklch(0.7709 0.1577 86.65 / 0.3);
 }
 
 :root[saved-theme="dark"] {
   --help-highlight: oklch(0.88 0.1319 107.86 / 0.3);
-}
-
-.search > .search-container > .search-space > .search-prompt > .search-layout .highlight {
-  background: var(--help-highlight);
-  border-radius: 0;
 }
 
 /* A jump to a heading (an outline entry, a heading link, a heading address opened or reloaded) leaves 11px above the heading, as on Help, measured for H2 and H3 alike (10.9 to 11.3px; a picture above that loads after the jump pushes Help's heading further down); Quartz's jumps put it flush with the top of the window */
@@ -1675,13 +1722,6 @@ article .help-heading-flash {
   border-color: var(--help-divider);
 }
 
-/* The open search field's placeholder as the sidebar box's: Help's faint gray at 14px, where Quartz leaves the browser's default darker gray at the typed text's size */
-.search-container .search-bar::placeholder {
-  font-size: 14px;
-  color: var(--help-faint);
-  opacity: 1;
-}
-
 /* Folder chevrons in Help's size and color (9px wide and 4.5px tall, 1.5px stroke, Help's faint text color), drawn with Lucide's chevron-down (MIT license; notices in content/Attachments/icons/LICENSE.txt) rather than Obsidian's own right-triangle icon, which is not licensed for reuse. Lucide's chevron spans half its 24-unit box, so the mask is drawn at 18px, overflowing the 12px svg, with a 2 stroke to reach Help's 1.5px. Quartz's own chevron is cropped to its box, so it drew larger and heavier, and in the text color; its stroke is hidden and this shape is masked onto the same svg, which keeps Quartz's open/closed rotation. Quartz wraps the svg in a div that sets it on a text line, 19.8px tall at the folder row's font, which would make folder rows taller than page rows; as a flex box the div is the svg's 12px. */
 .explorer-content .folder-icon {
   display: flex;
@@ -1691,106 +1731,6 @@ article .help-heading-flash {
   stroke: none;
   background-color: var(--help-faint);
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / 18px 18px no-repeat;
-}
-
-/* Search results in a card as Help shows them: 5px below the field, its left edge on the field's, 400px wide, reaching over the text column (on phones, no wider than the window less Help's 24px on the left and 10px on the right), at most 600px tall and ending at least 10px above the window's bottom (the field stays put as the page scrolls, so the card's top is fixed: 123px from the window's top, 143px on phones), scrolling beyond that, on the page background with a 1px divider-gray border (#e4e4e4 / #333333), 8px corners, a 0 2px 8px shadow of 10% black (30% in dark mode) and 6px padding, above the page text at Help's z-index of 60. Shown only once something is typed, as Quartz shows results only then. Quartz listed them in its search window, under the field and as wide as it. */
-:root {
-  --help-search-card-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-}
-
-:root[saved-theme="dark"] {
-  --help-search-card-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
-}
-
-.search > .search-container > .search-space > .search-prompt > .search-layout.display-results {
-  display: contents;
-}
-
-.search > .search-container > .search-space > .search-prompt > .search-layout > .results-container {
-  position: absolute;
-  top: calc(100% + 5px);
-  left: 0;
-  z-index: 60;
-  box-sizing: border-box;
-  width: 400px;
-  max-width: calc(100vw - 34px);
-  height: auto;
-  max-height: min(600px, 100dvh - 133px);
-  overflow-y: auto;
-  padding: 6px;
-  border: 1px solid var(--help-divider);
-  border-radius: 8px;
-  background-color: var(--light);
-  box-shadow: var(--help-search-card-shadow);
-}
-
-@media (width <= 750px) {
-  .search > .search-container > .search-space > .search-prompt > .search-layout > .results-container {
-    max-height: min(600px, 100dvh - 153px);
-  }
-}
-
-/* Results as Help's: 6px by 12px padding, 4px corners, 1px apart, the title, excerpts and folder stacked 4px apart, and the arrow pointer. Only the selected result is tinted, black at 6.7% (white in dark mode), the sidebar's open-page tint; pointing at a result selects it, and it stays selected after the pointer leaves, as on Help. Quartz divided results with lines and also tinted the result under the pointer, in a stronger gray. */
-.search > .search-container > .search-space > .search-prompt > .search-layout > .results-container .result-card {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0 0 1px;
-  padding: 6px 12px;
-  border: none;
-  border-radius: 4px;
-  background: none;
-  cursor: default;
-  transition: none;
-}
-
-.search > .search-container > .search-space > .search-prompt > .search-layout > .results-container .result-card.focus {
-  background-color: var(--help-hover-bg);
-}
-
-/* Result titles as Help's, 14px on an 18px line in the text color, where Quartz sets 17.9px headings, but semibold, a deliberate departure from Help's regular weight so each title stands out from its excerpts */
-.search .result-card > h3 {
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 18px;
-  color: var(--darkgray);
-}
-
-/* Matched words in a title, and in a folder, are bold rather than highlighted, as Help marks them; the yellow stays on excerpts */
-.search > .search-container > .search-space > .search-prompt > .search-layout .result-card > :is(h3, .help-search-folder) .highlight {
-  background: none;
-  font-weight: 700;
-}
-
-/* A result's excerpts as Help's (help/plugins/search-dropdown picks them, up to three): 12px on an 18px line in muted gray (#5c5c5c / #b3b3b3), each over a 1px divider-gray line 4px below its text */
-.search .result-card > .help-search-excerpt {
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--help-divider);
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--gray);
-}
-
-/* The page's folder under a result, as Help's note: 11.2px on an 18px line in muted gray, empty for a page at the top level */
-.search .result-card > .help-search-folder {
-  font-size: 11.2px;
-  line-height: 18px;
-  color: var(--gray);
-}
-
-/* The empty search shows only "No results found." (rewritten by prepare-quartz.sh), as Help does: 14px on an 18px line in muted gray at 400, centered, with 8px by 20px padding, never selected. Quartz's "Try another search term?" hint under it is hidden. */
-.search > .search-container > .search-space > .search-prompt > .search-layout > .results-container .result-card.no-match {
-  padding: 8px 20px;
-  text-align: center;
-}
-
-.search .result-card.no-match > h3 {
-  font-weight: 400;
-  color: var(--gray);
-}
-
-.result-card.no-match > p {
-  display: none;
 }
 
 /* External links marked where and how Help marks them: a box-with-arrow outline in #888888 (the same in both themes) as a 13.2px background image, 4px from the line's top, in 14.4px of space after the link text. The shape is Lucide's external-link (MIT license; notices in content/Attachments/icons/LICENSE.txt) rather than Obsidian's own external-link.svg, which is not licensed for reuse. Quartz's own filled icon, an svg inside the link, is hidden. */
@@ -1839,18 +1779,13 @@ article .callout table td {
 }
 
 :root {
-  --help-table-alt-row: #fafafa;
-}
-
-:root[saved-theme="dark"] {
-  --help-table-alt-row: #232323;
+  --help-table-alt-row: var(--help-background-primary-alt);
 }
 
 article table tbody tr:nth-child(odd) {
   background-color: var(--help-table-alt-row);
 }
 
-/* Mermaid diagrams as Help draws them: Help renders them with the same library (pele) and sets its variables from Obsidian's mermaid theme, values read off Help in both themes: light boxes (#f6f6f6 / #282828) with a light gray edge (#dadada / #3f3f3f), the accent purple (#9873f7 / #8a5cf5), Help's red for errors, 8px corners, labels in the page's font at 600 for titles, headings and bold, and Obsidian's hue colors for chart series. Quartz framed boxes in the accent purple on its gray and labeled them in the code font. */
 /* Links in diagrams (boxes given the internal-link class) styled as Help's: its ordinary link style, at 500 and underlined in the accent color 2px below the text, which stays the text color. Quartz's link rule set them at 600 without an underline, and our link rule above covers only Quartz's own link classes. */
 article .mermaid svg a.internal-link {
   font-weight: 500;
@@ -1864,53 +1799,33 @@ article .mermaid svg a.internal-link {
   display: none;
 }
 
+/* Mermaid diagrams as Help draws them: Help renders them with the same library (pele) and sets its variables from Obsidian's mermaid theme, values read off Help in both themes: light boxes (#f6f6f6 / #282828) with a light gray edge (#dadada / #3f3f3f), the accent purple (#9873f7 / #8a5cf5), Help's red for errors, 8px corners, labels in the page's font at 600 for titles, headings and bold, and Obsidian's hue colors for chart series. Quartz framed boxes in the accent purple on its gray and labeled them in the code font. */
 .mermaid {
-  --pele-bg: #ffffff;
-  --pele-fg: #222222;
-  --pele-muted: #5c5c5c;
-  --pele-line: #222222;
-  --pele-surface: #f6f6f6;
-  --pele-surface-alt: #fafafa;
-  --pele-border: #dadada;
-  --pele-accent: #9873f7;
-  --pele-critical: #e93147;
-  --pele-error: #e93147;
+  --pele-bg: var(--light);
+  --pele-fg: var(--dark);
+  --pele-muted: var(--gray);
+  --pele-line: var(--dark);
+  --pele-surface: var(--help-background-secondary);
+  --pele-surface-alt: var(--help-background-primary-alt);
+  --pele-border: var(--help-border-hover);
+  --pele-accent: var(--help-interactive-accent);
+  --pele-critical: var(--help-red);
+  --pele-error: var(--help-red);
   --pele-font: var(--bodyFont);
   --pele-font-mono: var(--codeFont);
   --pele-radius: 8px;
   --pele-title-weight: 600;
   --pele-heading-weight: 600;
   --pele-bold-weight: 600;
-  --pele-series-1: #086ddd;
-  --pele-series-2: #ec7500;
-  --pele-series-3: #08b94e;
-  --pele-series-4: #e93147;
-  --pele-series-5: #00bfbc;
-  --pele-series-6: #e0ac00;
-  --pele-series-7: #7852ee;
-  --pele-series-8: #d53984;
+  --pele-series-1: var(--help-blue);
+  --pele-series-2: var(--help-orange);
+  --pele-series-3: var(--help-green);
+  --pele-series-4: var(--help-red);
+  --pele-series-5: var(--help-cyan);
+  --pele-series-6: var(--help-yellow);
+  --pele-series-7: var(--help-purple);
+  --pele-series-8: var(--help-pink);
   --pele-zoom-cursor: default;
-}
-
-:root[saved-theme="dark"] .mermaid {
-  --pele-bg: #101010;
-  --pele-fg: #dadada;
-  --pele-muted: #b3b3b3;
-  --pele-line: #dadada;
-  --pele-surface: #282828;
-  --pele-surface-alt: #232323;
-  --pele-border: #3f3f3f;
-  --pele-accent: #8a5cf5;
-  --pele-critical: #fb464c;
-  --pele-error: #fb464c;
-  --pele-series-1: #027aff;
-  --pele-series-2: #e9973f;
-  --pele-series-3: #44cf6e;
-  --pele-series-4: #fb464c;
-  --pele-series-5: #53dfdd;
-  --pele-series-6: #e0de71;
-  --pele-series-7: #a882ff;
-  --pele-series-8: #fa99cd;
 }
 
 /* Horizontal rules as Help's: a 2px line in the divider gray (#e4e4e4 / #333333), 32px from the text above and below, where Quartz draws a 1px line in its lighter gray */
@@ -1997,14 +1912,19 @@ article :is(ul, ol) > li {
   }
 }
 
+/* A task list whose items are separated by blank lines puts each item's text, checkbox included, in a paragraph, so the task rules below match a checkbox in the item's first paragraph too: its first p, not its first child, since in a bulleted list Quartz's empty list-bullet span comes first. Quartz's own rule that hides a task's bullet matches only a checkbox directly in the item. */
+article li:has(> p:first-of-type > input[type="checkbox"]) {
+  list-style-type: none;
+}
+
 /* Only a task marked x is struck through and muted, as on Help (Obsidian's rule matches data-task x); other marks such as [?] and [-] show a checked box beside plain text. Quartz struck through every checked task. */
-article li:has(> input[type="checkbox"]:checked) {
+article li:has(> input[type="checkbox"]:checked, > p:first-of-type > input[type="checkbox"]:checked) {
   text-decoration: none;
   color: inherit;
 }
 
-/* Built on the reset's own selector, so it outranks it */
-article li:has(> input[type="checkbox"]:checked):is([data-task="x"], [data-task="X"]) {
+/* Built on the reset's own selector, so it outranks it. Quartz marks a task's character as data-task on an item whose checkbox it holds directly, and leaves it as data-task-char on an item whose checkbox sits in a paragraph. */
+article li:has(> input[type="checkbox"]:checked, > p:first-of-type > input[type="checkbox"]:checked):is([data-task="x"], [data-task="X"], [data-task-char="x"], [data-task-char="X"]) {
   text-decoration: line-through;
   color: var(--gray);
 }
@@ -2015,13 +1935,13 @@ article ol ol > li {
 }
 
 /* Task checkboxes as Help's: one and a half checkbox widths (24px) left of the item text, with 8px between the box and the text, and the box's top 5.9px below the item's, where Quartz used 22.4px, 3.2px and 5.2px */
-article li > input[type="checkbox"] {
+article li > input[type="checkbox"],
+article li > p:first-of-type > input[type="checkbox"] {
   margin-inline: -24px 8px;
+  /* Quartz zeroes these only for an item's own children; a checkbox in the item's paragraph would keep the browser's 3px above and below, making its line 4px taller */
+  margin-block: 0;
   transform: translateY(2.7px);
-}
-
-/* Task checkboxes look like Help's (Obsidian's checkbox): 4px corners and a 1px faint border (#ababab / #666666), muted gray (#5c5c5c / #b3b3b3) under the pointer; checked, filled with the accent (#9873f7 / #8a5cf5, #a68af9 under the pointer in both themes) and marked with Obsidian's check in the page background's color, sized 65% of the box. Quartz drew a 3px-cornered box in its gray, filled it with the text color when checked, and drew its check from two borders. */
-article li > input[type="checkbox"] {
+  /* Task checkboxes look like Help's (Obsidian's checkbox): 4px corners and a 1px faint border (#ababab / #666666), muted gray (#5c5c5c / #b3b3b3) under the pointer; checked, filled with the accent (#9873f7 / #8a5cf5, #a68af9 under the pointer in both themes) and marked with Obsidian's check in the page background's color, sized 65% of the box. Quartz drew a 3px-cornered box in its gray, filled it with the text color when checked, and drew its check from two borders. */
   border: 1px solid var(--help-faint);
   border-radius: 4px;
   background-color: transparent;
@@ -2029,11 +1949,11 @@ article li > input[type="checkbox"] {
     border-color: var(--gray);
   }
   &:checked {
-    border-color: #9873f7;
-    background-color: #9873f7;
+    border-color: var(--help-interactive-accent);
+    background-color: var(--help-interactive-accent);
     &:hover {
-      border-color: #a68af9;
-      background-color: #a68af9;
+      border-color: var(--help-interactive-accent-hover);
+      background-color: var(--help-interactive-accent-hover);
     }
     &::after {
       top: -1px;
@@ -2046,11 +1966,6 @@ article li > input[type="checkbox"] {
       mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='10' viewBox='0 0 12 8'%3E%3Cpath transform='translate(-4 -6)' d='M8.1043257,14.0367999 L4.52468714,10.5420499 C4.32525014,10.3497722 4.32525014,10.0368095 4.52468714,9.8424863 L5.24777413,9.1439454 C5.44721114,8.95166768 5.77142411,8.95166768 5.97086112,9.1439454 L8.46638057,11.5903727 L14.0291389,6.1442083 C14.2285759,5.95193057 14.5527889,5.95193057 14.7522259,6.1442083 L15.4753129,6.84377194 C15.6747499,7.03604967 15.6747499,7.35003511 15.4753129,7.54129009 L8.82741268,14.0367999 C8.62797568,14.2290777 8.3037627,14.2290777 8.1043257,14.0367999'/%3E%3C/svg%3E") 52% 52% / 65% no-repeat;
     }
   }
-}
-
-:root[saved-theme="dark"] article li > input[type="checkbox"]:checked:not(:hover) {
-  border-color: #8a5cf5;
-  background-color: #8a5cf5;
 }
 
 /* Inline code padded 0.15em by 0.3em (2.1px by 4.2px at its 14px size), as Help's, where Quartz used 0.1rem by 0.2rem. Code too long for its line breaks between letters only when a word alone overflows, as Help's does; Quartz let it break anywhere, which also let a table squeeze a column of code below its longest word, so tables split their width differently from Help's. */
@@ -2077,10 +1992,7 @@ article .markdown-preview-view {
   border: 1px solid var(--help-divider);
   border-radius: 8px;
   box-shadow: var(--help-popover-shadow);
-}
-
-/* Kept while hover previews are off (enablePopovers in quartz.config.yaml); do not delete. Hover previews take the Obsidian app's page preview size: 450px wide inside a 1px border (452px in all), at most 400px tall, with 32px padding all round. Quartz's measured 514px wide and up to 352px tall, with 16px padding on all but the top. Content-box, so the padding sits inside those 450 by 400px as Obsidian's does. */
-.popover > .popover-inner {
+  /* Kept while hover previews are off, as above. Hover previews take the Obsidian app's page preview size: 450px wide inside a 1px border (452px in all), at most 400px tall, with 32px padding all round. Quartz's measured 514px wide and up to 352px tall, with 16px padding on all but the top. Content-box, so the padding sits inside those 450 by 400px as Obsidian's does. */
   box-sizing: content-box;
   width: 386px;
   max-height: 336px;
@@ -2148,7 +2060,7 @@ article .markdown-preview-view {
     font-size: 15px;
   }
 
-  .explorer-content li.nav-file,
+  .explorer-content li.nav-file > .nav-file-title,
   .explorer-content .folder-container {
     padding-block: 8px;
   }
@@ -2185,11 +2097,8 @@ html {
 
 /* Card lists, as on Obsidian Help's home page: on a page with `list-cards` in its cssclasses, each top-level bulleted list shows as cards in two columns 8px apart, one column at phone width when the page also has `list-cards-mobile-full`. A card is the link, 14.9px at 500 in the text color with no underline, over its nested description in muted gray, with 1.2px of padding at the card's top and bottom and 1.1px above and below the description line, as Help spaces every list item, on an 8px-cornered #fafafa background (#232323 in dark mode) that turns #f6f6f6 (#282828) over 0.15s on hover; the link stretches over the whole card. Numbered lists stay plain lists, as on Help. Quartz wraps each top-level block in a div of Obsidian's (`el-ul` for a bulleted list), so a top-level list sits one level down. */
 :root {
-  --help-card-bg: #fafafa;
-}
-
-:root[saved-theme="dark"] {
-  --help-card-bg: #232323;
+  --help-card-bg: var(--help-background-primary-alt);
+  --help-card-hover-bg: var(--help-background-secondary);
 }
 
 article.list-cards > .markdown-preview-view > .el-ul > ul {
@@ -2197,58 +2106,58 @@ article.list-cards > .markdown-preview-view > .el-ul > ul {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   padding: 0;
+
+  > li {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    margin: 0;
+    padding: 1.2px 0;
+    border-radius: 8px;
+    background-color: var(--help-card-bg);
+    transition: background-color 0.15s;
+
+    &:hover {
+      background-color: var(--help-card-hover-bg);
+    }
+
+    > a,
+    > a:hover {
+      flex-grow: 1;
+      padding: 16px 16px 12px;
+      font-size: 14.928px;
+      color: var(--dark);
+      text-decoration: none;
+    }
+
+    > a::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+    }
+
+    > ul {
+      width: 100%;
+      margin: -8px 0 0;
+      padding: 0 16px 16px;
+      color: var(--gray);
+
+      > li {
+        display: block;
+        margin: 0;
+        padding: 0.075em 0;
+        font-size: 14.928px;
+      }
+    }
+  }
 }
 
 @media (width <= 750px) {
   article.list-cards.list-cards-mobile-full > .markdown-preview-view > .el-ul > ul {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-
-article.list-cards > .markdown-preview-view > .el-ul > ul > li {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  margin: 0;
-  padding: 1.2px 0;
-  border-radius: 8px;
-  background-color: var(--help-card-bg);
-  transition: background-color 0.15s;
-}
-
-article.list-cards > .markdown-preview-view > .el-ul > ul > li:hover {
-  background-color: var(--help-menu-bg);
-}
-
-article.list-cards > .markdown-preview-view > .el-ul > ul > li > a,
-article.list-cards > .markdown-preview-view > .el-ul > ul > li > a:hover {
-  flex-grow: 1;
-  padding: 16px 16px 12px;
-  font-size: 14.928px;
-  color: var(--dark);
-  text-decoration: none;
-}
-
-article.list-cards > .markdown-preview-view > .el-ul > ul > li > a::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-}
-
-article.list-cards > .markdown-preview-view > .el-ul > ul > li > ul {
-  width: 100%;
-  margin: -8px 0 0;
-  padding: 0 16px 16px;
-  color: var(--gray);
-}
-
-article.list-cards > .markdown-preview-view > .el-ul > ul > li > ul > li {
-  display: block;
-  margin: 0;
-  padding: 0.075em 0;
-  font-size: 14.928px;
 }
 
 /* The 404 page as Obsidian Help shows its own, in the same frame as every page (quartz.config.yaml): the not-found plugin's message centered in a box 90% as tall as the window below the phone header, 40px padding all round, as wide as the text column but, as on Help, which drops its right column there, running on over the right column's space up to 800px; then a 103 by 132px page drawing 12px above "Not found" (24.27px at 700 on a 1.2 line, text color, 12px margins) and "This page does not exist" (19.77px at 400 on a 1.3 line, muted gray). Quartz's own "404" heading, message and home link are hidden; its script, which sends a mistyped capital to the lowercase page, still runs. */
@@ -2297,8 +2206,8 @@ body[data-slug="404"] #quartz-body .page-header {
 }
 
 /* The "Powered by Quartz" line takes the place of Help's "Powered by Obsidian Publish" badge on every page: fixed 18px from the window's right edge and 16px from the bottom, 4px padding, 12px text on a 15.6px line at weight 500, all of it faint gray (#ababab / #666666) with no underline, turning the accent color at once on hover; sized to its text, where Quartz stretches it to the column's width. The two attributes outrank the tablet rule that insets the footer with the text, and the paragraph and link inherit the faint gray over Quartz's text color for paragraphs. On the 404 page this also keeps the page from scrolling, as Help's doesn't. */
-@media (width > 750px) {
-  #quartz-body > footer[data-quartz-component][data-quartz-plugin] {
+#quartz-body > footer[data-quartz-component][data-quartz-plugin] {
+  @media (width > 750px) {
     position: fixed;
     right: 18px;
     bottom: 16px;
@@ -2313,33 +2222,31 @@ body[data-slug="404"] #quartz-body .page-header {
     font-weight: 500;
     line-height: 15.6px;
     color: var(--help-faint);
+
+    p {
+      margin: 0;
+      color: inherit;
+      line-height: inherit;
+    }
+
+    /* Quartz's footer link list, empty here, pulls the box 16px up with a negative margin */
+    ul {
+      display: none;
+    }
+
+    a {
+      color: inherit;
+      font-weight: inherit;
+      text-decoration: none;
+
+      &:hover {
+        color: var(--tertiary);
+      }
+    }
   }
 
-  #quartz-body > footer[data-quartz-component][data-quartz-plugin] p {
-    margin: 0;
-    color: inherit;
-    line-height: inherit;
-  }
-
-  /* Quartz's footer link list, empty here, pulls the box 16px up with a negative margin */
-  #quartz-body > footer[data-quartz-component][data-quartz-plugin] ul {
-    display: none;
-  }
-
-  #quartz-body > footer[data-quartz-component][data-quartz-plugin] a {
-    color: inherit;
-    font-weight: inherit;
-    text-decoration: none;
-  }
-
-  #quartz-body > footer[data-quartz-component][data-quartz-plugin] a:hover {
-    color: var(--tertiary);
-  }
-}
-
-/* Help hides its badge on phones, and the credit goes with it */
-@media (width <= 750px) {
-  #quartz-body > footer[data-quartz-component][data-quartz-plugin] {
+  /* Help hides its badge on phones, and the credit goes with it */
+  @media (width <= 750px) {
     display: none;
   }
 }
@@ -2350,7 +2257,7 @@ body[data-slug="404"] #quartz-body .page-header {
 }
 
 /* Tablet: the empty right sidebar row brings one more 5px row gap, so the text column keeps 5px less; Help leaves 101px there */
-@media (width > 750px) and (width <= 1000px) {
+@media (750px < width <= 1000px) {
   #quartz-body > .sidebar.right {
     padding-block: 0;
   }
@@ -2412,11 +2319,11 @@ body[data-slug="404"] #quartz-body > .center {
 
 /* Selected text as Help's: its --text-selection, the interactive accent (#9873f7 / #8a5cf5) mixed in oklch at 20% in light mode and 33% in dark, behind text that keeps its color, where Quartz used the link accent at 60%. */
 ::selection {
-  background: color-mix(in oklch, #9873f7 20%, transparent);
+  background: color-mix(in oklch, var(--help-interactive-accent) 20%, transparent);
 }
 
 :root[saved-theme="dark"] ::selection {
-  background: color-mix(in oklch, #8a5cf5 33%, transparent);
+  background: color-mix(in oklch, var(--help-interactive-accent) 33%, transparent);
 }
 
 /* ==Highlighted== text as Help's mark: the search highlight's yellow at 30%, square corners and no padding, where Quartz used its own yellow at 53% with 5px corners and side padding. */

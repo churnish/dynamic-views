@@ -6,7 +6,8 @@
     ".": "./dist/index.js"
   },
   "peerDependencies": {
-    "hast-util-from-html": "*"
+    "hast-util-from-html": "*",
+    "unist-util-visit": "*"
   },
   "quartz": {
     "name": "inline-icons",

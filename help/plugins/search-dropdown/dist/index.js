@@ -56,42 +56,58 @@ function searchDropdown() {
   const endsMidWord = (text, to) =>
     to < text.length && !WORD_BOUNDARY.test(text[to]);
 
-  // The stretches of text the excerpts show, in page order
+  // Up to CONTEXT_CHARACTERS either side of a match, without crossing a line
+  const widen = (text, [start, end]) => {
+    let from = start;
+    while (
+      from > 0 &&
+      start - from < CONTEXT_CHARACTERS &&
+      text[from - 1] !== '\n'
+    )
+      from--;
+    let to = end;
+    while (
+      to < text.length &&
+      to - end < CONTEXT_CHARACTERS &&
+      text[to] !== '\n'
+    )
+      to++;
+    return [from, to];
+  };
+
+  // Pulled in by up to WORD_TRIM_CHARACTERS at either end to start and end on whole words
+  const trimToWords = (text, from, to) => {
+    for (
+      let step = 0;
+      step < WORD_TRIM_CHARACTERS && startsMidWord(text, from);
+      step++
+    )
+      from++;
+    for (
+      let step = 0;
+      step < WORD_TRIM_CHARACTERS && endsMidWord(text, to);
+      step++
+    )
+      to--;
+    return [from, to];
+  };
+
+  // The stretches of text the excerpts show, in page order, each with the matches inside it. Matches come sorted, so their widened stretches do too: each is widened and joined to the stretch before when the two overlap or touch, one at a time, and the page's later matches are never widened once MAX_EXCERPTS stretches are closed.
   const excerptRanges = (text, matches) => {
-    const widened = matches.map(([start, end]) => {
-      let from = start;
-      while (
-        from > 0 &&
-        start - from < CONTEXT_CHARACTERS &&
-        text[from - 1] !== '\n'
-      )
-        from--;
-      let to = end;
-      while (
-        to < text.length &&
-        to - end < CONTEXT_CHARACTERS &&
-        text[to] !== '\n'
-      )
-        to++;
-      return [from, to];
-    });
-    return mergeRanges(widened)
-      .slice(0, MAX_EXCERPTS)
-      .map(([from, to]) => {
-        for (
-          let step = 0;
-          step < WORD_TRIM_CHARACTERS && startsMidWord(text, from);
-          step++
-        )
-          from++;
-        for (
-          let step = 0;
-          step < WORD_TRIM_CHARACTERS && endsMidWord(text, to);
-          step++
-        )
-          to--;
-        return [from, to];
-      });
+    const excerpts = [];
+    for (const match of matches) {
+      const [from, to] = widen(text, match);
+      const last = excerpts.at(-1);
+      if (last && from <= last.to) {
+        last.to = Math.max(last.to, to);
+        last.matches.push(match);
+      } else if (excerpts.length === MAX_EXCERPTS) break;
+      else excerpts.push({ from, to, matches: [match] });
+    }
+    return excerpts.map(({ from, to, matches: inside }) => [
+      ...trimToWords(text, from, to),
+      inside,
+    ]);
   };
 
   // Appends text to an element, wrapping each matched stretch in Quartz's highlight span, which custom.css colors
@@ -114,12 +130,13 @@ function searchDropdown() {
   const createExcerpts = (text, words) => {
     const matches = findMatches(text, words);
     if (!matches) return [];
-    return excerptRanges(text, matches).map(([from, to]) => {
+    return excerptRanges(text, matches).map(([from, to, inside]) => {
       const excerpt = document.createElement('div');
       excerpt.className = 'help-search-excerpt';
       // An ellipsis marks text cut off before or after the excerpt; a line's own start or end takes none
       if (from > 0 && text[from - 1] !== '\n') excerpt.append('...');
-      appendHighlighted(excerpt, text.slice(from, to), matches, from);
+      // Only the excerpt's own matches: none of the others reach into it
+      appendHighlighted(excerpt, text.slice(from, to), inside, from);
       if (to < text.length && text[to] !== '\n') excerpt.append('...');
       return excerpt;
     });
@@ -136,7 +153,7 @@ function searchDropdown() {
     return note;
   };
 
-  // Quartz's content index, which its search loads too: each page's text, with its blocks on separate lines, and its file path, by page address
+  // Quartz's content index, which its search loads too: each page's text, with its blocks on separate lines, and its file path, by page address. fetchData resolves to that map itself, as static/contentIndex.json holds it; Quartz's own search also takes it wrapped as { content: map }, as an updated index arrives, so both shapes are read here.
   let pages = null;
   const pagesReady = (
     typeof fetchData !== 'undefined' ? fetchData : Promise.resolve(null)
@@ -203,7 +220,7 @@ function searchDropdown() {
       return observer;
     });
   };
-  watchSearches();
+  // Quartz fires nav on the first load too
   document.addEventListener('nav', watchSearches);
   document.addEventListener('render', watchSearches);
 }

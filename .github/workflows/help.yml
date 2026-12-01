@@ -1,4 +1,4 @@
-# Builds Dynamic Views Help from help/ with a pinned Quartz release, so the plugin repo carries only pages, config, styles and a local Quartz plugin of its own, never Quartz itself.
+# Builds Dynamic Views Help from help/ with a pinned Quartz release, so the plugin repo carries only pages, config, styles and local Quartz plugins of its own (help/plugins/), never Quartz itself.
 name: Help site
 
 on:
@@ -6,13 +6,16 @@ on:
     branches: [main]
     paths:
       - 'help/**'
+      # Notes for working on the site and the local-only formatting test pages' builder, none of which the site publishes
+      - '!help/publish-theme.md'
+      - '!help/AGENTS.md'
+      - '!help/CLAUDE.md'
+      - '!help/build-formatting-test.py'
       - '.github/workflows/help.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -26,12 +29,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      # Named dynamic-views/, as the repo folder is locally: quartz.config.yaml's local plugin path (../dynamic-views/help/plugins/...) resolves from the Quartz checkout.
+      # Named dynamic-views/, as the repo folder is locally: quartz.config.yaml's local plugin paths (../dynamic-views/help/plugins/...) resolve from the Quartz checkout.
       - uses: actions/checkout@v7
         with:
           path: dynamic-views
           # Quartz reads each page's dates from git history.
           fetch-depth: 0
+          # Full history without old file contents: the dates need commits only. If page dates break, drop this line.
+          filter: blob:none
 
       - uses: actions/checkout@v7
         with:
@@ -45,11 +50,11 @@ jobs:
           cache: npm
           cache-dependency-path: quartz/package-lock.json
 
-      # Every npm-sourced plugin the config enables ships as an npm dependency of Quartz, so `npm ci` installs them all and `quartz plugin install` has nothing to add; the build links the local one (help/plugins/) itself.
+      # Every npm-sourced plugin the config enables ships as an npm dependency of Quartz, so `npm ci` installs them all and `quartz plugin install` has nothing to add; the build links the local ones (help/plugins/) itself.
       - run: npm ci
         working-directory: quartz
 
-      # Installs Prism and the math parser for our code block and math plugins, copies the help stylesheet in and rewrites interface strings and the site name's markup; see the script.
+      # Installs the local plugins' extra packages and patches the Quartz checkout (styles, interface strings, graph, icon, breakpoints); see the script.
       - run: bash dynamic-views/help/prepare-quartz.sh quartz
 
       # Quartz's own CLI entry point rather than `npx quartz`, which knip reports as a binary this repo never installs.
@@ -63,6 +68,10 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    # Only this job writes to Pages; job permissions replace the workflow's, and deploying reads no repo contents
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

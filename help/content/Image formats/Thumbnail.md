@@ -46,6 +46,8 @@ If a card has more than one image, you can flip through them in the thumbnail. A
 - With a mouse, a trackpad, or a hovering pen, move the pointer across the thumbnail. Its position from left to right picks the image. When the pointer leaves the thumbnail, it shows the first image again.
 - On a touchscreen, swipe left or right across the thumbnail to move one image at a time. Swiping past the last image returns to the first.
 
+By default, on mobile, swipes across cards don't open [sidebars](https://obsidian.md/help/sidebar), so swiping through images won't open a sidebar by accident. For more information, refer to [[Mobile#Stop swipes from opening sidebars|Stop swipes from opening sidebars]].
+
 To keep thumbnails on one image, turn on **Disable image navigation** in **Settings → Dynamic Views → Images**. The thumbnail then shows the first image that loads.
 
 ## Open the image viewer

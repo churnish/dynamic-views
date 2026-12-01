@@ -1,6 +1,5 @@
 {
   "name": "not-found",
-  "description": "Obsidian Help's not-found message for the 404 page of Dynamic Views Help",
   "private": true,
   "type": "module",
   "exports": {
@@ -14,7 +13,12 @@
     "name": "not-found",
     "displayName": "Not found",
     "category": "component",
+    "version": "1.0.0",
     "quartzVersion": ">=5.0.0",
+    "dependencies": [],
+    "defaultOrder": 50,
+    "defaultEnabled": true,
+    "defaultOptions": {},
     "components": {
       "NotFoundMessage": {
         "displayName": "Not found message",

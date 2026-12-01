@@ -139,19 +139,32 @@ function wireLanguageSwitchers() {
       else filter.removeAttribute('aria-activedescendant');
     };
 
-    // The panel is fixed to the window rather than placed under the switcher, because the right sidebar scrolls on short windows and so clips anything past its edges, and the panel, as wide as Help's and aligned to the button's right edge as there, reaches past the sidebar's left edge. A transformed or filtered ancestor would make the panel's origin its own corner instead of the window's, so the origin is measured, not assumed.
-    const place = () => {
-      if (panel.hidden) return;
+    // The panel is fixed to the window rather than placed under the switcher, because the right sidebar scrolls on short windows and so clips anything past its edges, and the panel, as wide as Help's and aligned to the button's right edge as there, reaches past the sidebar's left edge. A transformed or filtered ancestor would make the panel's origin its own corner instead of the window's, so the origin is measured, not assumed, once per open.
+    let origin = null;
+    const measureOrigin = () => {
       panel.style.setProperty('--language-switcher-panel-left', '0px');
       panel.style.setProperty('--language-switcher-panel-top', '0px');
-      const origin = panel.getBoundingClientRect();
+      origin = panel.getBoundingClientRect();
+    };
+    const place = () => {
+      if (panel.hidden) return;
       const anchor = button.getBoundingClientRect();
       panel.style.setProperty('--language-switcher-panel-left', `${anchor.right - origin.width - origin.left}px`);
       panel.style.setProperty('--language-switcher-panel-top', `${anchor.bottom + 4 - origin.top}px`);
     };
+    // Scrolling and resizing report many times a frame; the panel is placed once per frame
+    let placeFrame = 0;
+    const schedulePlace = () => {
+      if (!placeFrame)
+        placeFrame = requestAnimationFrame(() => {
+          placeFrame = 0;
+          place();
+        });
+    };
 
     const open = () => {
       panel.hidden = false;
+      measureOrigin();
       place();
       button.setAttribute('aria-expanded', 'true');
       filter.value = '';
@@ -210,12 +223,9 @@ function wireLanguageSwitchers() {
         const current = visible.findIndex((option) =>
           option.classList.contains('is-highlighted')
         );
-        const next =
-          current === -1
-            ? step === 1
-              ? 0
-              : visible.length - 1
-            : (current + step + visible.length) % visible.length;
+        // With nothing highlighted, Down starts at the first option and Up at the last
+        let next = (current + step + visible.length) % visible.length;
+        if (current === -1) next = step === 1 ? 0 : visible.length - 1;
         highlight(visible[next]);
       } else if (event.key === 'Enter') {
         if (
@@ -240,8 +250,8 @@ function wireLanguageSwitchers() {
     });
 
     // Scrolling the page or the sidebar moves the button, and Help's panel moves with its button. Capture catches the sidebar's own scroll, which does not bubble.
-    listen(window, 'scroll', place, { capture: true, passive: true });
-    listen(window, 'resize', place);
+    listen(window, 'scroll', schedulePlace, { capture: true, passive: true });
+    listen(window, 'resize', schedulePlace);
 
     listen(document, 'pointerdown', (event) => {
       if (!panel.hidden && !switcher.contains(event.target)) close();

@@ -1,20 +1,21 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/jackyzha0/quartz/v5.4.2/quartz/plugins/quartz-plugins.schema.json
+# A full copy of Quartz's default config, not `extends: default` with only the differences, so a Quartz update changes nothing here until this file is edited.
 configuration:
   pageTitle: Dynamic Views Help
   # Browser tab titles read "<page> - Dynamic Views Help", like Obsidian Help's "<page> - Obsidian Help"
-  pageTitleSuffix: " - Dynamic Views Help"
+  pageTitleSuffix: ' - Dynamic Views Help'
   enableSPA: true
-  # Hover previews are off for now. Keep everything that sets them up: this setting, their styles in custom.css (size, frame, title) and their rewrite in prepare-quartz.sh. Do not delete any of it; turning this back on restores them as they were.
+  # Hover previews are off for now. Keep everything that sets them up: this setting, their styles in custom.css (size, frame, title), their rewrite in patch-quartz.sh and heading-link-copy's data-no-popover marking. Do not delete any of it; turning this back on restores them as they were.
   enablePopovers: false
   analytics: null
   locale: en-US
   # Obsidian Help's system font stacks (Obsidian's --font-default and --font-monospace). Local origin loads no web fonts; unlike theme.typography, these values are used unquoted, so a whole stack fits.
   fonts:
     fontOrigin: local
-    title: ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, Roboto, "Helvetica", "Arial", "Segoe UI", "InterVariable", "Inter", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif
-    header: ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, Roboto, "Helvetica", "Arial", "Segoe UI", "InterVariable", "Inter", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif
-    body: ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, Roboto, "Helvetica", "Arial", "Segoe UI", "InterVariable", "Inter", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif
-    interface: ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, Roboto, "Helvetica", "Arial", "Segoe UI", "InterVariable", "Inter", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif
+    title: &help-sans ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, Roboto, "Helvetica", "Arial", "Segoe UI", "InterVariable", "Inter", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif
+    header: *help-sans
+    body: *help-sans
+    interface: *help-sans
     code: ui-monospace, SFMono-Regular, "Cascadia Mono", "Roboto Mono", "DejaVu Sans Mono", "Liberation Mono", Menlo, Monaco, "Consolas", "Source Code Pro", monospace
   baseUrl: churnish.github.io/dynamic-views
   ignorePatterns:
@@ -24,7 +25,7 @@ configuration:
   theme:
     fontOrigin: local
     cdnCaching: true
-    # Pages render in the `fonts` stacks below; these names only reach generated link-preview images, so they name Inter, part of Obsidian's stack
+    # Pages render in the `fonts` stacks above; these names only reach generated link-preview images, so they name Inter, part of Obsidian's stack
     typography:
       header: Inter
       body: Inter
@@ -32,32 +33,32 @@ configuration:
     colors:
       lightMode:
         # Background, text (dark, darkgray, secondary) and muted text (gray) match Obsidian Help (obsidian.md/help), which colors links like body text; the accent (tertiary: link underlines and hover) is Help's purple, its --text-accent (#8a5cf5 / #a68af9)
-        light: "#ffffff"
-        lightgray: "#e5e5e5"
-        gray: "#5c5c5c"
-        darkgray: "#222222"
-        dark: "#222222"
-        secondary: "#222222"
-        tertiary: "#8a5cf5"
+        light: '#ffffff'
+        lightgray: '#e5e5e5'
+        gray: '#5c5c5c'
+        darkgray: '#222222'
+        dark: '#222222'
+        secondary: '#222222'
+        tertiary: '#8a5cf5'
         highlight: rgba(143, 159, 169, 0.15)
-        textHighlight: "#fff23688"
+        textHighlight: '#fff23688'
       darkMode:
-        light: "#101010"
-        lightgray: "#393639"
-        gray: "#b3b3b3"
-        darkgray: "#dadada"
-        dark: "#dadada"
-        secondary: "#dadada"
-        tertiary: "#a68af9"
+        light: '#101010'
+        lightgray: '#393639'
+        gray: '#b3b3b3'
+        darkgray: '#dadada'
+        dark: '#dadada'
+        secondary: '#dadada'
+        tertiary: '#a68af9'
         highlight: rgba(143, 159, 169, 0.15)
-        textHighlight: "#b3aa0288"
+        textHighlight: '#b3aa0288'
   links:
     markdownLinkResolution: shortest
   contentIndex:
     enableSiteMap: true
     enableRSS: true
 plugins:
-  - source: "@quartz-community/created-modified-date"
+  - source: '@quartz-community/created-modified-date'
     enabled: true
     options:
       defaultDateType: modified
@@ -67,96 +68,104 @@ plugins:
         - filesystem
     order: 10
   # Off: help/plugins/code-blocks colors code with Prism and adds the copy button, as Obsidian Help does
-  - source: "@quartz-community/syntax-highlighting"
+  - source: '@quartz-community/syntax-highlighting'
     enabled: false
+  # Local plugins of our own (help/plugins/) are given as paths that resolve from the Quartz checkout's working directory, so help.yml checks this repo out as dynamic-views/, beside quartz/, as it sits locally.
   # Renders math as Obsidian Help does: marked up at build time, typeset with MathJax 4 in the browser
-  - source: "../dynamic-views/help/plugins/math"
+  - source: '../dynamic-views/help/plugins/math'
     enabled: true
     order: 20
   # Builds code blocks as Obsidian Help does: colored by Prism, with Help's copy button
-  - source: "../dynamic-views/help/plugins/code-blocks"
+  - source: '../dynamic-views/help/plugins/code-blocks'
     enabled: true
     order: 25
-  - source: "@quartz-community/obsidian-flavored-markdown"
+  - source: '@quartz-community/obsidian-flavored-markdown'
     enabled: true
     options:
       enableInHtmlEmbed: false
       enableCheckbox: true
     order: 40
+  # Removes the space between a task's checkbox and its text, as on Obsidian Help
+  - source: '../dynamic-views/help/plugins/task-items'
+    enabled: true
+    order: 95
   # Writes each interface icon into the page as its own <svg> at build time, so icons appear with the page text instead of loading after it as Quartz's <object> embeds do
-  - source: "../dynamic-views/help/plugins/inline-icons"
+  - source: '../dynamic-views/help/plugins/inline-icons'
     enabled: true
     order: 90
-  - source: "@quartz-community/github-flavored-markdown"
+  - source: '@quartz-community/github-flavored-markdown'
     enabled: true
     options:
       # Straight quotes and apostrophes stay straight, as on Help; Quartz curled them
       enableSmartyPants: false
     order: 30
-  - source: "@quartz-community/table-of-contents"
+  - source: '@quartz-community/table-of-contents'
     enabled: true
     order: 50
     layout:
       position: right
       priority: 30
-  - source: "@quartz-community/description"
+  - source: '@quartz-community/description'
     enabled: true
     order: 70
   # Off: help/plugins/math renders math as Obsidian Help does
-  - source: "@quartz-community/latex"
+  - source: '@quartz-community/latex'
     enabled: false
-  - source: "@quartz-community/citations"
+  - source: '@quartz-community/citations'
     enabled: false
     order: 85
-  - source: "@quartz-community/ox-hugo"
+  - source: '@quartz-community/ox-hugo'
     enabled: false
     order: 91
-  - source: "@quartz-community/roam"
+  - source: '@quartz-community/roam'
     enabled: false
     order: 92
-  - source: "@quartz-themes/core"
+  - source: '@quartz-themes/core'
     enabled: false
     options:
       theme: Tokyo Night
       mode: both
-  - source: "@quartz-community/explicit-publish"
+  - source: '@quartz-community/explicit-publish'
     enabled: false
-  - source: "@quartz-community/unlisted-pages"
+  - source: '@quartz-community/unlisted-pages'
     enabled: true
     options: {}
     order: 45
-  - source: "@quartz-community/encrypted-pages"
-    enabled: true
+  # Off: no page on the site is encrypted
+  - source: '@quartz-community/encrypted-pages'
+    enabled: false
     options:
       iterations: 600000
       passwordField: password
       unlistWhenEncrypted: false
       outputPath: static/encryptedContentIndex.json
-  - source: "@quartz-community/stacked-pages"
+  - source: '@quartz-community/stacked-pages'
     enabled: false
     layout:
       position: afterBody
       priority: 50
       display: all
-  - source: "@quartz-community/alias-redirects"
+  - source: '@quartz-community/alias-redirects'
     enabled: true
-  - source: "@quartz-community/favicon"
+  - source: '@quartz-community/favicon'
     enabled: true
-  - source: "@quartz-community/og-image"
+  - source: '@quartz-community/og-image'
     enabled: true
   # Off: only a custom domain needs a CNAME file, and GitHub Pages ignores one in an Actions-deployed site
-  - source: "@quartz-community/cname"
+  - source: '@quartz-community/cname'
     enabled: false
-  - source: "@quartz-community/canvas-page"
-    enabled: true
-  - source: "@quartz-community/content-page"
+  # Off: the site has no canvas files
+  - source: '@quartz-community/canvas-page'
+    enabled: false
+  - source: '@quartz-community/content-page'
     enabled: true
   # Off: no generated pages that only list a folder's pages; folders just fold in the sidebar
-  - source: "@quartz-community/folder-page"
+  - source: '@quartz-community/folder-page'
     enabled: false
-  - source: "@quartz-community/tag-page"
-    enabled: true
-  - source: "@quartz-community/explorer"
+  # Off: no page has tags, and its empty "Tag Index" page would be the top search result for "tag"
+  - source: '@quartz-community/tag-page'
+    enabled: false
+  - source: '@quartz-community/explorer'
     enabled: true
     options:
       # Clicking a folder name folds or unfolds it, as on Obsidian Help, instead of opening a folder page
@@ -177,7 +186,7 @@ plugins:
     layout:
       position: left
       priority: 50
-  - source: "@quartz-community/graph"
+  - source: '@quartz-community/graph'
     enabled: true
     options:
       # Help's local graph shows pages only, no tags
@@ -193,37 +202,37 @@ plugins:
     layout:
       position: right
       priority: 10
-  # Draws the local and global graphs as Obsidian Help draws its own: node and label sizes, colors, hover highlighting, its eased fades and the global graph's layout. help/prepare-quartz.sh hooks Quartz's graph into it.
-  - source: "../dynamic-views/help/plugins/graph-look"
+  # Draws the local and global graphs as Obsidian Help draws its own: node and label sizes, colors, hover highlighting, its eased fades and the global graph's layout. help/patch-quartz.sh hooks Quartz's graph into it.
+  - source: '../dynamic-views/help/plugins/graph-look'
     enabled: true
     layout:
       position: afterBody
       priority: 94
   # Marks a page with no links to or from other pages, whose graph help/custom.css hides
-  - source: "../dynamic-views/help/plugins/graph-neighbors"
+  - source: '../dynamic-views/help/plugins/graph-neighbors'
     enabled: true
     layout:
       position: right
       priority: 9
   # Resizes the graph's canvas with its box, keeping the layout, which Quartz's graph never does by itself
-  - source: "../dynamic-views/help/plugins/graph-resize"
+  - source: '../dynamic-views/help/plugins/graph-resize'
     enabled: true
     layout:
       position: afterBody
       priority: 92
   # Closes the phone menu on narrowing and shows the page list on widening, which Quartz's explorer decides only at page load
-  - source: "../dynamic-views/help/plugins/explorer-menu-width"
+  - source: '../dynamic-views/help/plugins/explorer-menu-width'
     enabled: true
     layout:
       position: afterBody
       priority: 93
   # Opens only the folder holding the current page, folding the rest, as Obsidian Help does: Quartz's explorer cannot find a page's folder through permalinks
-  - source: "../dynamic-views/help/plugins/explorer-folds"
+  - source: '../dynamic-views/help/plugins/explorer-folds'
     enabled: true
     layout:
       position: afterBody
       priority: 94
-  - source: "@quartz-community/search"
+  - source: '@quartz-community/search'
     enabled: true
     # No page preview beside the results: Obsidian Help lists its results alone, in a card under the search field (help/custom.css)
     options:
@@ -234,92 +243,92 @@ plugins:
       group: toolbar
       groupOptions:
         grow: true
-  - source: "@quartz-community/backlinks"
+  - source: '@quartz-community/backlinks'
     enabled: true
     # Below the page text, where Obsidian Help lists "Links to this page"
     layout:
       position: afterBody
       priority: 50
-  - source: "@quartz-community/article-title"
+  - source: '@quartz-community/article-title'
     enabled: true
     layout:
       position: beforeBody
       priority: 10
   # Off: Obsidian Help shows no dates or reading time
-  - source: "@quartz-community/content-meta"
+  - source: '@quartz-community/content-meta'
     enabled: false
     layout:
       position: beforeBody
       priority: 20
-  - source: "@quartz-community/tag-list"
+  - source: '@quartz-community/tag-list'
     enabled: false
     layout:
       position: beforeBody
       priority: 30
-  - source: "@quartz-community/page-title"
+  - source: '@quartz-community/page-title'
     enabled: true
     layout:
       position: left
       priority: 10
   # Top of the right sidebar, above the graph, where Obsidian Help puts its theme switch
-  - source: "@quartz-community/darkmode"
+  - source: '@quartz-community/darkmode'
     enabled: true
     layout:
       position: right
       priority: 5
       group: sidebar-controls
-  # Our own local plugin (help/plugins/language-switcher), left of the theme switch at the top of the right sidebar, where Obsidian Help puts its language menu. The path resolves from the Quartz checkout's working directory, so help.yml checks this repo out as dynamic-views/, beside quartz/, as it sits locally.
+  # Our own local plugin (help/plugins/language-switcher), left of the theme switch at the top of the right sidebar, where Obsidian Help puts its language menu.
   # Off while the help pages exist only in English; kept, with its styles in help/custom.css, for when they're translated into more languages: turning this back on restores the menu as it was.
-  - source: "../dynamic-views/help/plugins/language-switcher"
+  - source: '../dynamic-views/help/plugins/language-switcher'
     enabled: false
     layout:
       position: right
       priority: 4
       group: sidebar-controls
   # Closes the search card on a click outside it and gives each result Help's excerpts and folder, as Obsidian Help's search lists them
-  - source: "../dynamic-views/help/plugins/search-dropdown"
+  - source: '../dynamic-views/help/plugins/search-dropdown'
     enabled: true
     layout:
       position: afterBody
       priority: 90
   # Selecting a heading's link button copies the heading's link, as Help's "Copy link" does, instead of scrolling the heading to the top
-  - source: "../dynamic-views/help/plugins/heading-link-copy"
+  - source: '../dynamic-views/help/plugins/heading-link-copy'
     enabled: true
     layout:
       position: afterBody
       priority: 90
   # Marks the "On this page" entry for the section being read, as Help highlights it
-  - source: "../dynamic-views/help/plugins/outline-current"
+  - source: '../dynamic-views/help/plugins/outline-current'
     enabled: true
     layout:
       position: afterBody
       priority: 91
   # Selecting a picture in the page text opens it full screen, as Obsidian Help's image viewer does: it grows out of the picture, steps through the page's pictures, zooms and pans
-  - source: "../dynamic-views/help/plugins/image-viewer"
+  - source: '../dynamic-views/help/plugins/image-viewer'
     enabled: true
     layout:
       position: afterBody
       priority: 95
   # The 404 page's message as Obsidian Help shows it: a page drawing with "404", "Not found" and "This page does not exist". Renders on the 404 page only.
-  - source: "../dynamic-views/help/plugins/not-found"
+  - source: '../dynamic-views/help/plugins/not-found'
     enabled: true
     layout:
       position: beforeBody
       priority: 1
-  - source: "@quartz-community/reader-mode"
+  - source: '@quartz-community/reader-mode'
     enabled: false
     layout:
       position: left
       priority: 35
       group: toolbar
   # Off: Obsidian Help shows no breadcrumb trail above the page title
-  - source: "@quartz-community/breadcrumbs"
+  - source: '@quartz-community/breadcrumbs'
     enabled: false
     layout:
       position: beforeBody
       priority: 5
       condition: not-index
-  - source: "@quartz-community/comments"
+  - source: '@quartz-community/comments'
     enabled: false
     options:
       provider: giscus
@@ -327,7 +336,7 @@ plugins:
     layout:
       position: afterBody
       priority: 10
-  - source: "@quartz-community/footer"
+  - source: '@quartz-community/footer'
     enabled: true
     # No links: the home page's Support section carries the ways to ask questions and give feedback
     options:
@@ -335,9 +344,9 @@ plugins:
     layout:
       position: footer
       priority: 50
-  - source: "@quartz-community/recent-notes"
+  - source: '@quartz-community/recent-notes'
     enabled: false
-  - source: "@quartz-community/spacer"
+  - source: '@quartz-community/spacer'
     enabled: true
     options: {}
     order: 25
@@ -345,11 +354,12 @@ plugins:
       position: left
       priority: 25
       display: mobile-only
-  - source: "@quartz-community/bases-page"
-    enabled: true
+  # Off: the site has no base files
+  - source: '@quartz-community/bases-page'
+    enabled: false
     options: {}
     order: 50
-  - source: "@quartz-community/note-properties"
+  - source: '@quartz-community/note-properties'
     enabled: true
     options:
       includeAll: false
@@ -377,7 +387,7 @@ layout:
       gap: 8px
   byPageType:
     # The 404 page in the same frame as every page, as on Obsidian Help: the left column with the site name, search and page list, and the language switcher and theme switch at the top right, but no graph, outline or links to the page. The not-found plugin draws its message; help/custom.css hides Quartz's own 404 text.
-    "404":
+    '404':
       template: default
       exclude:
         - article-title

@@ -46,9 +46,11 @@ You can show two properties next to each other on one line. The settings for thi
 | On | Keep a line of their own. |
 | Off | Pair with a neighboring property. Two inverted properties next to each other pair together. |
 
-For example, to show a date and a folder side by side while tags take the full width of the card, [[#Arrange properties|position]] `tags` above or below the two other properties, turn on **Show properties side by side**, then enter `tags` in **Invert pairing for property**.
+For example, to show a date and a folder side by side while tags keep a line of their own, [[#Arrange properties|position]] `tags` above or below the two other properties, turn on **Show properties side by side**, then enter `tags` in **Invert pairing for property**.
 
 Properties above and below the title property or the text preview property in the ![[lucide-list.svg#icon]] **Properties** menu never pair with each other. To pair them, rearrange the **Properties** menu so both are on the same side of the title property and the text preview property.
+
+Each pair splits its line into two equal halves, and the second property starts in the middle. A property without a partner uses only the left half of its line when a pair sits on the same side of the title and the text preview, so it lines up with the pairs.
 
 When cards aren't wide enough, the two properties of each pair stack on top of each other.
 
@@ -56,18 +58,6 @@ These settings are hidden when:
 
 - The view displays fewer than two properties besides the ones used for the title, subtitle, and text preview.
 - **Card size**, **Minimum columns**, and **Card gap** keep every card too narrow to show two properties side by side.
-
-### Position the second property
-
-Use **Right-side property position** to choose where the second property of each pair sits:
-
-- **Column** — the pair splits the line into two equal halves, and the second property starts in the middle. This is the default.
-- **Left** — the second property follows right after the first.
-- **Right** — the second property sits against the right edge of the card. Its name follows its value, or sits above it, aligned right.
-
-With **Left** and **Right**, each property takes the width it needs. When both need more than half the line, they share it equally.
-
-With **Column**, a property without a partner uses only the left half of its line when a pair sits on the same side of the title and the text preview, so it lines up with the pairs.
 
 ## Hide properties without a value
 
@@ -91,11 +81,16 @@ Only [note properties](https://obsidian.md/help/bases/syntax#Note+properties) ca
 
 [Tags](https://obsidian.md/help/tags) in property rows show as separate tags, without a separator.
 
+> [!tip]- Use a different separator for one property
+> To give one list property its own separator, create a [formula](https://obsidian.md/help/formulas) that combines its items with the [`join()` function](https://obsidian.md/help/bases/functions#%60join()%60). For example, for a note whose `authors` property lists Ann and Ben, `authors.join(" & ")` shows `Ann & Ben`. Then select the formula in the ![[lucide-list.svg#icon]] **Properties** menu instead of the property. The combined items show as one piece of text, so the **List separator** doesn't apply between them.
+
 ## Scroll long properties
 
 By default, a property value that's too long for its line scrolls sideways, and its edge fades out to show there's more. To scroll it, swipe left or right on it with two fingers on a trackpad or one finger on a touchscreen, or hold `Shift` while turning a mouse wheel.
 
 To keep each value on one line and cut it off with an ellipsis (…), turn on **Truncate long properties** in **Settings → Dynamic Views → Text**.
+
+By default, on mobile, swipes across cards don't open [sidebars](https://obsidian.md/help/sidebar), so scrolling a property won't open one by accident. For more information, refer to [[Mobile#Stop swipes from opening sidebars|Stop swipes from opening sidebars]].
 
 ## Show icons and images
 
@@ -118,6 +113,12 @@ To show a formula on cards, select it in the ![[lucide-list.svg#icon]] **Propert
 - In a [list property](https://obsidian.md/help/properties#List), each item draws its own icon or image.
 - The [[Title, subtitle, and text preview|subtitle]] shows icons and images the same way.
 - If an image doesn't load, the row shows its text or link instead.
+
+> [!tip]- Show another property beside an icon or image
+> To show another property in the same row, put it in a list with the icon or image. For example, for notes with a `duration` property, `[icon("clock"), duration]` shows a clock icon, then the note's duration.
+
+> [!tip]- Pick icons for your notes
+> To pick an emoji or Lucide icon from a list and save it to a property, use a community plugin like [[Pretty Properties]] or [[Notebook Navigator#Show note icons and colors on cards|Notebook Navigator]]. Note that icon packs downloaded in Notebook Navigator won't work with Dynamic Views.
 
 > [!tip]- Show elsewhere on the card
 > To show an icon or image as the card's image instead, select its property in **Image property**. To show it as a small icon on the card, select it in **Icon property**. Both can read an icon name or an image link straight from a regular property, such as `book-open` or `[[cover.jpg]]`. For more information, refer to [[Image]] and [[Icon]].

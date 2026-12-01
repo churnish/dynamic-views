@@ -49,6 +49,8 @@ On desktop, **Cover navigation mode** in **Settings → Dynamic Views → Images
 
 On a touchscreen, swipe left or right across the cover to move one image at a time. Swiping past the last image returns to the first.
 
+By default, on mobile, swipes across cards don't open [sidebars](https://obsidian.md/help/sidebar), so swiping through images won't open a sidebar by accident. For more information, refer to [[Mobile#Stop swipes from opening sidebars|Stop swipes from opening sidebars]].
+
 To keep covers on one image, turn on **Disable image navigation** in **Settings → Dynamic Views → Images**. The cover then shows the first image that loads.
 
 ## Zoom on hover

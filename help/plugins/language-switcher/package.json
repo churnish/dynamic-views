@@ -1,6 +1,5 @@
 {
   "name": "language-switcher",
-  "description": "Obsidian Help's language switcher for Dynamic Views Help, listing only English",
   "private": true,
   "type": "module",
   "exports": {
@@ -8,18 +7,24 @@
     "./components": "./dist/index.js"
   },
   "peerDependencies": {
-    "preact": "^10.0.0",
+    "preact": "*",
     "esbuild": "*"
   },
   "quartz": {
     "name": "language-switcher",
     "displayName": "Language switcher",
     "category": "component",
+    "version": "1.0.0",
     "quartzVersion": ">=5.0.0",
+    "dependencies": [],
+    "defaultOrder": 50,
+    "defaultEnabled": true,
+    "defaultOptions": {},
     "components": {
       "LanguageSwitcher": {
         "displayName": "Language switcher",
-        "defaultPosition": "right"
+        "defaultPosition": "right",
+        "defaultPriority": 4
       }
     }
   }

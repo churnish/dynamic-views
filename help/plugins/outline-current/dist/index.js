@@ -6,26 +6,75 @@ const OutlineCurrent = () => null;
 
 // Runs in the browser, so it uses nothing from this module.
 function markOutlineCurrent() {
-  // The outline entry for the section being read: the last heading that has reached the top of the window, as on Help, or the first heading before any has. 1px of slack covers a heading an outline click scrolled exactly to the top. Quartz's own .in-view marks every section that has been on screen and keeps them, so it cannot say which one is being read. Bound once; it reads the current page's headings on every update.
+  // The outline entry for the section being read: the last heading the outline lists that has reached the reading line, as on Help, or the first such heading before any has. Headings the outline leaves out (an h4 under a listed h3) never take over from the entry above them. Quartz's own .in-view marks every section that has been on screen and keeps them, so it cannot say which one is being read. Bound once; the page's outline is read again on every nav.
+  let headings = [];
+  let linksById = new Map();
+  let currentId = null;
+  // The reading line: where a jump leaves a heading (its scroll-margin-top, 11px in help/custom.css, plus the page's scroll-padding-top), plus 1px of slack, so the heading an outline click jumps to counts as reached. Read again after a resize, which can change either value.
+  let line = 1;
+  let lineStale = true;
+  const readLine = () => {
+    lineStale = false;
+    if (headings.length === 0) return;
+    const margin =
+      parseFloat(getComputedStyle(headings[0]).scrollMarginTop) || 0;
+    // A root without scroll padding reports auto
+    const padding =
+      parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) ||
+      0;
+    line = margin + padding + 1;
+  };
+  const setCurrent = (id) => {
+    if (id === currentId) return;
+    for (const link of linksById.get(currentId) ?? [])
+      link.classList.remove('is-current');
+    for (const link of linksById.get(id) ?? [])
+      link.classList.add('is-current');
+    currentId = id;
+  };
+  const readOutline = () => {
+    linksById = new Map();
+    for (const link of document.querySelectorAll('.toc-content a[data-for]')) {
+      link.classList.remove('is-current');
+      const links = linksById.get(link.dataset.for) ?? [];
+      links.push(link);
+      linksById.set(link.dataset.for, links);
+    }
+    headings = [
+      ...document.querySelectorAll('article :is(h2, h3, h4, h5, h6)[id]'),
+    ].filter((heading) => linksById.has(heading.id));
+    currentId = null;
+    lineStale = true;
+  };
   let frame = 0;
   function markCurrentSection() {
     frame = 0;
-    const headings = [
-      ...document.querySelectorAll('article :is(h2, h3, h4, h5, h6)[id]'),
-    ];
-    const line = 1;
+    if (lineStale) readLine();
     let current = headings[0];
-    for (const heading of headings)
-      if (heading.getBoundingClientRect().top <= line) current = heading;
-    for (const link of document.querySelectorAll('.toc-content a[data-for]'))
-      link.classList.toggle('is-current', link.dataset.for === current?.id);
+    for (const heading of headings) {
+      // Headings come in page order, so the first one below the line ends the search
+      if (heading.getBoundingClientRect().top > line) break;
+      current = heading;
+    }
+    setCurrent(current?.id ?? null);
   }
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(markCurrentSection);
   };
   window.addEventListener('scroll', schedule, { passive: true });
-  window.addEventListener('resize', schedule, { passive: true });
-  document.addEventListener('nav', schedule);
+  window.addEventListener(
+    'resize',
+    () => {
+      lineStale = true;
+      schedule();
+    },
+    { passive: true }
+  );
+  // Quartz fires nav on the first load too
+  document.addEventListener('nav', () => {
+    readOutline();
+    schedule();
+  });
 
   // The heading an outline entry or a same-page link jumps to flashes yellow for 3s, as on Help; help/custom.css draws the flash. A second click moves the flash to its own heading and restarts the 3s.
   const FLASH_CLASS = 'help-heading-flash';
