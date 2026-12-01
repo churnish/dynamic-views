@@ -270,9 +270,8 @@ plugins:
       group: sidebar-controls
   # Our own local plugin (help/plugins/language-switcher), left of the theme switch at the top of the right sidebar, where Obsidian Help puts its language menu. The path resolves from the Quartz checkout's working directory, so help.yml checks this repo out as dynamic-views/, beside quartz/, as it sits locally.
   # Off while the help pages exist only in English; kept, with its styles in help/custom.css, for when they're translated into more languages: turning this back on restores the menu as it was.
-  # TEMP: on for a look; set back to false when done
   - source: "../dynamic-views/help/plugins/language-switcher"
-    enabled: true
+    enabled: false
     layout:
       position: right
       priority: 4
