@@ -428,7 +428,7 @@ describe('createFullScreenController', () => {
       controller.showBarsUI();
     }
 
-    /** Obsidian writes the soft keyboard's height on the document element at keyboardWillShow and keyboardWillHide. */
+    /** Obsidian sets the soft keyboard's height on the document element as the keyboard opens and clears it as it closes. */
     function setKeyboardHeight(height: number): void {
       document.documentElement.style.setProperty(
         '--keyboard-height',
