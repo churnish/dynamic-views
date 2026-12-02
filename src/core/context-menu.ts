@@ -45,10 +45,7 @@ function getFilename(path: string): string {
   return filename;
 }
 
-/**
- * Show a file context menu at the mouse event location
- * Matches vanilla Obsidian file explorer menu structure
- */
+/** Shows a card's file menu at the event. Its items, their order and the phone file name label must always match the card menu of Obsidian's own Bases Cards view, in native menus (Native interface on) and HTML menus alike; each deliberate difference is commented where it is made. */
 export function showFileContextMenu(
   e: MouseEvent,
   app: App,
