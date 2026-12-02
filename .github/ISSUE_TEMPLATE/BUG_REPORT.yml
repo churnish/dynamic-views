@@ -1,5 +1,5 @@
 name: Bug report
-description: Report something that is not working as expected in the Dynamic Views plugin
+description: Report something that is not working as expected in Dynamic Views
 type: Bug
 labels:
   - '⚪️ Pending'
