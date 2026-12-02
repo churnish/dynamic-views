@@ -1,0 +1,7 @@
+contact_links:
+  - name: Need help with Dynamic Views?
+    url: https://churnish.github.io/dynamic-views/
+    about: Read Dynamic Views Help
+  - name: Have a question about Dynamic Views?
+    url: https://github.com/churnish/dynamic-views/discussions
+    about: Ask in Discussions
