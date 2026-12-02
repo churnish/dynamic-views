@@ -789,7 +789,7 @@ export function setUpImageViewer() {
       if (stage.exiting) return;
       // A zoom animation still running lands first, so the wheel starts from where it was headed
       tween.finishNow();
-      // A trackpad pinch arrives as a Ctrl wheel on every platform
+      // A desktop trackpad pinch arrives as a Ctrl wheel
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const zoom = limitZoom(stage.zoom + wheelZoomChange(e.deltaY, e.deltaMode, IS_MACOS));

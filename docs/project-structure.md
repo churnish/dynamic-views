@@ -37,8 +37,7 @@ dynamic-views/
 │   ├── patch-quartz.sh               # Applies the site to an untouched Quartz checkout: copies custom.css in, rewrites plugin strings, hooks the graph into graph-look, adds the local graph's Expand button, draws the tab icon; every rewrite must find its text exactly once
 │   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: installs the local plugins' extra packages (refractor, remark-math), restores the checkout's untouched files, then runs patch-quartz.sh
 │   ├── publish-theme.md              # Log of how the site recreates Obsidian Help's Publish look on Quartz: every change to Quartz's defaults and what it looks like now (developer file, not published)
-│   ├── quartz.config.yaml            # Quartz site settings
-│   └── tests/                        # The site's tests (node:test, `npm run test:help`, help.yml): one file per local plugin, support.js (the shared harness: plugin and Quartz package imports, jsdom windows, scratch Quartz copies), quartz.test.js (patch-quartz.sh on the pinned release, then a full build checked page by page)
+│   └── quartz.config.yaml            # Quartz site settings
 ├── screenshots/                      # README screenshots
 │   ├── process-screenshots.py        # Crops, resizes and compresses screenshots for the README (with Obsidian Help's shadow baked in) and the help pages
 │   └── README.md                     # How the screenshots are captured and processed
