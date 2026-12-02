@@ -1,3 +1,4 @@
+blank_issues_enabled: false
 contact_links:
   - name: Need help with Dynamic Views?
     url: https://churnish.github.io/dynamic-views/
