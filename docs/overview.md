@@ -97,7 +97,7 @@ updated: 2026-11-23
 - Per-view settings resolve through three layers: hardcoded defaults, an optional saved template (per view type), and per-view runtime config.
 - Only non-default values are persisted (sparse storage). Stale keys from older plugin versions are cleaned up automatically.
 - See [arch/settings-resolution.md](arch/settings-resolution.md) for the full resolution chain, type coercion rules, and invariants.
-- Plugin-level and display settings are configured in the plugin's own settings tab ([plugin-settings.ts](../src/plugin-settings.ts)), organized into pages (Text, Images, Cards and view, Date and time, Other) — see [config-reactivity.md](arch/config-reactivity.md#plugin-settings-reactivity) for how a change there reaches the page and card rendering.
+- Plugin-level and display settings are configured in the plugin's own settings tab ([plugin-settings.ts](../src/plugin-settings.ts)), organized into pages (Text, Images, Date and time, Other) — see [config-reactivity.md](arch/config-reactivity.md#plugin-settings-reactivity) for how a change there reaches the page and card rendering.
 
 ## Testing
 
