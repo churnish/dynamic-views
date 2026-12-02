@@ -13,12 +13,6 @@ body:
           required: true
         - label: I have updated to the latest versions of Obsidian, Obsidian installer, and Dynamic Views
           required: true
-  - type: markdown
-    attributes:
-      value: '&#8203;'
-  - type: markdown
-    attributes:
-      value: '## Required'
   - type: textarea
     id: use-case
     attributes:
@@ -35,16 +29,10 @@ body:
       placeholder: Describe solution here...
     validations:
       required: true
-  - type: markdown
-    attributes:
-      value: '&#8203;'
-  - type: markdown
-    attributes:
-      value: '## Optional'
   - type: textarea
     id: workaround
     attributes:
-      label: Current workaround
+      label: Current workaround (optional)
       description: If you're using any workarounds, it might be helpful to us to get some inspiration.
       placeholder: Describe workaround here...
     validations:
@@ -52,7 +40,7 @@ body:
   - type: textarea
     id: additional-info
     attributes:
-      label: Additional information
+      label: Additional information (optional)
       description: Provide any additional information that you think would be helpful to understand your suggestion.
       placeholder: Add additional information here...
     validations:
@@ -60,7 +48,7 @@ body:
   - type: textarea
     id: debug-info
     attributes:
-      label: Debug information
+      label: Debug information (optional)
       description: |-
         To share your Obsidian debug info:
 

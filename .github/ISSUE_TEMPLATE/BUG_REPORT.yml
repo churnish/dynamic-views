@@ -15,12 +15,6 @@ body:
           required: true
         - label: I can reproduce the issue in the sandbox vault, or after disabling all other third-party plugins and CSS snippets, switching to default theme, then restarting Obsidian
           required: false
-  - type: markdown
-    attributes:
-      value: '&#8203;'
-  - type: markdown
-    attributes:
-      value: '## Required'
   - type: textarea
     id: steps-to-reproduce
     attributes:
@@ -61,16 +55,10 @@ body:
       render: text
     validations:
       required: true
-  - type: markdown
-    attributes:
-      value: '&#8203;'
-  - type: markdown
-    attributes:
-      value: '## Optional'
   - type: textarea
     id: additional-info
     attributes:
-      label: Additional information
+      label: Additional information (optional)
       description: Provide any additional information that you think might be helpful in solving the issue.
       placeholder: Add additional information here...
     validations:
@@ -78,7 +66,7 @@ body:
   - type: textarea
     id: console-logs
     attributes:
-      label: Console logs
+      label: Console logs (optional)
       description: |-
         To share console logs:
 
@@ -94,7 +82,7 @@ body:
   - type: textarea
     id: plugin-settings
     attributes:
-      label: Plugin settings
+      label: Plugin settings (optional)
       description: |-
         To share your plugin settings:
 
