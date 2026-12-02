@@ -155,8 +155,8 @@ export async function extractImageEmbeds(
     )
   );
 
-  // Code and comment regions: an embed inside either one never renders, so it is
-  // not a card image
+  // Code, block math and comment regions: an embed inside any of them never
+  // renders, so it is not a card image
   const scan = scanOpaque(content);
 
   // Collect all embeds with positions

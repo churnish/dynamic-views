@@ -311,10 +311,8 @@ image: https://example.com/cover.png
         expect(result).toContain('https://example.com/cover.png');
       });
 
-      it('should extract embeds from unclosed fenced block (non-CommonMark)', async () => {
-        // Per CommonMark, unclosed fenced blocks extend to EOF
-        // Current implementation: unclosed fence = not a fence, embed extracted
-        // This test documents current behavior (not CommonMark compliant)
+      it('should not extract embeds after an unclosed fence', async () => {
+        // An unclosed fence hides everything after it
         const mockImageFile = { extension: 'jpg' } as TFile;
         mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`
 \`\`\`
@@ -328,13 +326,11 @@ image: https://example.com/cover.png
 
         const result = await extractUrls(mockFile, mockApp);
 
-        // Current behavior: embed IS extracted (block never closed)
-        // Note: This differs from CommonMark which treats unclosed fences as code to EOF
-        expect(result).toContain('app://local/image.jpg');
+        expect(result).toEqual([]);
       });
 
-      it('should NOT close fence with mismatched length', async () => {
-        // 3 backticks cannot be closed by 4 backticks
+      it('should close a fence with a longer closer', async () => {
+        // A closer run at least as long as the opener's closes it
         mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`
 \`\`\`
 ![[inside.jpg]]
@@ -353,11 +349,7 @@ image: https://example.com/cover.png
 
         const result = await extractUrls(mockFile, mockApp);
 
-        // Both embeds extracted since fence never properly closed
-        expect(result).toEqual([
-          'app://local/inside.jpg',
-          'app://local/outside.jpg',
-        ]);
+        expect(result).toEqual(['app://local/outside.jpg']);
       });
 
       it('should NOT close fence when closing line has trailing content', async () => {

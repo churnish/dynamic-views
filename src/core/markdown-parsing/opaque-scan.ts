@@ -1,7 +1,7 @@
 /**
- * Positional scanning of Markdown source for regions whose contents must not be
- * treated as ordinary syntax — code (fenced, indented, inline) and comments.
- * Those regions are "opaque": syntax written inside one is literal text.
+ * Positional scanning of Markdown source for regions whose contents must not be treated as ordinary syntax — code (fenced, indented, inline), block math, and comments (block and inline). Those regions are "opaque": syntax written inside one is literal text.
+ *
+ * Block regions come from `findHiddenBlocks` in `blocks.ts`; this module adds inline code spans and inline comments on top of them.
  *
  * Both the card image extractor and the text preview stripper need the same
  * answer to "is this position inside a comment?". A positional scan and regexes
@@ -9,28 +9,14 @@
  * indented code. One implementation, one answer.
  */
 
-/** A half-open span of the source: `start` inclusive, `end` exclusive. */
-interface TextRange {
-  start: number;
-  end: number;
-}
-
-/**
- * Extended range for fenced code blocks with cardlink detection and content.
- */
-interface FencedCodeBlock extends TextRange {
-  isCardlink: boolean;
-  content: string;
-}
-
-/**
- * Line metadata for efficient multi-pass processing.
- */
-interface LineInfo {
-  text: string;
-  start: number;
-  end: number;
-}
+import {
+  COMMENT_DELIMITERS,
+  INLINE_CODE_REGEX,
+  findHiddenBlocks,
+  findInlineSearchEnd,
+  type HiddenBlocks,
+  type TextRange,
+} from './blocks';
 
 /** A cardlink fence whose body an Auto Card Link `image:` field can be read from. */
 export interface CardlinkBlock {
@@ -45,182 +31,41 @@ export interface CardlinkBlock {
  * query, and most notes need only a subset of the passes.
  */
 export interface OpaqueScan {
-  /** Whether the position sits inside code or a comment. */
+  /** Whether the position sits inside code, block math or a comment. */
   isOpaque(position: number): boolean;
   /** The content with every comment range cut out. */
   cutComments(): string;
+  /** The content with every hidden block (fenced, indented, math, block comment) replaced by one empty line. */
+  cutBlocks(): string;
   /** Cardlink fences that are not themselves commented out. */
   cardlinkBlocks: CardlinkBlock[];
 }
 
 /**
- * Parse content into line metadata array (split once, reuse everywhere).
- */
-function parseLines(content: string): LineInfo[] {
-  const lines: LineInfo[] = [];
-  let position = 0;
-
-  for (const text of content.split('\n')) {
-    const start = position;
-    const end = position + text.length;
-    lines.push({ text, start, end });
-    position = end + 1; // +1 for newline
-  }
-
-  return lines;
-}
-
-/**
- * Find all fenced code block ranges in content.
- * Handles both ``` and ~~~ fences with matching lengths.
- */
-function findFencedCodeBlocks(
-  content: string,
-  lines: LineInfo[]
-): FencedCodeBlock[] {
-  const blocks: FencedCodeBlock[] = [];
-  let currentBlock: {
-    start: number;
-    fenceChar: string;
-    fenceLength: number;
-    isCardlink: boolean;
-    contentStart: number;
-  } | null = null;
-
-  for (const line of lines) {
-    // Check for fence (3+ backticks or tildes at line start)
-    // Per CommonMark, info string can contain any characters after the fence
-    const fenceMatch = line.text.match(/^(\s*)([`~]{3,})(.*)$/);
-
-    if (fenceMatch) {
-      const fenceChar = fenceMatch[2][0];
-      const fenceLength = fenceMatch[2].length;
-      // Extract first word of info string as language (e.g., "python" from "python {.class}")
-      const infoString = fenceMatch[3]?.trim() || '';
-      const language = infoString.split(/\s+/)[0]?.toLowerCase() || '';
-
-      if (!currentBlock) {
-        // Opening fence
-        currentBlock = {
-          start: line.start,
-          fenceChar,
-          fenceLength,
-          isCardlink: language === 'cardlink' || language === 'embed',
-          contentStart: line.end + 1,
-        };
-      } else if (
-        fenceChar === currentBlock.fenceChar &&
-        fenceLength === currentBlock.fenceLength &&
-        infoString === '' // Per CommonMark, closing fence must have no content
-      ) {
-        // Matching closing fence
-        blocks.push({
-          start: currentBlock.start,
-          end: line.end + 1,
-          isCardlink: currentBlock.isCardlink,
-          content: content.slice(currentBlock.contentStart, line.start),
-        });
-        currentBlock = null;
-      }
-    }
-  }
-
-  return blocks;
-}
-
-/**
- * Find all indented code block ranges.
- * Per CommonMark: indented code requires a preceding blank line.
- * Excludes lines inside fenced code blocks.
- */
-function findIndentedCodeBlocks(
-  lines: LineInfo[],
-  fencedBlocks: FencedCodeBlock[]
-): TextRange[] {
-  const ranges: TextRange[] = [];
-  let blockStart: number | null = null;
-  let blockEnd = 0;
-  let prevLineBlank = true; // Treat start of content as preceded by blank
-
-  for (const line of lines) {
-    // Skip lines inside fenced code blocks
-    if (fencedBlocks.some((b) => line.start >= b.start && line.end < b.end)) {
-      // Reset indented block tracking when entering fenced block
-      if (blockStart !== null) {
-        ranges.push({ start: blockStart, end: blockEnd });
-        blockStart = null;
-      }
-      prevLineBlank = false;
-      continue;
-    }
-
-    const isEmpty = line.text.trim() === '';
-    const isIndented = /^(\t| {4})/.test(line.text);
-
-    if (isIndented) {
-      // Only start new indented block if preceded by blank line
-      if (blockStart === null && prevLineBlank) {
-        blockStart = line.start;
-      }
-      // Extend existing block (blank lines within block are ok)
-      if (blockStart !== null) {
-        blockEnd = line.end + 1;
-      }
-    } else if (!isEmpty) {
-      // Non-empty, non-indented line ends the block
-      if (blockStart !== null) {
-        ranges.push({ start: blockStart, end: blockEnd });
-        blockStart = null;
-      }
-    }
-    // Empty lines: don't end block, but allow next indented line to continue it
-
-    prevLineBlank = isEmpty;
-  }
-
-  // Handle block at end of content
-  if (blockStart !== null) {
-    ranges.push({ start: blockStart, end: blockEnd });
-  }
-
-  return ranges;
-}
-
-/**
- * Match inline code: `` `...` ``, capturing the span's literal text.
- *
- * Deliberately line-bounded, which is stricter than Obsidian. A real code span
- * does cross a soft line break — `` `a\nb` `` renders as one `<code>` element —
- * but it cannot cross a *block* boundary, and modeling where blocks begin is a
- * far larger job than this buys. Line-bounded fails safe: the worst case is a
- * multi-line span whose backticks stay visible, whereas allowing line breaks
- * lets one unpaired backtick swallow the headings, lists, and tables after it.
- *
- * Module-level to avoid recreation on each call, and shared so the extractor and
- * the preview stripper classify inline code identically.
- */
-export const INLINE_CODE_REGEX = /`([^`\n]+)`/g;
-
-/**
  * Find all inline code ranges (single backticks).
- * Excludes ranges inside fenced code blocks.
+ * Excludes spans starting inside any hidden block.
  */
 function findInlineCodeRanges(
   content: string,
-  fencedBlocks: FencedCodeBlock[]
+  blockRanges: TextRange[]
 ): TextRange[] {
   const ranges: TextRange[] = [];
   // Reset regex lastIndex (global flag maintains state across calls)
   INLINE_CODE_REGEX.lastIndex = 0;
+  let blockIndex = 0;
 
   for (const match of content.matchAll(INLINE_CODE_REGEX)) {
     const start = match.index;
     const end = start + match[0].length;
-    // Exclude if inside any fenced block (including cardlink)
-    const insideFenced = fencedBlocks.some(
-      (b) => start >= b.start && start < b.end
-    );
-    if (!insideFenced) {
+    // Matches come in ascending order, so one cursor walks the blocks once
+    while (
+      blockIndex < blockRanges.length &&
+      blockRanges[blockIndex].end <= start
+    ) {
+      blockIndex++;
+    }
+    const block = blockRanges[blockIndex];
+    if (!block || start < block.start) {
       ranges.push({ start, end });
     }
   }
@@ -229,54 +74,30 @@ function findInlineCodeRanges(
 }
 
 /**
- * Check if a position falls inside any code range.
+ * Check if a position falls inside fenced code, indented code, block math or
+ * an inline code span.
  *
  * Cardlink blocks are deliberately not treated as code — see the two predicates
  * built in `scanOpaque`.
  */
-function isInsideCode(
+function isInsideOpaqueBlock(
   position: number,
-  fencedBlocks: FencedCodeBlock[],
-  indentedBlocks: TextRange[],
+  blocks: HiddenBlocks,
   inlineRanges: TextRange[]
 ): boolean {
   // Check fenced blocks (excluding cardlink blocks which we want to parse)
-  for (const block of fencedBlocks) {
+  for (const block of blocks.fenced) {
     if (!block.isCardlink && position >= block.start && position < block.end) {
       return true;
     }
   }
 
-  for (const range of indentedBlocks) {
-    if (position >= range.start && position < range.end) {
-      return true;
-    }
-  }
-
-  for (const range of inlineRanges) {
-    if (position >= range.start && position < range.end) {
-      return true;
-    }
-  }
-
-  return false;
+  return (
+    isInsideRange(position, blocks.indented) ||
+    isInsideRange(position, blocks.math) ||
+    isInsideRange(position, inlineRanges)
+  );
 }
-
-/**
- * Comment delimiters whose contents Obsidian hides in Reading view.
- *
- * Verified against Obsidian's renderer: embeds inside either form render
- * nothing, an unclosed *block* opener hides everything through the end of the
- * note, and a delimiter inside code is literal text.
- *
- * `closeChar` is the one character no closer can lack, so a line without it
- * cannot possibly close the comment on that line. That is what separates the two
- * forms — see `isBlockForm`.
- */
-const COMMENT_DELIMITERS = [
-  { open: '%%', close: '%%', closeChar: '%' },
-  { open: '<!--', close: '-->', closeChar: '>' },
-] as const;
 
 /**
  * Cheap test for whether content could contain a comment at all.
@@ -290,32 +111,11 @@ function hasCommentDelimiter(content: string): boolean {
 }
 
 /**
- * Whether an opener starts a *block* comment rather than an inline one.
+ * Find all inline comment ranges in content: comments whose opener is not at the start of a line's content, where it opens a block comment instead (see `blocks.ts`).
  *
- * Obsidian tokenizes the two forms separately, and they disagree about an
- * unclosed opener: an inline one is not a comment at all and renders literally,
- * while a block one hides everything after it. An opener is block form when it
- * begins its own line and nothing on the rest of that line could close it.
- */
-function isBlockForm(
-  content: string,
-  start: number,
-  open: string,
-  closeChar: string,
-  lineEnd: number
-): boolean {
-  const lineStart = content.lastIndexOf('\n', start - 1) + 1;
-  if (content.slice(lineStart, start).trim() !== '') return false;
-  return !content.slice(start + open.length, lineEnd).includes(closeChar);
-}
-
-/**
- * Find all comment ranges in content.
+ * Scanning is strictly left to right and each comment consumes its whole span, so the earliest opener wins and delimiters of the other kind nested inside it are just comment text. Openers inside code or any hidden block are literal, and skipping one resumes the scan immediately after it rather than consuming the delimiter.
  *
- * Scanning is strictly left to right and each comment consumes its whole span,
- * so the earliest opener wins and delimiters of the other kind nested inside it
- * are just comment text. Openers inside code are literal, and skipping one
- * resumes the scan immediately after it rather than consuming the delimiter.
+ * An inline `%%` closes on its own line. An inline `<!--` closes at the first later `-->` before a line that ends its paragraph (`isInlineSpanStopLine`), on its own line when that is a heading or callout title line, and before the next hidden block, so the extractor agrees with the preview, which cuts blocks first. With no closer, an opener stays literal.
  *
  * Closers are deliberately not code-aware. Verified against Obsidian's renderer:
  * ``Alpha %% hidden `%%` still hidden %% Beta`` renders as
@@ -328,24 +128,26 @@ function isBlockForm(
  * hides slightly more text. The failure direction is safe — content is hidden,
  * never revealed — and doubly-nested openers do not occur in practice.
  *
+ * @param blockRanges - Every hidden block, ascending, as `HiddenBlocks.all`
  * @param isInCode - Predicate telling whether a position sits inside code
  * @returns Ranges with exclusive `end`, in ascending order, non-overlapping
  */
-function findCommentRanges(
+function findInlineCommentRanges(
   content: string,
+  blockRanges: TextRange[],
   isInCode: (position: number) => boolean
 ): TextRange[] {
   const ranges: TextRange[] = [];
   let cursor = 0;
+  let blockIndex = 0;
+  // First `-->` at or after the last search start; Infinity when none remains
+  let nextHtmlCloser = -1;
+  // A failed `-->` search fails for every later opener before where it stopped, so those skip it: one search per opener is quadratic on a note of unclosed openers
+  let htmlSearchFailedBefore = 0;
 
   while (cursor < content.length) {
     // Earliest opener at or after the cursor wins, so nesting can't be straddled
-    let opener: {
-      start: number;
-      open: string;
-      close: string;
-      closeChar: string;
-    } | null = null;
+    let opener: { start: number; open: string; close: string } | null = null;
     for (const delimiter of COMMENT_DELIMITERS) {
       const start = content.indexOf(delimiter.open, cursor);
       if (start !== -1 && (!opener || start < opener.start)) {
@@ -353,6 +155,18 @@ function findCommentRanges(
       }
     }
     if (!opener) break;
+
+    while (
+      blockIndex < blockRanges.length &&
+      blockRanges[blockIndex].end <= opener.start
+    ) {
+      blockIndex++;
+    }
+    const nextBlock = blockRanges[blockIndex];
+    if (nextBlock && nextBlock.start <= opener.start) {
+      cursor = nextBlock.end;
+      continue;
+    }
 
     const contentStart = opener.start + opener.open.length;
     if (isInCode(opener.start)) {
@@ -362,9 +176,8 @@ function findCommentRanges(
 
     // CommonMark's degenerate empty comments `<!-->` and `<!--->`, whose closing
     // `>` overlaps the opener's own characters and so is unreachable by the close
-    // search below. Without this they read as unclosed and hide the rest of the
-    // note, while the four-dash `<!---->` works — an inconsistency, not a rule.
-    // Checked before the form split because they always close on their own line.
+    // search below. Without this they read as unclosed and stay literal, while
+    // the four-dash `<!---->` works — an inconsistency, not a rule.
     const degenerate =
       opener.open === '<!--' && /^-?>/.exec(content.slice(contentStart));
     if (degenerate) {
@@ -374,21 +187,12 @@ function findCommentRanges(
       continue;
     }
 
+    const lineStart = content.lastIndexOf('\n', opener.start - 1) + 1;
     const newlineIndex = content.indexOf('\n', opener.start);
     const lineEnd = newlineIndex === -1 ? content.length : newlineIndex;
-    const closeIndex = content.indexOf(opener.close, contentStart);
 
-    if (
-      !isBlockForm(
-        content,
-        opener.start,
-        opener.open,
-        opener.closeChar,
-        lineEnd
-      )
-    ) {
-      // Inline form: an opener with no closer on its own line is not a comment,
-      // so resume after it rather than consuming the rest of the note
+    if (opener.open === '%%') {
+      const closeIndex = content.indexOf(opener.close, contentStart);
       if (closeIndex === -1 || closeIndex >= lineEnd) {
         cursor = contentStart;
         continue;
@@ -399,12 +203,34 @@ function findCommentRanges(
       continue;
     }
 
-    // Block form: the closer may be anywhere, and an unclosed one swallows the
-    // remainder of the note
-    const end =
-      closeIndex === -1 ? content.length : closeIndex + opener.close.length;
-    ranges.push({ start: opener.start, end });
-    cursor = end;
+    if (opener.start < htmlSearchFailedBefore) {
+      cursor = contentStart;
+      continue;
+    }
+    if (nextHtmlCloser < contentStart) {
+      const found = content.indexOf(opener.close, contentStart);
+      nextHtmlCloser = found === -1 ? Infinity : found;
+    }
+    const closeEnd = nextHtmlCloser + opener.close.length;
+    const blockStart = nextBlock ? nextBlock.start : content.length;
+    if (closeEnd > blockStart) {
+      htmlSearchFailedBefore = blockStart;
+      cursor = contentStart;
+      continue;
+    }
+    const searchEnd = findInlineSearchEnd(
+      content,
+      lineStart,
+      lineEnd,
+      closeEnd
+    );
+    if (searchEnd < closeEnd) {
+      htmlSearchFailedBefore = searchEnd;
+      cursor = contentStart;
+      continue;
+    }
+    ranges.push({ start: opener.start, end: closeEnd });
+    cursor = closeEnd;
   }
 
   return ranges;
@@ -416,19 +242,30 @@ function isInsideRange(position: number, ranges: TextRange[]): boolean {
 }
 
 /**
- * Cut every range out of the content.
- * Ranges must be ascending and non-overlapping, as `findCommentRanges` returns.
+ * Replace every range in the content.
+ * Ranges must be ascending and non-overlapping, as both range finders return.
  */
-function removeRanges(content: string, ranges: TextRange[]): string {
+function replaceRanges(
+  content: string,
+  ranges: TextRange[],
+  replacement: string
+): string {
   if (ranges.length === 0) return content;
 
   let result = '';
   let cursor = 0;
   for (const range of ranges) {
-    result += content.slice(cursor, range.start);
+    result += content.slice(cursor, range.start) + replacement;
     cursor = range.end;
   }
   return result + content.slice(cursor);
+}
+
+/** Merge two ascending, mutually non-overlapping range lists into one. */
+function mergeByStart(first: TextRange[], second: TextRange[]): TextRange[] {
+  if (first.length === 0) return second;
+  if (second.length === 0) return first;
+  return [...first, ...second].sort((a, b) => a.start - b.start);
 }
 
 /**
@@ -440,20 +277,14 @@ function removeRanges(content: string, ranges: TextRange[]): string {
  * inline code detection.
  */
 export function scanOpaque(content: string): OpaqueScan {
-  let lines: LineInfo[] | null = null;
-  let fenced: FencedCodeBlock[] | null = null;
-  let indented: TextRange[] | null = null;
+  let blocks: HiddenBlocks | null = null;
   let inline: TextRange[] | null = null;
   let comments: TextRange[] | null = null;
   let cardlinks: CardlinkBlock[] | null = null;
 
-  const getLines = () => (lines ??= parseLines(content));
-  const getFenced = () =>
-    (fenced ??= findFencedCodeBlocks(content, getLines()));
-  const getIndented = () =>
-    (indented ??= findIndentedCodeBlocks(getLines(), getFenced()));
+  const getBlocks = () => (blocks ??= findHiddenBlocks(content));
   const getInline = () =>
-    (inline ??= findInlineCodeRanges(content, getFenced()));
+    (inline ??= findInlineCodeRanges(content, getBlocks().all));
 
   // Two code predicates that deliberately disagree about cardlink fences.
   //
@@ -468,28 +299,35 @@ export function scanOpaque(content: string): OpaqueScan {
   // as an opener would start a comment that never closes and hide every image
   // after it.
   const isInsideCodeLenient = (position: number) =>
-    isInsideCode(position, getFenced(), getIndented(), getInline());
+    isInsideOpaqueBlock(position, getBlocks(), getInline());
 
   const isInsideCodeStrict = (position: number) =>
     isInsideCodeLenient(position) ||
-    getFenced().some(
+    getBlocks().fenced.some(
       (b) => b.isCardlink && position >= b.start && position < b.end
     );
 
   const getComments = () =>
     (comments ??= hasCommentDelimiter(content)
-      ? findCommentRanges(content, isInsideCodeStrict)
+      ? mergeByStart(
+          getBlocks().comments,
+          findInlineCommentRanges(content, getBlocks().all, isInsideCodeStrict)
+        )
       : []);
 
   return {
     isOpaque: (position) =>
       isInsideCodeLenient(position) || isInsideRange(position, getComments()),
 
-    cutComments: () => removeRanges(content, getComments()),
+    cutComments: () => replaceRanges(content, getComments(), ''),
+
+    cutBlocks: () => replaceRanges(content, getBlocks().all, '\n'),
 
     get cardlinkBlocks() {
-      return (cardlinks ??= getFenced()
-        .filter((b) => b.isCardlink && !isInsideRange(b.start, getComments()))
+      return (cardlinks ??= getBlocks()
+        .fenced.filter(
+          (b) => b.isCardlink && !isInsideRange(b.start, getComments())
+        )
         .map((b) => ({ start: b.start, content: b.content })));
     },
   };

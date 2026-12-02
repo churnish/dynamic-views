@@ -183,7 +183,7 @@ Triggered when file **content** changed (mtime differs) or a shown formula resul
 
 #### Image change detection
 
-When `hasImageChanged(oldCard, newCard)` returns `true`, the card cannot be surgically updated — the image DOM subtree (cover wrapper, multi-image cover, aspect ratio, fade-in) is too complex. Instead:
+When `hasImageChanged(oldCard, newCard)` returns `true`, the card cannot be surgically updated — the image DOM subtree (cover wrapper, multi-image cover, aspect ratio, load state) is too complex. Instead:
 
 1. Clean up old card: `handle.cleanup()`, `abortCardRerenderControllers(cardEl)`, unobserve from ResizeObserver, remove element.
 2. Re-render card at correct DOM position, update VirtualItem element reference, observe with ResizeObserver.
@@ -745,11 +745,11 @@ Guards 3 and 4 are the wait rule: `consumePendingDataUpdate()` (`CardViewShared`
 
 ### Image-load handling
 
-> For the full image loading pipeline, dedup caching, and fade-in pattern, see [image-loading.md](image-loading.md).
+> For the full image loading pipeline, dedup caching, and when a card picture shows, see [image-loading.md](image-loading.md).
 
 - **No coalescing needed** — grid cards have natural height (`height: auto`). When images load, CSS Grid auto-reflows rows without JavaScript intervention.
 - **Row equalize on layout requests**: an image load or failure, and the unpark pass's `'picture-unpark'`, reach `updateLayoutRef`, which runs `scheduleRowEqualize()`: one `equalizeRowHeights()` next frame, deferred rather than dropped while a mount remeasure, a batch or momentum holds it. A taller image landing in an already-equalized row resizes no card, so the card observer alone would never re-equalize it.
-- **Cover fade-in**: a full render over cards already on screen marks the container `dynamic-views-redraw-no-fade` (`REDRAW_NO_FADE_CLASS`, set by `skipImageFadeForRedraw()`) so cached pictures show at once; it lifts the class two frames later. See `image-loading.md`.
+- **No fade**: a card picture shows the moment it loads, a memory-cached one in the render task itself, so a full render over cards already on screen shows its pictures with their rebuilt cards. See [image-loading.md](image-loading.md#handleimageload).
 
 ## CSS positioning model
 

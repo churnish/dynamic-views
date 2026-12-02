@@ -264,10 +264,7 @@ describe('opaque-scan', () => {
     });
 
     it('should agree on an opener inside an indented fenced block', async () => {
-      // A fence inside a list item is indented on both sides. A `removeCodeBlocks`
-      // that required a flush-left closer would leave the block open and leak its
-      // body into the preview while the extractor hid it — the one shape where
-      // the two consumers would disagree outright
+      // A fence inside a list item has an indented closer too: a scan that missed it would leave the block open and hide the region after it
       expect(
         await verdicts(
           ['- item:', '', '    ```js', '    %%', '    ```', '', REGION].join(
@@ -295,6 +292,49 @@ describe('opaque-scan', () => {
 
     it('should agree on a degenerate empty HTML comment', async () => {
       expect(await verdicts(`Intro <!--> ${REGION}`)).toEqual(KEPT);
+    });
+
+    it('should agree on a region inside block math', async () => {
+      expect(await verdicts(`Intro\n$$\n${REGION}\n$$\nTail`)).toEqual(HIDDEN);
+    });
+
+    it('should agree on a region after an unclosed fence', async () => {
+      expect(await verdicts(`Intro\n\`\`\`\ncode\n\n${REGION}`)).toEqual(
+        HIDDEN
+      );
+    });
+
+    it('should agree on a region inside a fence in a quote', async () => {
+      expect(await verdicts(`> \`\`\`\n> ${REGION}\n> \`\`\`\n\nTail`)).toEqual(
+        HIDDEN
+      );
+    });
+
+    it('should agree on a fence opener inside a block comment', async () => {
+      expect(await verdicts(`%%\n\`\`\`\n%%\n\n${REGION}`)).toEqual(KEPT);
+    });
+
+    it('should agree on a closed block comment in a quote', async () => {
+      expect(await verdicts(`> %%\n> ${REGION}\n> %%\n\nTail`)).toEqual(HIDDEN);
+    });
+
+    it('should agree on a fence opened after a list marker', async () => {
+      expect(
+        await verdicts(`1. \`\`\`bash\n   x\n   \`\`\`\n2. y\n\n${REGION}`)
+      ).toEqual(KEPT);
+    });
+
+    it('should agree on an inline HTML comment spanning two lines of a paragraph', async () => {
+      expect(await verdicts(`Intro <!-- a\n${REGION} --> tail`)).toEqual(
+        HIDDEN
+      );
+    });
+
+    it('should agree on an inline HTML comment interrupted by block math', async () => {
+      // The `-->` search stops at the math block, so the opener stays literal
+      expect(
+        await verdicts(`para <!-- x\n$$\nm\n$$\n${REGION} --> tail`)
+      ).toEqual(KEPT);
     });
   });
 });

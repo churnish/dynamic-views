@@ -193,7 +193,7 @@ Last-to-First wrap reversal: exit-right + enter-right (reversed direction to sig
 
 ### CSS animations
 
-All four keyframes use `--dynamic-views-anim-duration-moderate` (plugin-derived variable, set to `var(--anim-duration-moderate, 300ms)` in [_variables.scss](../../styles/_variables.scss)) with `ease` timing and `forwards` fill mode. For timeout synchronization, the renderer reads the Obsidian variable `--anim-duration-moderate` once per render (`animDurationFor()`), from the first multi-image surface that asks — or its document's body, for a card built detached — and passes it in as `animationDuration`, to the Slide navigator and the scrub surface's touch swipe alike. An unset or non-positive value is passed as `undefined`, and the navigator falls back to `FRAME_STEP_ANIMATION_MS` (300ms); both resolve to the same value.
+All four keyframes move only the transform: a frame slides in and out at full opacity, with no cross-fade, as Obsidian's own pictures in notes and in Cards view never fade in or out. They use `--dynamic-views-anim-duration-moderate` (plugin-derived variable, set to `var(--anim-duration-moderate, 300ms)` in [_variables.scss](../../styles/_variables.scss)) with `ease` timing and `forwards` fill mode. For timeout synchronization, the renderer reads the Obsidian variable `--anim-duration-moderate` once per render (`animDurationFor()`), from the first multi-image surface that asks — or its document's body, for a card built detached — and passes it in as `animationDuration`, to the Slide navigator and the scrub surface's touch swipe alike. An unset or non-positive value is passed as `undefined`, and the navigator falls back to `FRAME_STEP_ANIMATION_MS` (300ms); both resolve to the same value.
 
 ### Incoming frame decoding
 

@@ -2,7 +2,7 @@
 title: Config reactivity
 description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs (formula edits included), the drawn fold set the surgical collapse and expand record and the heading toggles that wait for a load, formula results that change with no edit, stale config guards, incremental update paths, plugin settings reactivity, the updates that wait for a batch or a pending full render, Masonry's relayout after a CSS change, why a view subscribes only once loaded, and the rebuild of views a plugin reload leaves stale.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # Config reactivity
 
@@ -268,7 +268,7 @@ Two derived flags control the update path:
 
 Triggered when settings changed, a formula changed, files were added/removed, or order changed. Clears all card DOM, rebuilds from scratch.
 
-A re-render over cards already drawn skips the image fade-in (`skipImageFadeForRedraw()`), so pictures already on screen stay visible through the rebuild — see [image-loading.md](image-loading.md#handleimageload).
+A re-render over cards already drawn shows each memory-cached picture in the render task that rebuilds its card, with no fade, so pictures already on screen stay visible through the rebuild — see [image-loading.md](image-loading.md#handleimageload).
 
 The content caches and the batch reset follow `settingsHashExcludingOrder`, not `settingsHash`: only a settings change beyond the property list drops `contentCache.textPreviews` and `.images` and, in a view scrolled past its first batch, resets `virtualItemCount` and `scrollTop` to 0 (skipped for a delete). A reorder that reaches the full render — forced, or sharing its update with another change — and a property shown or hidden rebuild the cards with both caches and the scroll kept. A formula change drops the caches alone.
 

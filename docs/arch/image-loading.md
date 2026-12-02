@@ -22,7 +22,8 @@ The image loading pipeline resolves property values and in-note embeds into rend
 | `src/core/image-extraction.ts` | In-note embed extraction (`extractImageEmbeds()`).                                          |
 | `src/core/youtube-preview.ts` | YouTube video ID parsing, rung selection, ladder URLs (build, recognize, next rung), the stand-in check, the missing-rung memo, and the image viewer's thumbnail probes and their memo. |
 | `src/core/youtube-step-down.ts` | The step-down every element given a ladder URL carries, the per-rung time limit, and the hidden-until-proven class (`dynamic-views-rung-pending`). |
-| `src/core/markdown-parsing/opaque-scan.ts` | Positions where Markdown syntax is literal — code and comments — plus cardlink block bodies. |
+| `src/core/markdown-parsing/blocks.ts` | Hidden block ranges (fenced and indented code, block math, block comments) and where an unclosed one ends, by quote and list item. |
+| `src/core/markdown-parsing/opaque-scan.ts` | Positions where Markdown syntax is literal — code, block math and comments — plus cardlink block bodies. |
 | `src/utils/image-release.ts`  | Strips `src`/`srcset` from a card's images as it unmounts, or after a grace delay once discarded. |
 | `src/bases/shared-renderer.ts` | Imperative image load handler setup.                                                         |
 
@@ -168,28 +169,32 @@ Parses file content to find image references not declared in properties.
 
 ### Opaque regions
 
-`src/core/markdown-parsing/opaque-scan.ts` answers a single question for both the extractor and the text preview stripper: does syntax at this position render at all? Regions where it does not are "opaque" — fenced code, indented code, inline code, and comments (`%%` and `<!-- -->`). Embeds inside one are skipped, because Obsidian renders nothing there.
+`src/core/markdown-parsing/opaque-scan.ts` answers a single question for both the extractor and the text preview stripper: does syntax at this position render at all? Regions where it does not are "opaque" — fenced code, indented code, block math, inline code, and comments (`%%` and `<!-- -->`, block and inline). Embeds inside one are skipped, because Obsidian renders nothing there.
+
+- **Block regions come from `findHiddenBlocks()` in `blocks.ts`**, which tracks quotes and list items: an unclosed fence or comment hides embeds to the end of its quote, list item or note.
+- **Accepted limitations**: inline math is not an opaque region for the extractor, so `a $$![[x.png]]$$ b` still yields the image; an embed after `-->` on its closing line is still extracted, though Obsidian shows that text raw.
 
 | Member | Used by | Purpose |
 | --- | --- | --- |
-| `isOpaque(position)` | `extractImageEmbeds()` | Skip a wikilink or Markdown embed found inside code or a comment |
+| `isOpaque(position)` | `extractImageEmbeds()` | Skip a wikilink or Markdown embed found inside code, block math or a comment |
+| `cutBlocks()` | `stripMarkdownSyntax()` | Replace each hidden block with an empty line, so text on either side never joins |
 | `cutComments()` | `stripMarkdownSyntax()` | Drop comment spans before Markdown patterns run |
 | `cardlinkBlocks` | `extractImageEmbeds()` | Cardlink fence bodies to read `image:` from, minus any that are commented out |
 
 Every pass is lazy and memoized — the scan runs per card, and most notes never need all of it.
 
-Two details are load-bearing:
+Three details are load-bearing:
 
 - **Cardlink fences are transparent to `isOpaque`, opaque to the comment scan.** The `image:` field is read from the block's own body by regex and never consults a position predicate, so transparency does not protect it — its only effect is that an `![[...]]` written in a cardlink body is extracted. The comment scan needs the opposite: a `%%` in a cardlink title or description is literal text, and reading it as an opener would start a comment that never closes and hide every image after it.
-- **Comments have an inline form and a block form.** An opener with text before it on its line must close on that same line, or it is not a comment and renders literally. An opener that starts its own line, with nothing on the rest of it that could close it, opens a block comment whose closer may be anywhere — unclosed, it hides the remainder of the note.
-- **Openers respect inline code, closers do not.** This is why `stripMarkdownSyntax()` cuts comments *before* it sets code spans aside: the scan must see the real backticks. Cutting a comment that ends inside a span leaves that span's opening backtick unpaired and visible, which is what the renderer does too.
+- **Comments have a block form and an inline form.** A `<!--` at the start of a line's content, or a `%%` there with no `%` later on its line, opens a block comment from `blocks.ts`: it closes at the first later closer, or unclosed ends with its quote, list item or note. Any other opener is inline: an inline `%%` closes on its own line, an inline `<!--` within its paragraph, and one with no closer renders literally.
+- **`stripMarkdownSyntax()` cuts in a fixed order.** Hidden blocks go first, on the raw text, while `>` prefixes still mark quotes. Escapes then become placeholders, and inline comments are cut before code spans are set aside: openers respect inline code but closers do not, so the scan must see the real backticks. Cutting a comment that ends inside a span leaves that span's opening backtick unpaired and visible, which is what Obsidian shows too. Inline math is cut next, before the `>` prefixes are stripped, so a change of quote depth still ends a closer search.
 
 ### Embed types
 
 | Type     | Pattern                        | Source                                  |
 | -------- | ------------------------------ | --------------------------------------- |
-| Wikilink | `![[path]]`, `![[path\|cap]]`  | Content outside code blocks             |
-| Markdown | `![alt](url)`, `![](url "t")`  | Content outside code blocks             |
+| Wikilink | `![[path]]`, `![[path\|cap]]`  | Content outside [opaque regions](#opaque-regions) |
+| Markdown | `![alt](url)`, `![](url "t")`  | Content outside [opaque regions](#opaque-regions) |
 | Cardlink | `image: url` in cardlink fence | Inside `cardlink`/`embed` fenced blocks |
 
 ### YouTube thumbnail extraction

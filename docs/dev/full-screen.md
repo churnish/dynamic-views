@@ -17,133 +17,65 @@ This document is a chronological research log. Sections reflect the order in whi
 
 ## Native behavior
 
-Observed behavior from Obsidian v1.12.7, verified empirically on Android Pixel 8a and iPhone 13.
+Runtime measurements of Obsidian's own Full screen, the Interface setting that hides the view header, navigation bar and status bar as a note scrolls. Taken by setting `scrollTop`, dispatching events, driving real input over adb, and reading computed styles, body classes and the Capacitor bridge. Measured on Android only; iOS is unmeasured.
+
+**Observed**: 2026-12-02, Obsidian 1.15.1, Pixel 8a, landscape 914×411 CSS px, DPR 2.625, Floating navigation on (`is-floating-nav`).
 
 ### Body classes
 
-| Class | Meaning | Scope |
-|---|---|---|
-| `is-floating-nav` | Floating nav setting enabled | Phone only |
-| `auto-full-screen` | Full screen appearance setting enabled | Phone only |
-| `is-hidden-nav` | Bars currently hidden | Both (works in Bases views) |
-
-Full screen only activates when `auto-full-screen` is present.
-
-### Hide/show mechanics
-
-- **Header** (`.view-header`): `transform: translateY()` upward + `opacity: 0`. Height: 44px + 47px safe-area = 91px.
-- **Navbar** (`.mobile-navbar`): `transform: translateY()` downward + `opacity: 0`. Height: 52px + 34px safe-area = 86px.
-- **Header transition**: `opacity 0.2s ease-in-out, transform 0.3s ease-in-out`.
-- **Navbar transition**: `opacity 0.2s ease-in-out, transform 0.3s ease-out`.
-
-### CSS variables
-
-| Variable | Value | Notes |
-|---|---|---|
-| `--safe-area-inset-top` | `47px` | Populated |
-| `--safe-area-inset-bottom` | `34px` | Populated |
-| `--header-height` | Empty | Not set by Obsidian |
-| `--mobile-navbar-height` | Empty | Not set by Obsidian |
-| `--view-bottom-spacing` | Empty | Not set by Obsidian |
-| `--view-top-spacing` | NOT adjusted when `is-hidden-nav` set | |
-
-### `is-hidden-nav` CSS rules
-
-- **Header**: uses `--view-header-height` + `--view-header-top-offset`.
-- **Navbar**: uses `--navbar-height` + `--navbar-bottom-offset`.
-- **Desktop**: opacity-only (CSS vars empty); full transform on mobile only.
-- `::after` hit area and fade mask adjustments on both.
-
-### Fade masks
-
-- **Top**: `-webkit-mask-image: var(--view-top-fade-mask)` on `.view-content`. Gradient: `linear-gradient(rgba(0,0,0, 0.25) 0%, #000 47px)`.
-- **Bottom**: `::after` pseudo-element on `.workspace-leaf-content`.
-
-### Floating nav CSS
-
-```css
-.is-phone.is-floating-nav,
-.is-phone.auto-full-screen {
-  --navbar-position: fixed;
-  --view-header-position: fixed;
-  --view-top-spacing: calc(safe-area + header + 8px);
-}
-```
-
-### Scroll behavior
-
-Full screen hides and shows the bars as a Markdown note scrolls. Scrolling a Bases view does not toggle them.
-
-**Observed behavior**:
-
-1. **Phone-only**: Only activates on phone, not tablet. Never toggles while the soft keyboard is up.
-2. **Top guard**: At the very top of a note, scrolling toggles nothing.
-3. **Small steps**: A scroll step of about 3px or less toggles nothing, however many such steps follow one another.
-4. **Direction**: Scrolling down hides the bars; scrolling up shows them.
-5. **Hide**: The `is-hidden-nav` body class appears and the system status bar hides.
-6. **Restore**: The `is-hidden-nav` body class goes and the system status bar returns.
-
-### Native tap shield
-
-Empirically verified on Android Pixel 8a, 2026-04-02.
-
-Native Obsidian does NOT reposition the header or add special classes for tap interception. The header stays at its natural CSS layout position — `transform` and `opacity` only affect visual rendering, not hit-testing.
-
-**Bars-hidden header state** (no inline styles, no special classes):
-
-| Property | Value |
+| Class | Meaning |
 |---|---|
-| `position` | `fixed` |
-| `top` | `0px` |
-| `margin-top` | `46.095px` (safe-area-inset-top) |
-| `height` | `44.38px` |
-| `transform` | `translateY(-90.095px)` (shifted fully off-screen) |
-| `opacity` | `0` |
-| `pointer-events` | `auto` (unchanged from bars-shown) |
-| `z-index` | `1` |
-| `min-height` | `0px` |
-| Visual rect | `top: -44, bottom: 0.4` (off-screen) |
+| `auto-full-screen` | Full screen is on |
+| `is-hidden-nav` | The bars are hidden |
 
-**Hit-testing**: Chromium hit-tests `position: fixed` elements against their pre-transform **layout box**, not the post-transform visual rect. Layout box: `top: 0` + `margin-top: 46px` + `height: 44px` = **y=0 through y=90**. `elementFromPoint` confirms: y=0–90 returns `.view-header`, y=91+ returns `.cm-line` (scroll content).
+- **Bases views**: scrolling a Bases view never sets `is-hidden-nav` and makes no status bar call.
 
-**Mechanism**: A `touchend` / `mousedown` on the header restores the bars. No repositioning, no min-height inflation, no z-index changes. The invisible header at its natural layout position IS the tap shield.
+### When the bars hide and show
 
-### Restore triggers
+- **Each step judged alone, no accumulation**: in Reading view with plain 21px lines, a single step of 2.5px down hides and 2.5px up shows; 2px does neither (about an eighth of a line). Twelve 10px steps in a row never hid where a single step had to reach 32px.
+- **Step size depends on the content**: where tall blocks (embeds, pictures) sit at the top, the step must be larger: 32px down to hide (31px no) and 27px up to show (26px no) in a note with embeds. Live Preview needed steps of 25–60px, and programmatic steps near that size gave inconsistent results.
+- **Top**: at `scrollTop` 0 the bars are never hidden; a jump from hidden to 2px or to 0 shows them.
+- **Soft keyboard up** (`--keyboard-height` 261px): no hide. The same steps hid once the keyboard closed.
 
-Native Obsidian restores bars on:
+### What brings the bars back
 
-- A tap or click anywhere in the window, whatever the scroll state
-- The soft keyboard closing
-- Switching tabs
-- Turning off the full screen setting
+- **Any `mousedown`** dispatched on the window or the scroller.
+- **Not** a `touchstart`, a touch `pointerdown` or a `click` alone.
+- **An active tab change**.
+- **Opening the left sidebar drawer** (`app.workspace.leftSplit.expand()`), with no touch inside it.
+- **The hidden header still catches taps**: `elementFromPoint` at y=20 hits `.view-header` while hidden (its untransformed box, y 12–56); its `pointer-events` stays `auto`. The navbar's too.
 
-### Apparent velocity discrimination
+### Taps during a fling
 
-Native appears to "ignore" status bar taps during fast scroll and "respond" during slow scroll. The small-step threshold alone accounts for it; no velocity threshold is needed to explain it.
+Real taps over adb, in Reading view: a tap 0.1s or 0.4s after a flick stops the fling, fires no `mousedown` and leaves the bars hidden. A tap 1.0s or 2.0s after (the fling had ended at about 1.06s) fires `mousedown` and shows them. A tap that stops a fling leaves the bars hidden because it fires no `mousedown`.
 
-**Fast momentum**: The tap brings the bars back, but the next scroll step lands within one frame (~16ms) and is larger than about 3px, so it hides them again before the transition paints a visible frame. The flash is invisible.
+### Status bar
 
-**Slow/dying momentum**: The tap brings the bars back. The next scroll step is about 3px or less, so it toggles nothing. Bars stay visible.
+- **Hide**: `StatusBar.hide()` with no options.
+- **Show**: `StatusBar.show({ animation: 'FADE' })`.
+- **Read from the bridge**: by wrapping `Capacitor.toNative`. Wrapping `Capacitor.Plugins.StatusBar.hide` and `show` logs nothing: the native calls do not go through that property.
 
-**Stationary**: The tap brings the bars back. No scroll steps follow, so they stay.
+### Motion
 
-At the default theme line height (24px on Android, similar on iOS), the threshold is about an eighth of a line.
+| Element | Computed `transition` | Hidden |
+|---|---|---|
+| `.view-header` | `opacity 0.2s ease-in-out, transform 0.3s ease-in-out` | `translateY(-56px)` (`--view-header-height` 44px + `--view-header-top-offset` `max(0px, 12px)`), opacity 0 |
+| `.mobile-navbar` | `opacity 0.2s ease-in-out, margin-bottom 0.25s ease-in-out, transform 0.3s ease-out` | `translateY(76px)` (`--navbar-height` 52px + `--navbar-bottom-offset` `max(24px, 12px)`), opacity 0 |
 
-### Short-view strategy
+- **Content**: the Reading view scroller's top stays at 0 while the bars are hidden; the note scrolls under the header.
 
-In a Markdown note, `.cm-content` carries about 50% of the viewport height as `padding-bottom` (CM6's `scrollPastEnd`). Even a 1-line file has enough scroll range. A view that truly can't scroll never hides its bars, since nothing scrolls to hide them.
+### Scroll past end
 
-### Undocumented APIs to track
+- **Reading view**: `.markdown-preview-sizer` `padding-bottom` 206px at a 411px pane (half the pane).
+- **Live Preview**: 241px of space below the last line at the bottom.
 
-`is-hidden-nav`, `auto-full-screen`, `is-floating-nav`, `--view-top-fade-mask`, `--view-header-height`, `--view-header-top-offset`, `--navbar-height`, `--navbar-bottom-offset`.
+### Soft keyboard and the navbar
 
-### Navbar animation (corrected)
+On Android the `.mobile-navbar` element is detached from the document while the soft keyboard is up, and the same element returns after.
 
-v72 instrumentation revealed native Obsidian DOES animate navbar hide — not instant as v58 concluded. The apparent instant toggle was WebKit's passive scroll listener optimization collapsing transition+target into a single style recalculation.
+### Classes and variables to track
 
-- **Transform**: `transform 0.3s ease-out` + `opacity 0.2s ease-out` for BOTH hide and show
-- **Range**: 0 to 86px
-- **`margin-bottom`**: Stays constant at 32px — no layout reclaim animation
+Dynamic Views' full screen reads `auto-full-screen`, `is-android`, `--safe-area-inset-top`, `--view-header-height`, `--view-header-top-offset`, `--navbar-height`, `--navbar-bottom-offset`, `--keyboard-height`, and the `mask-image` of `.workspace-split.mod-root`.
 
 ### Android scroll coordination
 
@@ -164,7 +96,7 @@ Tap on the status bar zone while bars are hidden and content is scrolling:
 
 **Android**: Chromium's `GestureFlingCancel` kills momentum unconditionally on any touch contact, so the fling is already dead when the tap lands.
 
-**iOS**: WebKit's UIScrollView preserves momentum through touch. The apparent velocity discrimination (§ [Apparent velocity discrimination](#apparent-velocity-discrimination)) determines the outcome — the tap brings the bars back, but the next scroll step hides them again if it is larger than about 3px. As momentum dies down and the steps shrink below that, bars stay visible.
+**iOS**: WebKit's UIScrollView preserves momentum through touch. The step size that toggles the bars (§ [When the bars hide and show](#when-the-bars-hide-and-show)) determines the outcome — the tap brings the bars back, but the next scroll step hides them again if it is larger than about 3px. As momentum dies down and the steps shrink below that, bars stay visible.
 
 ### Fling cancellation on Android (GestureFlingCancel)
 
@@ -208,38 +140,29 @@ Hard UX constraints:
 
 ## Native vs Dynamic Views
 
-Differences between native Obsidian's full screen and the Dynamic Views implementation, and why a 1:1 copy is not possible.
+Obsidian's own Full screen as measured (see [Native behavior](#native-behavior)) against Dynamic Views on the same device, Obsidian 1.15.1 on a Pixel 8a, 2026-12-02. Dynamic Views' side is from `src/bases/full-screen/`; its keyboard, press, tab change and drawer rows were also checked on the device.
 
-### Comparison
-
-| Aspect | Native | Dynamic Views |
+| Aspect | Native (measured) | Dynamic Views |
 |---|---|---|
-| Dead zone | Steps of about 3px or less toggle nothing | 30px accumulated |
-| Accumulation | None seen — a run of small steps never toggles | Yes — builds over scroll events |
-| Short-view guard | Not needed — `scrollPastEnd` padding guarantees range | `range >= 3 * totalShift` |
-| Cooldown | None seen — a tap during fast momentum re-hides within a frame | 300ms |
-| Sustain gate | None seen | 80ms (iOS) |
-| Scroll source | A Markdown note's editor scroll; a Bases view never toggles | Passive `scroll` listener |
-| Visual hide | CSS class (`is-hidden-nav`) | CSS class + inline styles + WAAPI |
-| Layout changes | Header + navbar transform only | Header + navbar + toolbar + search + gap fill |
+| When the bars toggle | Each step judged alone: 2.5px in Reading view at 21px lines, more where tall blocks sit at the top | A run: more than 30px down hides, more than 20px up shows; nothing within 300ms of a toggle; on iOS a direction holds 80ms before it toggles |
+| Top | Never hidden at `scrollTop` 0; a jump to 2px or 0 shows them | Hidden, a step that does not move down within 50px of the top shows them (iOS: within SHIFT while moving up); iOS hides only past SHIFT |
+| Soft keyboard up | No hide | No hide; with the base search focused, the input keeps focus |
+| Press | Any `mousedown` shows them | Any `mousedown` in the leaf shows them, and the press still acts: a tap on a card shows the bars and opens the card |
+| Tap that stops a fling | No `mousedown`; the bars stay hidden | The same |
+| Tap in the band over the status bar and header | The hidden header catches it, and its `mousedown` shows them | Reveals 100ms later unless a step of more than 3px down follows; refused within 200ms of such a step |
+| Tab change while hidden | The bars come back | The bars come back — navbar, status bar, mask and body background — in the next tab, and the return is clean |
+| Touch inside a sidebar drawer while hidden | The touch's `mousedown` shows them | The drawer's leaf becomes active and the bars slide back, the list unmoved |
+| Drawer opened with no touch inside | The bars come back | The bars stay hidden |
+| Status bar | `hide()`; `show({ animation: 'FADE' })` | The same calls; on Android the show waits one frame after the show frame |
+| Motion | Header: transform 0.3s ease-in-out, opacity 0.2s ease-in-out, 56px. Navbar: transform 0.3s ease-out, opacity 0.2s ease-in-out, 76px | The same durations and curves, and distances built from the same variables. The iOS header lifts by SHIFT with the toolbar |
+| Content under the bars | The Reading view scroller stays at top 0; the note scrolls under the header | Android: the bars' block collapses and a spacer stands in for it; iOS: the lift layout |
+| Scroll past end | Half the pane in Reading view | Half the list's height (Android) or of PANE − SHIFT (iOS) |
 
-### Why Dynamic Views cannot copy native 1:1
+### Remaining differences
 
-Native toggles on single scroll steps, with no cooldown, accumulation or sustain gate visible in its behavior. Dynamic Views' scroll handler requires these guards because:
-
-- **Accumulator + 30px dead zone**: Prevents toggling on tiny jitter deltas. Native's ~3px threshold is enough in a Markdown note, whose editor scrolls more smoothly than raw passive `scroll` listener events report.
-- **300ms cooldown**: Prevents rapid hide/show cycling during deceleration. Native doesn't need this because its CSS-only transitions (class toggle) are cheap. Dynamic Views has WAAPI animations, bridge architecture, and inline style management that make rapid cycling expensive and visually jarring.
-- **80ms sustain gate (iOS)**: Filters iOS deceleration bounce (reverse-direction noise at momentum end). In a Markdown note, the bounce at momentum end shows no bars, so native is not exposed to this.
-
-Stripping these guards to match native would reintroduce rapid cycling and bounce bugs. The deferred-timer approach on `onHeaderTap` achieves the same user-visible behavior without touching the scroll handler (see `arch/full-screen.md` § "Header tap intercept").
-
-### Tap shield adaptation
-
-Native's invisible header at its natural layout position IS the tap shield (see [Native tap shield](#native-tap-shield)). Dynamic Views adapts this with `min-height: calc(safe-area-inset-top + view-header-height)` on `.view-header` during `full-screen-active` to match the ~90px zone. The `dynamic-views-tap-shield` class adds `margin-top: 0` (overrides Obsidian's safe-area margin so shield starts at y=0), `transform: translateY(0)` (returns to layout position), and `z-index: 30` (above `::before` scrim at z-index 10/25 and scroll content). `pointer-events: none` on the base `full-screen-active` rule prevents the inflated header from intercepting toolbar taps during the show phase — only the tap-shield class restores `pointer-events: auto`.
-
-### Short-view adaptation
-
-Dynamic Views card views use `margin-bottom: var(--view-bottom-spacing, 0px)` which only accounts for navbar + safe area (~84px), insufficient for full-screen scroll range on short views. The `range >= 3 * totalShift` guard prevents entering full screen when scroll range is too small. Native relies on CM6's `scrollPastEnd` extension instead (see [Short-view strategy](#short-view-strategy)).
+- **When the bars toggle**: Dynamic Views keeps its own run, cooldown and iOS hold. A per-step rule like native's has not been tried in card views.
+- **Drawer opened with no touch inside**: native's bars come back; Dynamic Views' stay hidden, since no active leaf changes.
+- **Band tap**: native acts on the tap's `mousedown`; Dynamic Views waits 100ms, refuses a tap right after a fling step, and eats the tap's click.
 
 ## DOM structure
 
@@ -723,7 +646,7 @@ Android-specific CSS overrides also keep margin-top at 0 and toolbar/search hidd
 
 ### Native animation corrected (v72)
 
-See [Native behavior § Navbar animation](#navbar-animation-corrected) for corrected timing. Summary: native DOES animate — v58's conclusion of instant toggle was wrong.
+Native DOES animate the navbar — v58's conclusion of an instant toggle was wrong. Measured (Obsidian 1.15.1, Pixel 8a): `.mobile-navbar` transitions `opacity 0.2s ease-in-out, margin-bottom 0.25s ease-in-out, transform 0.3s ease-out`, and hidden sits at `translateY(76px)` (`--navbar-height` 52px + `--navbar-bottom-offset` 24px) with opacity 0. See [Native behavior § Motion](#motion).
 
 ### Animated hide (v84)
 
@@ -785,7 +708,7 @@ Empirical findings from investigating the Android WebView show flash on Pixel 8a
 
 ### Tap-shield fling interaction
 
-The `position: fixed` header with `pointer-events: auto` (tap shield) intercepts `touchstart` during momentum scroll, causing Chromium to cancel the compositor fling. A `pointer-events` toggle during scroll (set `none` on first scroll event, restore at idle) was attempted but regressed the show animation — the unconditional idle timer broke the `pendingLayout`-gated timing the show path depends on. Currently accepted as a known limitation. See [Native implementation § Fling cancellation](#fling-cancellation-gestureflingcancel) for Chromium architecture details.
+The `position: fixed` header with `pointer-events: auto` (tap shield) intercepts `touchstart` during momentum scroll, causing Chromium to cancel the compositor fling. A `pointer-events` toggle during scroll (set `none` on first scroll event, restore at idle) was attempted but regressed the show animation — the unconditional idle timer broke the `pendingLayout`-gated timing the show path depends on. Currently accepted as a known limitation. See [Native implementation § Fling cancellation](#fling-cancellation-on-android-gestureflingcancel) for Chromium architecture details.
 
 ## Architecture evolution
 
@@ -915,7 +838,7 @@ The spacer + overflow-anchor architecture eliminated the false top structurally.
 
 ### Native reference
 
-See [Native behavior § Android scroll coordination](#android-scroll-coordination).
+Measured (Obsidian 1.15.1, Pixel 8a): native has no space to reclaim — the Reading view scroller's top stays at 0 while the bars are hidden and the note scrolls under the fixed header, so it needs no bridge and no unwind (see [Native behavior § Motion](#motion)). For Android's own app bars, see [Android scroll coordination](#android-scroll-coordination).
 
 ### Key constraint confirmed
 

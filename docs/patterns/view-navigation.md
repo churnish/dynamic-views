@@ -327,8 +327,8 @@ Each of these reads as a broken feature, or as a passing check, when a probe mis
 
 ### Popout realms
 
-- **The path that drew a card decides its realm.** In a popout, a fresh draw and a virtual-scroll remount build a card from main-window elements — `instanceof HTMLElement` is true while `ownerDocument` is the popout's. Masonry's in-place replacement for a picture change builds popout-realm elements instead, since it renders into a scratch parent made by the popout window's own `createDiv()`.
-  - **Precondition** for a popout probe of a cross-window `instanceof` test before Obsidian 1.16: say which path drew the card. From 1.16, the main window's node and event classes match popout-realm nodes and events too, so the path no longer decides an `instanceof Node` or `instanceof HTMLElement` result.
+- **The path that drew a card decides its realm.** In a popout, a fresh draw and a virtual-scroll remount build a card from main-window elements, whose prototypes are the main window's while `ownerDocument` is the popout's. Masonry's in-place replacement for a picture change builds popout-realm elements instead, since it renders into a scratch parent made by the popout window's own `createDiv()`. An `instanceof` test against a node class matches a card from either path, against either window's class.
+  - **Precondition** for a popout probe whose result depends on a card's realm, such as which document `createEl()` on it builds in (see `odkb/electron-popout-quirks.md`) or a prototype comparison: say which path drew the card.
 
 ### Network requests
 

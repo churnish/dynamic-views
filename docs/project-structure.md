@@ -108,7 +108,9 @@ dynamic-views/
 │   │   │   ├── nav-target.ts         # Pure target math: navigation rects, which card an arrow key moves to, arrow key test
 │   │   │   └── selectors.ts          # Card selectors more than one module above matches against
 │   │   ├── markdown-parsing/         # Markdown syntax scanning the embed extractor and the text preview stripper share
-│   │   │   └── opaque-scan.ts        # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, %% and <!-- --> comments) + cardlink block bodies
+│   │   │   ├── blocks.ts             # Quote-, list- and comment-aware line scan for hidden blocks (fenced and indented code, block math, block comments) and where an unclosed one ends; line tests the inline scans share
+│   │   │   ├── inline-math.ts        # Inline math ($…$, $$…$$) cut for the text preview, quote- and list-aware
+│   │   │   └── opaque-scan.ts        # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, block math, comments; block regions from blocks.ts) + cardlink block bodies
 │   │   ├── multi-image/              # Multi-image covers and thumbnails in Slide and Scrub mode, split by what each part serves
 │   │   │   ├── frame-state.ts        # Which frame each multi-image <img> shows or awaits, and the source each card picture holds (a YouTube entry's start rung); the one write path for card picture src
 │   │   │   ├── hover-zoom.ts         # Cover hover zoom: eligibility for the frame a hover starts on, canceled on the first frame change
@@ -306,6 +308,8 @@ dynamic-views/
 │   │   ├── keyboard-nav-scroll-correction.test.ts
 │   │   ├── keyboard-nav-unhide.test.ts
 │   │   ├── markdown-parsing/
+│   │   │   ├── blocks.test.ts
+│   │   │   ├── inline-math.test.ts
 │   │   │   └── opaque-scan.test.ts
 │   │   ├── multi-image/
 │   │   │   ├── frame-state.test.ts

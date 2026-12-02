@@ -24,7 +24,7 @@ The precedence lives only in the branch order of each view's `processDataUpdate(
 | `src/bases/utils.ts` | `getTopmostVisibleGroupIndex()`, `scrollToGroupIndex()`. |
 | `src/core/keyboard-nav/card-reveal.ts` | `revealCard()`, `revealIfClipped()`, `alignCardForReveal()`. |
 
-`src/bases/full-screen.ts` writes no `scrollTop`: Android's spacer leaves the adjustment to the browser's `overflow-anchor`, and the iOS lift layout never writes it.
+`src/bases/full-screen/` writes no `scrollTop`. On Android, scroll anchoring absorbs a height change of a spacer already in place; it does not absorb the spacer's insertion, and the first hide keeps the list still another way (see [full-screen.md](full-screen.md#case-b-first-hide-no-spacer)). The iOS lift layout never writes it.
 
 ## Triggers
 
@@ -50,7 +50,7 @@ The precedence lives only in the branch order of each view's `processDataUpdate(
 | **Tab switch in the same pane** | `ScrollPreservation` saves on switching away and restores on switching back (`active-leaf-change`). | — |
 | **Hidden pane revealed** (`replayHiddenRender()`) | With laid-out cards at the same width: the update chooses its own path, usually `skip`. Otherwise a forced full render with the redraw anchor when cards exist. | Grid replays only on a 0 → positive width (`lastNonZeroObservedWidth`); Masonry on any positive width while `pendingHiddenRender` holds (`lastLayoutWidth`). |
 | **Popout move** (`handleDocumentChange()`) | Forced full render, entries unchanged, so the redraw anchor. | — |
-| **Full screen bars on phone** | No plugin write. Android: the spacer's height change is absorbed by `overflow-anchor`. iOS: the lift layout moves nothing on screen but the bars. | The lift switches the pane's `overflow-anchor` off, so `scrollerAnchors()` is false and Grid's model correction runs there. |
+| **Full screen bars on phone** | No plugin write. Android: scroll anchoring absorbs a height change of a spacer already in place; at the first hide, the spacer's insertion, the bars' collapse and the height lock's removal keep the list still. iOS: the lift layout moves nothing on screen but the bars. | The lift switches the pane's `overflow-anchor` off, so `scrollerAnchors()` is false and Grid's model correction runs there. |
 | **Keyboard navigation reveal** | `revealCard()` / `revealIfClipped()`: `scrollTo()` on the card's scroll port only (`scrollPortTo()`), to the landing line, or to 0 for a top-row card when the port is the view's own scroller; an outer scroller (the host note) moves only as far as keeps the card in sight; `scrollIntoView()` only when there is no port. Then a drift correction once the scroll stops. | — |
 | **Batch append** | No restore write: cards append below the pane. | Grid's `appendBatch()` ends with `syncVirtualScroll()` once the user has scrolled, which runs under the scroll pin. |
 | **Cards resizing on screen** (image loads, mount remeasures, lock releases, a CSS change) | Layout-pass corrections. | Grid: the scroll pin, the browser's own anchoring, or the model correction. Masonry: `remeasureAndReposition()`, which a CSS change reaches through `relayoutAfterCssChange()` (see [config-reactivity.md](config-reactivity.md#masonry-relayout-after-a-css-change)). |

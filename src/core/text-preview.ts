@@ -4,7 +4,9 @@
  */
 
 import { App, TFile } from 'obsidian';
-import { scanOpaque, INLINE_CODE_REGEX } from './markdown-parsing/opaque-scan';
+import { scanOpaque } from './markdown-parsing/opaque-scan';
+import { INLINE_CODE_REGEX } from './markdown-parsing/blocks';
+import { cutInlineMath } from './markdown-parsing/inline-math';
 import { readNote } from '../utils/note-read';
 import {
   stripFrontmatter,
@@ -30,11 +32,14 @@ export interface TextPreviewOptions {
  * 5. Task markers before bullet markers (so "- [ ]" isn't just stripped to "[ ]")
  * 6. Raw-text HTML elements before the generic tag sweep (their text is not content)
  *
- * Four steps run before this array, in `stripMarkdownSyntax`, in this order:
- * escaped characters are protected, fenced code blocks are removed, comments are
- * cut, and inline code is set aside. Comments are cut before inline code is set
- * aside because the comment scan does its own code detection and needs the real
- * backticks — see the call site.
+ * Seven steps run before this array, in `stripMarkdownSyntax`, in this order:
+ * 1. Hidden blocks (fenced and indented code, block math, block comments) are cut from the raw text, while `>` prefixes still mark the quotes that end them; a line starting with a backslash opens nothing, so escapes need no protection yet.
+ * 2. Escaped characters are protected, so no later step reads one as syntax.
+ * 3. Inline comments are cut: the comment scan does its own code detection and needs the real backticks — see the call site.
+ * 4. Leading blank lines are dropped, so a hidden block or comment opening the note does not count as its first line.
+ * 5. Inline math is cut: after comments, so a `$` inside a comment opened first is never a delimiter; before the `>` passes, so a change of quote depth still ends a span; before inline code is set aside, so a closer can sit inside a code span.
+ * 6. Callout titles and `>` quote markers are stripped.
+ * 7. Inline code is set aside, so its literal text is never read as syntax.
  *
  * Each entry carries its own replacement rather than inferring one from the match,
  * because capture-group counts differ per pattern and a shared heuristic silently
@@ -51,8 +56,8 @@ const LINK_LABEL = String.raw`(?:[^[\]\n]|\[[^[\]\n]*])*`;
  * Highlight color markers (Obsidian 1.14). The first code point inside `==...==`
  * selects the highlight's color and is consumed by the parser rather than
  * rendered, so a preview that keeps it shows a stray dot the reader never wrote.
- * Both the circle and the square form of each color are accepted, matching
- * Obsidian's own lookup table.
+ * Obsidian renders both the circle and the square form of each color as a
+ * highlight color.
  *
  * Self-grouped like the content atoms below, so an interpolation cannot leak the
  * alternation into whatever surrounds it.
@@ -126,7 +131,7 @@ const markdownPatterns: MarkdownPattern[] = [
   { pattern: /^\s*[-*+]\s*\[[^\]]\]\s*/gm, replacement: '' }, // Task list markers (bullet-style) - before bare checkbox
   { pattern: /^\s*(\d+[.)]\s*)\[[^\]]\]\s*/gm, replacement: '$1' }, // Task list markers (numbered) - preserves number
   { pattern: /\[[^\]]\](?=\s|$)/g, replacement: '' }, // Bare task checkboxes (after task markers, only before whitespace/EOL)
-  { pattern: /^\s*[-*+]\s+/gm, replacement: '' }, // Bullet list markers (after task markers)
+  { pattern: /^[ \t]*[-*+](?:[ \t]+|$)/gm, replacement: '' }, // Bullet list markers (after task markers); `[ \t]` because `\s` crosses a newline, and a bare `- ` a cut block leaves would swallow the next line's marker
   { pattern: /^#{1,6}(?:[ \t].*)?$/gm, replacement: '' }, // Heading lines (full removal, [ \t] prevents cross-newline matching)
   {
     pattern: /^\s*(?:[-_*])\s*(?:[-_*])\s*(?:[-_*])[\s\-_*]*$/gm,
@@ -176,24 +181,54 @@ function escapeRegExp(value: string): string {
 
 /**
  * Replace escaped characters with placeholders to protect from Markdown processing
- * Returns the text with placeholders and a map to restore them later
+ * Returns the text with placeholders, a map to restore them later, and the fence the placeholders use
+ *
+ * Only ASCII punctuation is escapable in Markdown, so a backslash before any other character stays: `C:\dir\file` keeps both backslashes.
  */
 function protectEscapedChars(text: string): {
   text: string;
   map: Map<string, string>;
+  fence: string;
 } {
   const map = new Map<string, string>();
   const fence = uniqueFence(text);
   let counter = 0;
 
-  const result = text.replace(/\\(.)/g, (_match: string, char: string) => {
-    const placeholder = `${fence}ESCAPED${counter}${fence}`;
-    map.set(placeholder, char); // Store escaped character (without backslash - the escape is consumed)
-    counter++;
-    return placeholder;
-  });
+  const result = text.replace(
+    /\\([!-/:-@[-`{-~])/g,
+    (_match: string, char: string) => {
+      const placeholder = `${fence}ESCAPED${counter}${fence}`;
+      map.set(placeholder, char); // Store escaped character (without backslash - the escape is consumed)
+      counter++;
+      return placeholder;
+    }
+  );
 
-  return { text: result, map };
+  return { text: result, map, fence };
+}
+
+/**
+ * Put each escape placeholder inside inline code back as backslash plus character, since a code span shows its backslashes.
+ *
+ * One regex pass per code value with a map lookup per placeholder: a loop over spans times placeholders costs up to 137 ms on dense 20KB input.
+ */
+function restoreEscapesInCode(
+  codeMap: Map<string, string>,
+  escapedCharsMap: Map<string, string>,
+  escapeFence: string
+): void {
+  if (codeMap.size === 0 || escapedCharsMap.size === 0) return;
+  const fence = escapeRegExp(escapeFence);
+  const placeholder = new RegExp(`${fence}ESCAPED\\d+${fence}`, 'g');
+  for (const [key, code] of codeMap) {
+    codeMap.set(
+      key,
+      code.replace(placeholder, (match) => {
+        const char = escapedCharsMap.get(match);
+        return char === undefined ? match : `\\${char}`;
+      })
+    );
+  }
 }
 
 /**
@@ -247,82 +282,8 @@ function protectInlineCode(text: string): {
   return { text: result, map };
 }
 
-/** Closer patterns by fence character and length, so a fence is compiled once rather than once per line scanned for its closer. Stateless without the `g` flag, so safe to share; one entry per distinct fence the vault's notes open, which stays small, so left unbounded. */
-const FENCE_CLOSER_PATTERNS = new Map<string, RegExp>();
-
-/**
- * The one fence-closer rule both `removeCodeBlocks` and `findUnclosedFenceStart`
- * apply: a closer may be indented — a fence nested in a list item is indented on
- * both sides — but must repeat the opening fence's character exactly as many
- * times as the opener, with nothing after it but trailing whitespace. `[ \t]*`
- * rather than `\s*`: the latter crosses newlines and would let a blank line
- * plus a later fence close the block. The trailing `\r?` tolerates a CRLF line
- * ending: both callers split on plain `\n`, so a `\r` stays attached to `line`.
- */
-function isFenceCloser(
-  line: string,
-  fenceChar: string,
-  fenceLength: number
-): boolean {
-  const key = `${fenceChar}${fenceLength}`;
-  let closer = FENCE_CLOSER_PATTERNS.get(key);
-  if (!closer) {
-    closer = new RegExp(
-      `^[ \\t]*${escapeRegExp(fenceChar)}{${fenceLength}}[ \\t]*\\r?$`
-    );
-    FENCE_CLOSER_PATTERNS.set(key, closer);
-  }
-  return closer.test(line);
-}
-
-/**
- * Remove code blocks (fenced with backticks or tildes) with matching fence counts
- * Must be done before strikethrough processing since ~~~ can be code fences
- * Handles both inline (~~~hi~~~) and multi-line code blocks
- *
- * A single forward pass over the split lines, rather than a repeated
- * whole-string match-and-slice per fence, which re-scans the entire remaining
- * text from index 0 after removing each block, compiling a fresh closer regex
- * and reallocating the string every time.
- */
-function removeCodeBlocks(text: string): string {
-  const lines = text.split('\n');
-  const kept: string[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    // Find opening fence (3+ backticks or tildes, optionally indented)
-    const openMatch = /^(\s*)([`~]{3,})/.exec(lines[i]);
-    if (!openMatch) {
-      kept.push(lines[i]);
-      i++;
-      continue;
-    }
-
-    const fence = openMatch[2];
-    const fenceChar = fence[0];
-    const fenceLength = fence.length;
-
-    // Search for a matching closer on a later line
-    let closeAt = -1;
-    for (let j = i + 1; j < lines.length; j++) {
-      if (isFenceCloser(lines[j], fenceChar, fenceLength)) {
-        closeAt = j;
-        break;
-      }
-    }
-
-    if (closeAt !== -1) {
-      // Drop the whole block (opening fence through closing fence)
-      i = closeAt + 1;
-    } else {
-      // No closing fence found — drop just the opening fence line to continue processing
-      i++;
-    }
-  }
-
-  return kept.join('\n');
-}
+/** Blank lines at the start of the text, each holding only spaces or tabs. */
+const LEADING_BLANK_LINES_REGEX = /^(?:[ \t]*\r?\n)+/;
 
 /** Longest text preview, in code points, before it is cut and ends in an ellipsis. */
 const MAX_TEXT_PREVIEW_LENGTH = 1000;
@@ -341,86 +302,43 @@ const MAX_TEXT_PREVIEW_LENGTH = 1000;
 const MAX_TEXT_PREVIEW_CONTENT_SIZE = 20_000;
 
 /**
- * Index of the fence opener left unclosed at the end of `text`, or -1.
- *
- * Fence matching mirrors `removeCodeBlocks` via the same `isFenceCloser` rule:
- * an opener may be indented and carry an info string, while a closer may also
- * be indented but must repeat the opener's character exactly as many times
- * with nothing after it.
- */
-function findUnclosedFenceStart(text: string): number {
-  let openIndex = -1;
-  let openFence = '';
-  let position = 0;
-
-  for (const line of text.split('\n')) {
-    if (openIndex === -1) {
-      const fenceMatch = /^(\s*)([`~]{3,})/.exec(line);
-      if (fenceMatch) {
-        openIndex = position;
-        openFence = fenceMatch[2];
-      }
-    } else if (isFenceCloser(line, openFence[0], openFence.length)) {
-      openIndex = -1;
-    }
-    position += line.length + 1; // +1 for newline
-  }
-
-  return openIndex;
-}
-
-/**
- * Truncate content to the preview cap at a line boundary.
- *
- * Backing off past a fence the cut landed inside is not cosmetic: an unclosed
- * opener makes `removeCodeBlocks` drop only the opener line, so the code body
- * survives as prose and becomes the preview. That was observed putting a
- * credential-shaped string on a card.
- */
-function truncateForPreview(content: string): string {
-  // The fence back-off below applies only to a cut, never to content that fits
-  if (content.length <= MAX_TEXT_PREVIEW_CONTENT_SIZE) return content;
-
-  const truncated = truncateAtLineBoundary(
-    content,
-    MAX_TEXT_PREVIEW_CONTENT_SIZE
-  );
-
-  const unclosedFence = findUnclosedFenceStart(truncated);
-  return unclosedFence === -1 ? truncated : truncated.slice(0, unclosedFence);
-}
-
-/**
  * Strip Markdown syntax from text while preserving content
  */
 export function stripMarkdownSyntax(text: string): string {
   if (!text || text.trim().length === 0) return '';
 
-  // First pass: remove callout title lines at any nesting depth
-  text = text.replace(/^(?:>\s*)+\[![\w-]+\][+-]?.*$/gm, '');
-  // Second pass: strip all > prefixes from remaining blockquote lines
-  text = text.replace(/^(?:>\s*)+/gm, '');
-  // Third pass: strip > after list markers (e.g., "- >text" or "- [-] >text")
-  text = text.replace(/^(\s*[-*+](?:\s*\[[^\]]\])?\s*)>\s?/gm, '$1');
+  // Cut hidden blocks from the raw text: `>` prefixes still mark the quotes that end an unclosed block, and a line starting with a backslash opens nothing, so escapes need no protection yet
+  let result = scanOpaque(text).cutBlocks();
 
   // Protect escaped characters before processing Markdown
-  const { text: protectedText, map: escapedCharsMap } =
-    protectEscapedChars(text);
+  const {
+    text: protectedText,
+    map: escapedCharsMap,
+    fence: escapeFence,
+  } = protectEscapedChars(result);
 
-  // Remove code blocks before other processing (important for tildes before strikethrough)
-  let result = removeCodeBlocks(protectedText);
-
-  // Cut comments before any other pattern runs — nothing inside one renders.
+  // Cut inline comments before any other pattern runs — nothing inside one renders.
   // The scanner classifies code itself, so it must see the real backticks: only
   // openers are code-aware, and a closer written inside a code span still closes
   // the comment. Masking spans first would hide those closers from it.
-  result = scanOpaque(result).cutComments();
+  result = scanOpaque(protectedText).cutComments();
+
+  // A hidden block or comment opening the note leaves blank lines; dropped here, before the patterns, so the first line the omit-first-line check reads is the note's first shown line, while a heading or embed there still counts as it
+  result = result.replace(LEADING_BLANK_LINES_REGEX, '');
+
+  result = cutInlineMath(result);
+
+  // Remove callout title lines at any nesting depth, then strip the remaining `>` prefixes; up to 3 spaces may precede the first `>`, so a quote under a list item loses its markers while `a\n    > x` keeps its `>`, as Obsidian shows it
+  result = result.replace(/^ {0,3}(?:>\s*)+\[![\w-]+\][+-]?.*$/gm, '');
+  result = result.replace(/^ {0,3}(?:>\s*)+/gm, '');
+  // Strip > after list markers (e.g., "- >text" or "- [-] >text")
+  result = result.replace(/^(\s*[-*+](?:\s*\[[^\]]\])?\s*)>\s?/gm, '$1');
 
   // Set inline code aside so its literal text is never read as Markdown syntax.
-  // `scanOpaque` matched code spans against the pre-cut string while this
-  // re-matches the post-cut one, so the two sets can differ — a comment ending
-  // inside a span leaves that span's opening backtick unpaired and visible. That
-  // mirrors how the renderer re-tokenizes what survives, and is intended.
+  // The comment scan matched code spans before the comment cut, while this
+  // matches what survives it, so the two sets can differ: a comment ending
+  // inside a span leaves that span's opening backtick unpaired, and Obsidian
+  // shows that backtick as literal text too.
   const { text: codeProtected, map: inlineCodeMap } = protectInlineCode(result);
   result = codeProtected;
 
@@ -429,7 +347,8 @@ export function stripMarkdownSyntax(text: string): string {
     result = result.replace(pattern, replacement);
   });
 
-  // Restore inline code before escapes, so escapes inside code resolve too
+  // Restore inline code with the escapes inside it written back as backslash plus character
+  restoreEscapesInCode(inlineCodeMap, escapedCharsMap, escapeFence);
   result = restorePlaceholders(result, inlineCodeMap);
 
   // Restore escaped characters
@@ -454,8 +373,14 @@ export function sanitizeForTextPreview(
   filename?: string,
   titleValue?: string
 ): string {
-  const cleaned = stripFrontmatter(content).trim();
-  let stripped = stripMarkdownSyntax(truncateForPreview(cleaned));
+  // Only blank lines are trimmed from the start: trimming the first line's indentation would show indented code that opens the note
+  const cleaned = stripFrontmatter(content)
+    .replace(LEADING_BLANK_LINES_REGEX, '')
+    .trimEnd();
+  // A cut inside a fence must not leak code as prose: the cut leaves the block unclosed, and an unclosed block hides everything after it
+  let stripped = stripMarkdownSyntax(
+    truncateAtLineBoundary(cleaned, MAX_TEXT_PREVIEW_CONTENT_SIZE)
+  );
 
   // Check if first line matches filename or title
   const firstLineEnd = stripped.indexOf('\n');

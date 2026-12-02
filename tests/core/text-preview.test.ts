@@ -583,10 +583,10 @@ More content`;
       expect(sanitizeForTextPreview('B %% <!-- %% tail')).toBe('B tail');
     });
 
-    it('should treat a comment delimiter inside indented code as literal text', () => {
+    it('should hide indented code holding a comment delimiter', () => {
       expect(
         sanitizeForTextPreview('C text\n\n    %% indented code\n\ntail')
-      ).toBe('C text %% indented code tail');
+      ).toBe('C text tail');
     });
 
     it('should not let an unpaired backtick shield later block syntax', () => {
@@ -788,9 +788,7 @@ Regular text`;
     });
 
     it('should not leak a code block the input cap cut in half', () => {
-      // Cutting mid-block leaves an unclosed opener, and `removeCodeBlocks` drops
-      // only the opener line — the block body would become the preview. Padding
-      // with headings keeps the output short enough for a leak to be visible
+      // Cutting mid-block leaves the fence unclosed, which must hide the rest of the note rather than show the block body; heading padding keeps the output short enough for a leak to be visible
       const input =
         'Lead prose.\n' +
         '# Heading\n'.repeat(1900) +
@@ -801,10 +799,7 @@ Regular text`;
     });
 
     it('should not treat an indented closer within the cut window as leaving the fence open', () => {
-      // A closer indented to match a fence nested in a list item must still
-      // close the fence for the input-cap check, not just for removeCodeBlocks
-      // — otherwise the cap logic wrongly treats it as unclosed and trims
-      // everything after the opener, including content that fits within the cap
+      // A closer indented to match a fence nested in a list item must close the fence, or the block would run on and hide content that fits within the cap
       const input =
         'Lead prose.\n' +
         '- item:\n' +
@@ -864,6 +859,66 @@ Content here`;
       const input = 'My File\r\nContent here';
       const result = sanitizeForTextPreview(input, 'ifMatchesTitle', 'My File');
       expect(result).toBe('Content here');
+    });
+
+    it.each([
+      '```\ncode\n```\n\nTitle\nbody',
+      '    code\n\nTitle\nbody',
+      '$$\nm\n$$\n\nTitle\nbody',
+      '%%\nhidden\n%%\nTitle\nbody',
+      '%% c %%\nTitle\nbody',
+    ])(
+      'should not count a hidden block or comment opening %j as the first line',
+      (input) => {
+        expect(sanitizeForTextPreview(input, 'always')).toBe('body');
+      }
+    );
+
+    it.each([
+      ['# Title\n\nBody para', 'Body para'],
+      ['# Title\nline2\nline3', 'line2 line3'],
+      ['![[img.png]]\nline2\nline3', 'line2 line3'],
+      ['> [!note] T\n> body\n\nnext', 'body next'],
+      ['- ![[img.png]]\nTitle\nbody', 'Title body'],
+    ])(
+      'should count a first line that strips to nothing in %j',
+      (input, expected) => {
+        expect(sanitizeForTextPreview(input, 'always')).toBe(expected);
+      }
+    );
+
+    it('should compare the first line after a stripped heading with the title', () => {
+      expect(
+        sanitizeForTextPreview(
+          '# Heading\nMy Note\nbody',
+          'ifMatchesTitle',
+          'My Note'
+        )
+      ).toBe('My Note body');
+      expect(
+        sanitizeForTextPreview(
+          '- ![[img.png]]\nTitle\nbody',
+          'ifMatchesTitle',
+          'Title'
+        )
+      ).toBe('Title body');
+    });
+
+    it('should hide indented code that opens the note', () => {
+      const body = '    INDENTED\n    MORE\n\nAFTER';
+      expect(sanitizeForTextPreview(body, 'never')).toBe('AFTER');
+      expect(
+        sanitizeForTextPreview('---\ntitle: x\n---\n' + body, 'never')
+      ).toBe('AFTER');
+    });
+
+    it('should keep backslashes inside inline code and before non-punctuation', () => {
+      expect(sanitizeForTextPreview('Use `C:\\*x` here', 'never')).toBe(
+        'Use C:\\*x here'
+      );
+      expect(sanitizeForTextPreview('path C:\\dir\\file end', 'never')).toBe(
+        'path C:\\dir\\file end'
+      );
     });
 
     it('should handle empty content', () => {
@@ -975,6 +1030,252 @@ Tail text.`;
       expect(result.endsWith('…')).toBe(true);
       // Verify no broken surrogate pairs (would show as replacement chars)
       expect(result).not.toContain('\uFFFD');
+    });
+
+    // Rows whose hidden code, math and comments match Obsidian 1.16.0 Reading view; a comment names the preview pattern behind any other difference in the text
+    describe('Obsidian rendering parity', () => {
+      it.each<[string, string]>([
+        // Blank lines, and a quote inside a list item
+        ['a $x\n\t\ny$ b', 'a b'],
+        ['- a\n  ```\n  code\n\t\nAFTER', 'a AFTER'],
+        ['- item\n\t> ```\n\t> code\n\t> ```\n- next', 'item next'],
+        // No pattern strips ordered list markers, here and below
+        [
+          '1. item\n    > ```\n    > code\n    > ```\n2. next',
+          '1. item 2. next',
+        ],
+        ['- item\n  > quote\n\n    continuation', 'item quote continuation'],
+        ['- item\n> q\n\n    X\nAFTER', 'item q X AFTER'],
+        ['- item\n> ```\n> code\n> ```\nAFTER', 'item AFTER'],
+        ['- item\n> %%\n> hidden\n> %%\nAFTER', 'item AFTER'],
+        [
+          '1. one\n2. two\n> [!tip]\n> ```bash\n> npm i\n> ```\n\nAFTER',
+          '1. one 2. two AFTER',
+        ],
+        // Where an unclosed block ends
+        ['> ```\nCODE\nAFTER', ''],
+        ['> ```\n> CODE\n\nAFTER', 'AFTER'],
+        ['> ```\n> code\n$$\nm\n$$\nAFTER', 'AFTER'],
+        ['1. a\n   ```\n   code\n  - b\n\nAFTER', '1. a b AFTER'],
+        ['- a\n  - $$ b\n\n  parent text\n- next', 'a $$ b parent text next'],
+        [
+          '- a\n  - b\n    ```\n    code\n\n  parent text\n\nAFTER',
+          'a b parent text AFTER',
+        ],
+        ['- item\n  ```\n  code\n\nAFTER', 'item AFTER'],
+        ['- item\n  ```\n  code\n- next\n\nAFTER', 'item next AFTER'],
+        ['- item\n$$\nx\n\nAFTER', 'item AFTER'],
+        ['- item\n  ```\n  code\n```\nAFTER', 'item'],
+        ['- item\n  ```\n  code\n\n```\nAFTER', 'item'],
+        ['- item\n  $$\n  x\n\n$$\nAFTER', 'item'],
+        ['- item\n  %%\n  hidden\n\n%%\nAFTER', 'item'],
+        ['- item\n```\ncode\n\nmore\n```\nAFTER', 'item AFTER'],
+        [
+          '1. step\n\n```bash\nnpm i\n\nnpm test\n```\n\n2. next\n\nAFTER',
+          '1. step 2. next AFTER',
+        ],
+        ['- a\n\t- b\n\t\t```\n\t\tcode\n\t- c\n- d', 'a b c d'],
+        ['- item\n  ```\n  code\n> q\n  ```\nAFTER', 'item AFTER'],
+        // A cut-off math opener is text
+        [
+          '- Food\n\t- $ Cheap\n\t- $$ Mid\n\n- Hotels\n\t- $$ Mid\n\t- $$$ Fancy\n\nAFTER',
+          'Food $ Cheap $$ Mid Hotels $$ Mid $$$ Fancy AFTER',
+        ],
+        ['- a\n\t- $$ b\n\n- next', 'a $$ b next'],
+        ['- $$ a\n\n1. next\n\nAFTER', '$$ a 1. next AFTER'],
+        ['para\n\n$$ is what I paid', 'para $$ is what I paid'],
+        ['$$ a', '$$ a'],
+        [
+          '- $$$ Fancy place\n- $$ Mid place\n- $ Cheap\n\nAFTER',
+          '$$$ Fancy place $$ Mid place $ Cheap AFTER',
+        ],
+        [
+          '- $ Cheap\n- $$ Mid\n- $$$ Fancy\n\nAFTER',
+          '$ Cheap $$ Mid $$$ Fancy AFTER',
+        ],
+        ['- $$ a\n\nAFTER', '$$ a AFTER'],
+        ['- item\n$$ a\n\nAFTER', 'item $$ a AFTER'],
+        ['- item\n\n  $$\n\nAFTER', 'item $$ AFTER'],
+        ['> $$ a\n\nAFTER', '$$ a AFTER'],
+        ['> Prices:\n> $$ for two', 'Prices: $$ for two'],
+        // A math opener that is not cut off
+        ['- $$$ Fancy\n  more\n\nAFTER', 'AFTER'],
+        ['- $$ a\n\n- next\n\nAFTER', 'next AFTER'],
+        ['- $$ a\n  \n- next', 'next'],
+        ['> $$ a\n>\n\nAFTER', 'AFTER'],
+        ['- $$ a\n\n  b\n\nAFTER', 'AFTER'],
+        ['$$ a\n\nAFTER', ''],
+        // Fenced code
+        ['para\n    ```\nX\n```\nAFTER', 'para ``` X'],
+        [
+          'Steps:\n\n1. ```bash\n   npm install\n   ```\n2. Then run',
+          'Steps: 1. 2. Then run',
+        ],
+        ['```js`\nCODE\n```\nAFTER', '``js CODE'],
+        ['~~~hi~~~\nCODE\nAFTER', ''],
+        ['```\nCODE\n````\nAFTER', 'AFTER'],
+        ['```\nCODE\n```` x\nAFTER', ''],
+        ['```\nCODE\n    ```\nAFTER', ''],
+        // Block math
+        ['$$ not\nAFTER', ''],
+        ['$$x$$ tail', 'tail'],
+        ['$$\nM\ntext $$\nAFTER', 'AFTER'],
+        ['$$\nM\n$$ x\n$$\nAFTER', 'AFTER'],
+        ['$$\nMATH $$ more\nAFTER', ''],
+        ['$$$\nM\n$$\nAFTER\n$$$\nTAIL', 'TAIL'],
+        ['$$\nx \\$$\nAFTER\n$$\nEND', 'AFTER'],
+        ['Intro\n$$\nx\n$$\nOutro', 'Intro Outro'],
+        // Indented code
+        ['para\n    X\nAFTER', 'para X AFTER'],
+        // The heading pattern drops the heading line `H`
+        ['# H\n    X\nAFTER', 'AFTER'],
+        ['para\n%%\nc\n%% tail\n    X\nAFTER', 'para tail X AFTER'],
+        ['para\n\n    X\n\nAFTER', 'para AFTER'],
+        ['    INDENTED\n    MORE\n\nAFTER', 'AFTER'],
+        ['para\n\n\tTAB\n\nAFTER', 'para AFTER'],
+        // List state
+        ['1. a\n  ```\n  code\n\nmore\n  ```\nAFTER', '1. a AFTER'],
+        ['1. a\n  %%\n  hidden\n\nmore\n  %%\nAFTER', '1. a AFTER'],
+        ['1. a\n  $$\n  x\n\nmore\n  $$\nAFTER', '1. a more'],
+        ['- item\n$$\nx\n$$\n\n    X\nAFTER', 'item X AFTER'],
+        ['- item\n%%\nhidden\n\nmore hidden\n%%\nAFTER', 'item AFTER'],
+        [
+          '- [ ] task\n%% note to self\nhidden\n\nmore\n%%\n\nAFTER',
+          'task AFTER',
+        ],
+        ['- a\n\t- ```\n\t  CODE\n\t  ```\n\t- sib\n- next', 'a sib next'],
+        // Block comments
+        ['%% 50% off\nhidden\n%%\nAFTER', '%% 50% off hidden'],
+        ['%%\nhidden\n%%\nAFTER', 'AFTER'],
+        ['<!--\nhidden\n-->\nAFTER', 'AFTER'],
+        ['<!-- a --> tail\nAFTER', 'tail AFTER'],
+        ['<!-->\nhidden\n-->\nAFTER', 'hidden --> AFTER'],
+        ['- item\n\n    %%\n    text\n\nAFTER', 'item AFTER'],
+        ['- a\n\t- b\n\t  %%\n\t  hidden\n\t  %%\n\t- c\n- d', 'a b c d'],
+        ['- %%\n  hidden\n  %%\n- next', 'next'],
+        ['para\n    %%\nhidden\n%%\nAFTER', 'para %% hidden'],
+        ['> %%\n> hidden\n\nAFTER', 'AFTER'],
+        ['> %%\n> hidden\n%%\nAFTER', ''],
+        ['> %%\n> hidden\n%% tail\nAFTER', ''],
+        ['%%\n```\n%%\nAFTER', 'AFTER'],
+        ['%%\n\n    indented %%\n\nAFTER', 'AFTER'],
+        ['> %%\n> ```\n> %%\n> AFTER', 'AFTER'],
+        ['$$\n%%\n$$\nAFTER', 'AFTER'],
+        ['<!-- a --> <!--\nhidden\n-->\nAFTER', 'AFTER'],
+        // Inline comments; the heading pattern drops the heading line `H <!-- x`
+        ['# H <!-- x\ny --> b', 'y --> b'],
+        ['para <!-- x\nhidden\n--> tail\nAFTER', 'para tail AFTER'],
+        [
+          'para <!-- x\n- item --> tail\nAFTER',
+          'para <!-- x item --> tail AFTER',
+        ],
+        // The embed pattern drops the embed Obsidian shows as an image
+        [
+          'para <!-- x\n$$\nm\n$$\n![[a.png]] MARKER --> tail',
+          'para <!-- x MARKER --> tail',
+        ],
+        // Inline math
+        ['a $\nx$ b', 'a b'],
+        ['> a $x\n> $ b', 'a b'],
+        ['- a $x\n  $ b', 'a b'],
+        ['a $x\n  $ b', 'a $x $ b'],
+        ['a $x^2$ b', 'a b'],
+        ['Cost $5 and $10', 'Cost $5 and $10'],
+        ['Price $5-$10 today', 'Price $5-$10 today'],
+        ['a $ x$ b', 'a $ x$ b'],
+        ['a $x$5 b', 'a $x$5 b'],
+        ['a $x$y b', 'a y b'],
+        ['a $$x$$ b $$y$$ c', 'a b c'],
+        ['a $x\n\ny$ b', 'a $x y$ b'],
+        // The heading pattern drops the heading line `H`
+        ['a $x\n# H\ny$ b', 'a $x y$ b'],
+        ['a $x\n***\ny$ b', 'a $x y$ b'],
+        ['a $x\n> q y$ b', 'a $x q y$ b'],
+        ['> a $x\n>\n> y$ b', 'a $x y$ b'],
+        ['- a $x\n\t- b y$ c', 'a $x b y$ c'],
+        // No pattern strips a setext underline, which Obsidian renders as a heading rule
+        ['a $x\n=====\ny$ b', 'a $x ===== y$ b'],
+        ['a $x\n<span>y</span>$ b', 'a b'],
+        // The callout title pattern drops the title line
+        [
+          '> [!note] Budget: $500\n> We spent 300$ so far',
+          'We spent 300$ so far',
+        ],
+        // The heading pattern drops the heading line `H $x`
+        ['# H $x\ny$ b', 'y$ b'],
+        ['a $x\ny$ b', 'a b'],
+        ['a `$x` b$ c', 'a $x b$ c'],
+        ['a [[x$y]] and $z$ b', 'a x$y and b'],
+        ['a $x `y$` z', 'a ` z'],
+        // The inline footnote pattern drops the footnote Obsidian renders as a reference number
+        ['a ^[note $x] y$ b', 'a y$ b'],
+        ['a $x\n```\ncode\n```\ny$ b', 'a $x y$ b'],
+        ['a \\$x$ b', 'a $x$ b'],
+        ['a $$ b', 'a $$ b'],
+        // Quote prefixes
+        ['a\n    > x', 'a > x'],
+      ])('should render %j as %j', (input, expected) => {
+        expect(sanitizeForTextPreview(input, 'never')).toBe(expected);
+      });
+    });
+
+    // Each row shows its code, math or comment differently from Obsidian 1.16.0 Reading view; the comment says what Obsidian shows
+    describe('Accepted differences from Obsidian', () => {
+      it.each<[string, string]>([
+        // Obsidian shows `X` as code
+        ['> ```\n> code\n    X\nAFTER', 'X AFTER'],
+        // Obsidian renders math: the end trim leaves `$$ a\n` indistinguishable from `$$ a`
+        ['$$ a\n', '$$ a'],
+        // Obsidian renders math
+        ['- $$ a\n  ', '$$ a'],
+        // Obsidian shows `code` as code: indented 8 spaces inside a list item
+        ['1. item\n\n        code\n\nAFTER', '1. item code AFTER'],
+        // Obsidian ends the list at ` b`, so `code` is code
+        ['1. a\n\n b\n\n    code\n\nAFTER', '1. a b code AFTER'],
+        // Obsidian reads no list marker wider than 9 digits, so the fence is code
+        [
+          '1234567890. item\n    ```\n    code\n    ```\nAFTER',
+          '1234567890. item ``` code ``` AFTER',
+        ],
+        // Obsidian opens no list at `2.` inside a paragraph, so `code` is code
+        ['para\n2. item\n\n    code\n\nAFTER', 'para 2. item code AFTER'],
+        // Obsidian shows `code` as code after a table
+        ['| a | b |\n| - | - |\n    code\n\nAFTER', 'code AFTER'],
+        // Obsidian hides `CODE`: two markers on one line
+        ['- - ```\n    CODE\n    ```\n- next', '- ``` CODE next'],
+        // Obsidian reads the fence past the content offset as paragraph text, where the ``` pair shows `code` as an inline code span
+        ['- a\n      ```\n      code\n      ```\n- b', 'a b'],
+        // Obsidian `item`: an unclosed `<!--` hides the rest of the note
+        ['- item\n  <!--\n  hidden\n- next\n\nAFTER', 'item next AFTER'],
+        // Obsidian `AFTER`
+        ['%%\nhidden\n%% %%\nmore\n%%\nAFTER', ''],
+        // Obsidian shows `X` as code
+        ['<!-- c --> t\n    X\nAFTER', 't X AFTER'],
+        // Obsidian shows `<!-->` as text
+        ['a <!--> b', 'a b'],
+        // Obsidian `a $x y$ b`: emphasis around an unbalanced `$` shields it
+        ['a **$x** y$ b', 'a ** b'],
+        // Obsidian `a %% y$ b`: the math opens before the comment
+        ['a $x %%c$%% y$ b', 'a b'],
+        // Obsidian renders math
+        ['a $x\n%%c%%\ny$ b', 'a $x y$ b'],
+        // Obsidian renders math: `2.` does not end the paragraph
+        ['a $x\n2. y$ b', 'a $x 2. y$ b'],
+        // Obsidian renders math: an indented marker with no list open does not end the paragraph
+        ['a $x\n    - y$ b', 'a $x y$ b'],
+        // Obsidian renders math: a lazy line continues the paragraph
+        ['> a $x\ny$ b', 'a $x y$ b'],
+        // Obsidian `a $x y$ b`: a tab-only line inside a list item ends the paragraph
+        ['- a $x\n\t\n  y$ b', 'a b'],
+        // Obsidian renders math: the item's indentation is not whitespace before the closer
+        ['- a\n\n  b $x\n  $ c', 'a b $x $ c'],
+        // Obsidian `item quote`: a quote after a tab keeps its `>`
+        ['- item\n\t> quote', 'item > quote'],
+        // Obsidian shows code `a\` then ``b` y``: an escaped backtick cannot close a code span
+        ['x `a\\`b` y', 'x a\\`b y'],
+      ])('should render %j as %j', (input, expected) => {
+        expect(sanitizeForTextPreview(input, 'never')).toBe(expected);
+      });
     });
   });
 

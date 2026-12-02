@@ -2,7 +2,7 @@
 title: Mobile performance roadmap
 description: iPhone 13 compositor and memory optimization options — empirical findings, the 30fps cap shared with native, prioritized approaches, and status tracking for low-end WKWebView devices.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-29
+updated: 2026-12-02
 ---
 # Mobile performance roadmap
 
@@ -105,7 +105,7 @@ body.is-ios .dynamic-views-masonry .card.image-format-poster.masonry-positioned 
 
 **Status**: Done
 
-`body.classList.add('full-screen-active')` triggers subtree-wide style invalidation across the entire document. Android's show path already avoids body-class invalidation by using inline styles (documented in `full-screen.ts`). iOS hide path still uses the body class.
+`body.classList.add('full-screen-active')` triggers subtree-wide style invalidation across the entire document. Android's show path already avoids body-class invalidation by using inline styles (documented in `src/bases/full-screen/`). iOS hide path still uses the body class.
 
 **Fix**: Move `full-screen-active` from body to leafContent (`[data-type='bases']`) on iOS. CSS selectors split into Android (body class) and iOS (leaf class) variants. Only background-color on body/app-container/workspace uses inline styles (unreachable from leaf).
 
