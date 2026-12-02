@@ -1,12 +1,9 @@
 name: Bug report
-description: Report something that is not working as expected in the Dynamic Views plugin
+description: Report something that is not working as expected in Dynamic Views
 type: Bug
 labels:
   - '⚪️ Pending'
 body:
-  - type: markdown
-    attributes:
-      value: '**Note:** If English is not your first language, please consider using AI tools like ChatGPT to translate your responses.'
   - type: checkboxes
     id: checklist
     attributes:
@@ -18,12 +15,6 @@ body:
           required: true
         - label: I can reproduce the issue in the sandbox vault, or after disabling all other third-party plugins and CSS snippets, switching to default theme, then restarting Obsidian
           required: false
-  - type: markdown
-    attributes:
-      value: '&#8203;'
-  - type: markdown
-    attributes:
-      value: '## Required'
   - type: textarea
     id: steps-to-reproduce
     attributes:
@@ -64,61 +55,11 @@ body:
       render: text
     validations:
       required: true
-  - type: markdown
-    attributes:
-      value: '&#8203;'
-  - type: markdown
-    attributes:
-      value: '## Optional'
   - type: textarea
     id: additional-info
     attributes:
-      label: Additional information
+      label: Additional information (optional)
       description: Provide any additional information that you think might be helpful in solving the issue.
       placeholder: Add additional information here...
-    validations:
-      required: false
-  - type: textarea
-    id: console-logs
-    attributes:
-      label: Console logs
-      description: |-
-        To share console logs:
-
-        1. Open developer tools in Obsidian (`Ctrl+Shift+I` on Windows/Linux, `Cmd+Option+I` on macOS).
-        2. Open the **Console** tab.
-        3. Reproduce the bug.
-        4. Share any console output that appears below.
-
-        **Note:** Console logs can contain file paths, note titles, and other vault details. Please review before sharing.
-      placeholder: Add console logs here...
-    validations:
-      required: false
-  - type: textarea
-    id: plugin-settings
-    attributes:
-      label: Plugin settings
-      description: |-
-        To share your plugin settings:
-
-        1. Open the vault folder in the system file manager.
-        2. Open your Obsidian configuration folder (`.obsidian` by default, hidden on most OSes).
-        3. Open `plugins/dynamic-views`.
-        4. Attach the `data.json` file below.
-      placeholder: Attach data.json here...
-    validations:
-      required: false
-  - type: textarea
-    id: style-settings
-    attributes:
-      label: Style Settings
-      description: |-
-        To share your Style Settings configuration:
-
-        1. Open Style Settings.
-        2. Press the cloud button to the right of the **Dynamic Views** section.
-        3. Paste the copied text here.
-      placeholder: Paste Style Settings here...
-      render: json
     validations:
       required: false
