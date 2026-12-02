@@ -2,7 +2,7 @@
 title: Project structure
 description: Maps every source, test, and stylesheet file in the Dynamic Views plugin to its responsibility.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # Project structure
 
@@ -14,10 +14,10 @@ dynamic-views/
 │   └── ...
 ├── docs/                             # Project docs
 │   └── ...
-├── help/                             # Dynamic Views Help site source, built by Quartz in CI (see help/AGENTS.md)
+├── help/                             # Dynamic Views Help site source, built by Quartz in CI (see help/AGENTS.md). The Quartz setup lives in the quartz-help-kit repository and is edited only there; custom.css, plugins/, both scripts, publish-theme.md and quartz.config.yaml exist here only for help.yml until it builds through the kit, never edited apart from the sidebar order list; previews go through the kit
 │   ├── content/                      # Help pages
 │   ├── plugins/
-│   │   ├── code-blocks/              # Local Quartz transformer plugin: builds code blocks as Obsidian Help does, in place of Quartz's highlighter: colored by Prism, Help's highlighter, so custom.css can apply Obsidian's token rules, with Help's copy button
+│   │   ├── code-blocks/              # Local Quartz transformer plugin: builds code blocks as Obsidian Help does, in place of Quartz's highlighter: colored by Prism, Help's highlighter, so custom.css can color each token as Help does, with Help's copy button
 │   │   ├── graph-neighbors/          # Local Quartz component plugin: marks pages with no links to or from other pages, whose graph the stylesheet hides
 │   │   ├── explorer-menu-width/      # Local Quartz component plugin: closes the phone menu on narrowing to phone width and shows the page list on widening, which Quartz decides only at page load
 │   │   ├── explorer-folds/           # Local Quartz component plugin: opens only the folder holding the current page and folds the rest, as Obsidian Help's sidebar does (Quartz cannot find a page's folder through its permalink), keeping the page list's place across page changes and the current page's row in view
@@ -37,7 +37,9 @@ dynamic-views/
 │   ├── patch-quartz.sh               # Applies the site to an untouched Quartz checkout: copies custom.css in, rewrites plugin strings, hooks the graph into graph-look, adds the local graph's Expand button, draws the tab icon; every rewrite must find its text exactly once
 │   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: installs the local plugins' extra packages (refractor, remark-math), restores the checkout's untouched files, then runs patch-quartz.sh
 │   ├── publish-theme.md              # Log of how the site recreates Obsidian Help's Publish look on Quartz: every change to Quartz's defaults and what it looks like now (developer file, not published)
-│   └── quartz.config.yaml            # Quartz site settings
+│   ├── quartz.config.yaml            # Quartz site settings
+│   ├── site.css                      # The site's own styles, loaded after quartz-help-kit's stylesheet: the light last word of the site name, regular-looking unresolved links on the formatting test pages
+│   └── site.yaml                     # The site's quartz-help-kit settings: title, address, icon, stylesheet, sidebar order
 ├── screenshots/                      # README screenshots
 │   ├── process-screenshots.py        # Crops, resizes and compresses screenshots for the README (with Obsidian Help's shadow baked in) and the help pages
 │   └── README.md                     # How the screenshots are captured and processed
@@ -48,8 +50,18 @@ dynamic-views/
 │   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, the drawn fold set comparison, entry diffing, the render-path decision (chooseRenderPath), custom classes, config rechecks
 │   │   ├── correction-guards.ts      # Masonry correction guard state + isCorrectionBlocked authority
 │   │   ├── grid-equalize.ts          # Grid row height equalization for contain-fit covers/posters: every card in a row takes the tallest image ratio in the row
+│   │   ├── full-screen/              # Phone full screen: hides and shows the bars as a card view scrolls; one controller, one backend per platform
+│   │   │   ├── android-bars.ts       # AndroidBars: spacer, show overlays, WAAPI bar motion, hide settle, height lock, top resolve, search row sync
+│   │   │   ├── backend.ts            # BarsHost and BarsBackend contracts, LeafElements, ENABLED_CLASS, setInline()
+│   │   │   ├── band-tap.ts           # createBandTap(): a tap in the band over the status bar and hidden header, its delayed reveal, fling refusal and click eater
+│   │   │   ├── controller.ts         # FullScreenController: mount and unmount, listeners, the toggle, press reveal, leaf changes, resize timers, scroll-past-end
+│   │   │   ├── index.ts              # createFullScreenController() factory and its guards
+│   │   │   ├── ios-lift.ts           # IosLift: the lift layout, cover and shield, SHIFT and PANE, shield and top-zone timers
+│   │   │   ├── scroll-rules.ts       # createScrollRules(): the pure per-step hide and show decision
+│   │   │   ├── settle-slot.ts        # createSettleSlot(): one pending cleanup job, run once the list has been still
+│   │   │   ├── system-chrome.ts      # Status bar calls, root split mask (createRootMask()), body backgrounds, navbar hidden inlines, isKeyboardUp()
+│   │   │   └── tuning.ts             # Every full screen number: scroll rules, band tap, settle and resize waits, bar motion, slide distances, scroll-past-end fraction
 │   │   ├── grid-view.ts              # Grid layout view
-│   │   ├── full-screen.ts              # Full screen mobile scrolling + createFullScreenController() factory
 │   │   ├── masonry-view.ts           # Masonry layout view
 │   │   ├── scroll-pin.ts             # Scroll pin: samples the on-screen cards before a layout pass and measures how far the first unresized one drifted, plus the native scroll anchoring feature test
 │   │   ├── shared-renderer.ts        # Shared card rendering (deduplicates grid/masonry)
@@ -95,6 +107,8 @@ dynamic-views/
 │   │   │   ├── index.ts              # Arrow navigation, hover-to-start, modal and image viewer guards; re-exports what the views and the card renderer use
 │   │   │   ├── nav-target.ts         # Pure target math: navigation rects, which card an arrow key moves to, arrow key test
 │   │   │   └── selectors.ts          # Card selectors more than one module above matches against
+│   │   ├── markdown-parsing/         # Markdown syntax scanning the embed extractor and the text preview stripper share
+│   │   │   └── opaque-scan.ts        # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, %% and <!-- --> comments) + cardlink block bodies
 │   │   ├── multi-image/              # Multi-image covers and thumbnails in Slide and Scrub mode, split by what each part serves
 │   │   │   ├── frame-state.ts        # Which frame each multi-image <img> shows or awaits, and the source each card picture holds (a YouTube entry's start rung); the one write path for card picture src
 │   │   │   ├── hover-zoom.ts         # Cover hover zoom: eligibility for the frame a hover starts on, canceled on the first frame change
@@ -104,7 +118,6 @@ dynamic-views/
 │   │   │   ├── slide.ts              # Slide mode: the Slide navigator (createSlideNavigator) and its wheel and touch gestures
 │   │   │   └── steps.ts              # Frame steps both modes share (stepFromShownFrame, stepClassesFor, swapFrameRoles), the step animation's lifecycle (createFrameStepAnimation), the skip loop the image viewer's steps share (firstUnbrokenIndex, getNextImageIndex) + shared visibility reset IO
 │   │   ├── notebook-navigator.ts     # Notebook Navigator plugin integration
-│   │   ├── opaque-scan.ts            # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, %% and <!-- --> comments) + cardlink block bodies
 │   │   ├── open-file-action.ts       # Per-view open file action classes (open on title vs on card), set on the view container
 │   │   ├── pane-target.ts            # Owning-leaf lookup, pinned-aware pane type resolution for file and URL opens, web viewer routing
 │   │   ├── pending-picture.ts        # Pending external pictures: the imageless structure the failure path and parking share, the per-document hidden holder a parked picture loads in, park/restore/drop/discard records, unload cleanup
@@ -187,7 +200,7 @@ dynamic-views/
 │   │   ├── _cover.scss               # Cover flexbox system, wrapper positioning, masonry cover height overrides
 │   │   ├── _title-area.scss          # Title, subtitle, Icon property glyph, extension badge
 │   │   ├── _image-color.scss         # Color-filled cover/thumbnail/poster/backdrop: background rule + poster/backdrop tint arms; icon-filled arm: background suppression, card-derived glyph color, one absolute layout rule
-│   │   ├── _image.scss               # Shared image styles across all formats (redraw no-fade, fullbleed img)
+│   │   ├── _image.scss               # Shared image styles across all formats (load gate, full-opacity hold, dim, fullbleed img)
 │   │   ├── _multi-image.scss         # Multi-image frames: frame step animations, Slide nav arrows, multi-image icon, both indicators' hide during a hover scrub and hidden state after a swipe, single-image degrade, hover zoom cancel
 │   │   ├── _poster.scss              # Poster image format
 │   │   ├── _previews.scss            # Thumbnail sizing, text preview, position layouts
@@ -223,8 +236,11 @@ dynamic-views/
 │   │   ├── card-view-shared.test.ts
 │   │   ├── change-detection.test.ts
 │   │   ├── correction-guards.test.ts
+│   │   ├── full-screen/
+│   │   │   ├── factory.test.ts
+│   │   │   ├── scroll-rules.test.ts
+│   │   │   └── settle-slot.test.ts
 │   │   ├── full-screen-behavior.test.ts
-│   │   ├── full-screen-factory.test.ts
 │   │   ├── grid-cold-start.test.ts
 │   │   ├── grid-equalize.test.ts
 │   │   ├── grid-row-equalize-schedule.test.ts
@@ -289,6 +305,8 @@ dynamic-views/
 │   │   ├── keyboard-nav-scroll-cancel.test.ts
 │   │   ├── keyboard-nav-scroll-correction.test.ts
 │   │   ├── keyboard-nav-unhide.test.ts
+│   │   ├── markdown-parsing/
+│   │   │   └── opaque-scan.test.ts
 │   │   ├── multi-image/
 │   │   │   ├── frame-state.test.ts
 │   │   │   ├── hover-zoom.test.ts
@@ -298,7 +316,6 @@ dynamic-views/
 │   │   │   ├── slide-navigator.test.ts
 │   │   │   ├── slide-wheel-guard.test.ts
 │   │   │   └── status-probe.test.ts
-│   │   ├── opaque-scan.test.ts
 │   │   ├── open-file-action.test.ts
 │   │   ├── pane-target.test.ts
 │   │   ├── pending-picture.test.ts
@@ -337,7 +354,7 @@ dynamic-views/
 │   │   ├── bases-config.ts           # createBasesConfigStub() — minimal BasesViewConfig stand-in
 │   │   ├── card-view-harness.ts      # CardViewHarness — the minimal constructed CardViewShared; contentHiddenReveal — the shared content-hidden reveal methods for a plain view stub
 │   │   ├── frame-queue.ts            # installFakeRaf — a manual rAF queue a suite flushes frame by frame
-│   │   ├── full-screen-fixtures.ts   # Phone full screen fixtures: the Capacitor StatusBar stub installed at import (statusBar), makeDOM, makePlugin, stubLiftLayout, addSearchRow, addMaskedRootSplit, setKeyboardHeight, deliverResize
+│   │   ├── full-screen-fixtures.ts   # Phone full screen fixtures: the Capacitor StatusBar stub installed at import (statusBar), makeDOM, makePlugin, the fake workspace (activateLeaf, resetWorkspace, leafChangeListenerCount), stubLiftLayout, addSearchRow, addMaskedRootSplit, setKeyboardHeight, deliverResize, scrollListTo, mousedown, touch
 │   │   ├── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, fireTouch, flushMicrotasks (re-exported from async.ts), mountDualImageEmbed
 │   │   ├── preload-fixtures.ts       # Preload worker and status probe stubs: the Image stubs (LoadingImage, HttpFailingImage, DeferredImage), usePreloadStubs, mockStatus, requestedUrls, deferred (re-exported from async.ts)
 │   │   ├── resize-observer.ts        # InertResizeObserver, RecordingResizeObserver, StubResizeObserver — the ResizeObserver stand-ins jsdom lacks: one that never delivers, one recording each instance with spies and its callback, one recording what it observes and delivering a content-box entry

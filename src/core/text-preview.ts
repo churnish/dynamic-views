@@ -4,7 +4,7 @@
  */
 
 import { App, TFile } from 'obsidian';
-import { scanOpaque, INLINE_CODE_REGEX } from './opaque-scan';
+import { scanOpaque, INLINE_CODE_REGEX } from './markdown-parsing/opaque-scan';
 import { readNote } from '../utils/note-read';
 import {
   stripFrontmatter,

@@ -20,7 +20,7 @@ import {
   toSerializedUrl,
   WIKILINK_TARGET,
 } from './image';
-import { scanOpaque } from './opaque-scan';
+import { scanOpaque } from './markdown-parsing/opaque-scan';
 import {
   stripFrontmatter,
   truncateAtLineBoundary,

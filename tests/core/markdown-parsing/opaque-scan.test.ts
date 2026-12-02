@@ -1,8 +1,8 @@
 import { vi } from 'vitest';
 import { App, TFile } from 'obsidian';
-import { scanOpaque } from '../../src/core/opaque-scan';
-import { extractImageEmbeds } from '../../src/core/image-extraction';
-import { sanitizeForTextPreview } from '../../src/core/text-preview';
+import { scanOpaque } from '../../../src/core/markdown-parsing/opaque-scan';
+import { extractImageEmbeds } from '../../../src/core/image-extraction';
+import { sanitizeForTextPreview } from '../../../src/core/text-preview';
 
 /** Cut every comment out of `content`, using full code detection. */
 function cut(content: string): string {
