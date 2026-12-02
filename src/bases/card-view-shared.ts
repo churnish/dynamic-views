@@ -1731,7 +1731,7 @@ export abstract class CardViewShared extends BasesView {
     if (target === this.containerEl.ownerDocument.body) return true;
     const scope =
       this.containerEl.closest<HTMLElement>('.workspace-leaf') ?? this.scrollEl;
-    // contains rather than an instanceof Node test, which is false for a popout's elements
+    // contains rather than an instanceof Node test, which before Obsidian 1.16 is false for a popout's elements (minAppVersion predates 1.16)
     return scope.contains(target as Node | null);
   }
 

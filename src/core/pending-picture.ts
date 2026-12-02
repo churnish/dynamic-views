@@ -91,7 +91,7 @@ export function applyImagelessStructure(
 
   // Thumbnail: remove .card-thumbnail, inject .card-thumbnail-placeholder
   // Removal (not hiding) ensures :only-child CSS collapse rule in _previews.scss works
-  // A null check, NOT `instanceof HTMLElement`: in a popout the module's binding is the MAIN window's constructor, so the test was false for a card built from the popout's own document and the placeholder never went in.
+  // A null check, NOT `instanceof HTMLElement`: in a popout the module's binding is the MAIN window's constructor, and before Obsidian 1.16 (minAppVersion predates it) the test was false for a card built from the popout's own document, so the placeholder never went in.
   const thumbEl = cardEl.querySelector<HTMLElement>('.card-thumbnail');
   if (thumbEl) {
     const parent = thumbEl.parentElement;

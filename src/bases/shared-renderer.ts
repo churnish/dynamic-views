@@ -1842,7 +1842,7 @@ export class SharedCardRenderer {
     // The next slot's card first: the mounted window is contiguous, so when the window's first card scrolls away its neighbor is the new first, and the query below would walk every placeholder slot above it
     const neighbor = cardEl.parentElement?.nextElementSibling
       ?.firstElementChild as HTMLElement | null | undefined;
-    // A class test rather than instanceof HTMLElement, which is false for a popout's elements. Matching tabindex -1 passes over the departing card, the only one carrying 0, on the unmount paths that clean a card up before detaching it
+    // A class test rather than instanceof HTMLElement, which before Obsidian 1.16 is false for a popout's elements (minAppVersion predates 1.16). Matching tabindex -1 passes over the departing card, the only one carrying 0, on the unmount paths that clean a card up before detaching it
     const next = neighbor?.classList.contains('card')
       ? neighbor
       : container?.querySelector<HTMLElement>('.card[tabindex="-1"]');
@@ -1875,7 +1875,7 @@ export class SharedCardRenderer {
     this.modNavSuppressesPreview = true;
     const win = getOwnerWindow(el);
     // Any keyup with neither modifier still down ends the run, so the release is caught whether the user lifts Meta or Control last. The window's `focus` covers the modifier being released while the window is NOT focused, where no keyup ever arrives — Cmd+Tab away and back. `blur` would seem the natural counterpart and is deliberately NOT used: the run itself opens a file on every press, which can move focus off this window, so blur fires DURING the gesture and released the suppression a few frames after it started.
-    // Structural read, NOT `e instanceof KeyboardEvent`: in a popout the module's KeyboardEvent binding is the MAIN window's constructor, so the test is false for an event the popout created and the guard fell through — measured as an arrow keyup releasing the run while Mod was still held. A blur carries neither flag, so it reads as released, which is what it means.
+    // Structural read, NOT `e instanceof KeyboardEvent`: in a popout the module's KeyboardEvent binding is the MAIN window's constructor, and before Obsidian 1.16 (minAppVersion predates it) the test is false for an event the popout created, so the guard fell through — measured as an arrow keyup releasing the run while Mod was still held. A blur carries neither flag, so it reads as released, which is what it means.
     const release = (e: Event) => {
       const keys = e as Partial<KeyboardEvent>;
       if (keys.metaKey || keys.ctrlKey) return;
@@ -4551,7 +4551,7 @@ export class SharedCardRenderer {
       'mouseleave',
       (e) => {
         const cardEl = iconEl.closest<HTMLElement>('.card');
-        // Structural read, NOT `to instanceof Node`: in a popout the module's `Node` binding is the MAIN window's constructor, so the test was false for a card built from the popout's own document and the preview was never re-armed — a mouse boundary event's `relatedTarget` is an element or null.
+        // Structural read, NOT `to instanceof Node`: in a popout the module's `Node` binding is the MAIN window's constructor, and before Obsidian 1.16 (minAppVersion predates it) the test was false for a card built from the popout's own document, so the preview was never re-armed — a mouse boundary event's `relatedTarget` is an element or null.
         const to = e.relatedTarget as Node | null;
         if (!cardEl || !to || !cardEl.contains(to)) return;
         // A live popover means Obsidian would create a second one over the first

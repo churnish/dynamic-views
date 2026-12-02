@@ -135,7 +135,7 @@ leaf.view.containerEl.querySelectorAll('.dynamic-views .card').length
 | `compact-mode` | Compact card layout |
 | `compact-stacked` | Compact with stacked layout |
 | `content-hidden` | Card content hidden (content-visibility) |
-| `image-has-pixels` | The card image has painted its first rows; lifts the fade and sets the known ratio before `image-ready` |
+| `image-has-pixels` | The card image has painted its first rows; shows the picture and sets the known ratio before `image-ready` |
 | `image-ready` | Cover/thumbnail image loaded |
 | `image-pending` | The card's external picture is not yet proven: its picture box waits in the body-level holder, and the card draws its failure structure (see [Pending pictures](#pending-pictures)) |
 | `multi-image` | On `.card-cover`/`.card-thumbnail` — scrubbable multi-image surface |
@@ -174,30 +174,30 @@ The search row is a sibling: `div.bases-search-row`.
 
 ## Full-screen controller elements
 
-The `FullScreenController` (`src/bases/full-screen.ts`) targets these elements on mobile:
+The `FullScreenController` (`src/bases/full-screen/controller.ts`) resolves these elements once, into `LeafElements`, on phone:
 
 | Property | Selector | Discovery method |
 |---|---|---|
 | `scrollEl` | `.bases-view` | Passed via `FullScreenElements` interface |
 | `container` | `.dynamic-views-bases-container` | Passed via `FullScreenElements` interface |
 | `viewContent` | `.view-content` | Passed via `FullScreenElements` interface |
-| `navbarEl` | `.mobile-navbar` | Passed via `FullScreenElements` interface |
-| `viewHeaderEl` | `.view-header` | `viewContent.parentElement.querySelector('.view-header')` |
-| `toolbarEl` | `.bases-header` | `leafContent.querySelector('.bases-header')` |
-| `searchRowEl` | `.bases-search-row` | `leafContent.querySelector('.bases-search-row')` |
+| `navbar` | `.mobile-navbar` | Passed via `FullScreenElements` interface |
+| `leafContent` | `.workspace-leaf-content` | `viewContent.parentElement` |
+| `viewHeader` | `.view-header` | `leafContent.querySelector('.view-header')` |
+| `toolbar` | `.bases-header` | `leafContent.querySelector('.bases-header')` |
+| `searchRow` | `.bases-search-row` | `leafContent.querySelector('.bases-search-row')` |
 
-Note: `toolbarEl` targets `.bases-header` (the full header), NOT `.bases-toolbar` (the toolbar inside it).
+Note: `toolbar` targets `.bases-header` (the full header), NOT `.bases-toolbar` (the toolbar inside it). On Android, `.mobile-navbar` is detached from the document while the soft keyboard is up, and the same element returns after.
 
 ### Full-screen CSS state classes
 
-These classes are applied by the `FullScreenController` during bar hide/show transitions on mobile:
+These classes are applied by the full screen backends during bar hide/show transitions on phone (the full list, leaf classes included, is in [full-screen.md](../arch/full-screen.md#css-state-classes)):
 
 | Class | Element | When applied | Platform |
 |---|---|---|---|
-| `dynamic-views-tap-shield` | `.view-header` | After hide settle (both platforms) | Both |
+| `dynamic-views-tap-shield` | `.view-header` | At the hide's settle, removed on show | Android only |
 | `dynamic-views-navbar-animated` | `.mobile-navbar` | At mount, removed at unmount | Android only |
-| `dynamic-views-navbar-hidden` | `.mobile-navbar` | During hide rAF, removed by `clearNavbarInlines()` | Android only |
-| `dynamic-views-navbar-show` | `.mobile-navbar` | During show path, removed by `clearNavbarInlines()` | iOS only |
+| `dynamic-views-navbar-hidden` | `.mobile-navbar` | In the hide frame, removed by `clearNavbarHidden()` | Android only |
 
 ## Embed wrappers
 
@@ -328,7 +328,7 @@ Each of these reads as a broken feature, or as a passing check, when a probe mis
 ### Popout realms
 
 - **The path that drew a card decides its realm.** In a popout, a fresh draw and a virtual-scroll remount build a card from main-window elements — `instanceof HTMLElement` is true while `ownerDocument` is the popout's. Masonry's in-place replacement for a picture change builds popout-realm elements instead, since it renders into a scratch parent made by the popout window's own `createDiv()`.
-  - **Precondition** for a popout probe of a cross-window `instanceof` test: say which path drew the card.
+  - **Precondition** for a popout probe of a cross-window `instanceof` test before Obsidian 1.16: say which path drew the card. From 1.16, the main window's node and event classes match popout-realm nodes and events too, so the path no longer decides an `instanceof Node` or `instanceof HTMLElement` result.
 
 ### Network requests
 

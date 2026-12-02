@@ -353,7 +353,7 @@ Step 7 runs last because every class it derives depends on the DOM the six steps
 
 ### Image-load coalescing
 
-> For the full image loading pipeline, dedup caching, and fade-in pattern, see [image-loading.md](image-loading.md).
+> For the full image loading pipeline, dedup caching, and when a card picture shows, see [image-loading.md](image-loading.md).
 
 - **Pattern**: Single RAF debounce via `pendingImageRelayout` flag.
 - **Effect**: ~60 concurrent image loads → 1 layout per frame instead of 60.
@@ -370,7 +370,7 @@ Step 7 runs last because every class it derives depends on the DOM the six steps
 
 ### Cross-window observer context
 
-- **Problem**: Plugin code runs in the main window's module context. `new ResizeObserver()` / `new IntersectionObserver()` resolve to the main window's constructor. In Electron, each popout BrowserWindow has its own V8 isolate — observers from the main window silently fail to fire callbacks for DOM elements in a popout window.
+- **Problem**: Plugin code runs in the main window's module context. `new ResizeObserver()` / `new IntersectionObserver()` resolve to the main window's constructor. In Electron, each popout BrowserWindow is a separate JavaScript realm with its own constructors, in the same V8 isolate as the main window — observers from the main window silently fail to fire callbacks for DOM elements in a popout window.
 - **Detection**: `observerWindow` field tracks the window context of existing observers. On each `setupMasonryLayout` call, `masonryContainer.ownerDocument.defaultView` is compared against `observerWindow`. On mismatch (view moved to a different window), existing observers are disconnected and nullified, forcing re-creation in the correct context.
 - **Creation**: Guarded observers (`layoutResizeObserver`, `cardResizeObserver`) use `new (this.observerWindow ?? window).ResizeObserver(...)`. The `scrollResizeObserver` (recreated each call) uses a local `const RO = (container.ownerDocument.defaultView ?? window).ResizeObserver`.
 - **Per-card observers** (in [shared-renderer.ts](../../src/bases/shared-renderer.ts)): No field needed — derive the window inline from `cardEl.ownerDocument.defaultView` at each creation site.

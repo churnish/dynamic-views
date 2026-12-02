@@ -10,6 +10,8 @@ Obsidian's "Open in new window" creates an Electron `BrowserWindow` with a separ
 
 For the full list of cross-window pitfalls (silent observer failures, stale hit-testing, `instanceof` failures, RAF ID scoping, `defaultView` null after close), see `odkb/electron-popout-quirks.md`.
 
+- **`instanceof` on popout nodes and events**: before Obsidian 1.16, `instanceof` against the module's node and event classes (`Node`, `HTMLElement`, `KeyboardEvent`) is false for a popout's nodes and events. From 1.16 it matches them, but other classes, such as `File` and `DOMRect`, still do not match across windows. The plugin keeps its duck-typed tests (`contains`, `classList`, `closest`) because `minAppVersion` predates 1.16.
+
 ## Core rule: derive from DOM
 
 In `src/core/` and `src/bases/`, never use bare `document`, `window`, `new ResizeObserver`, `new IntersectionObserver`, `getComputedStyle`, `matchMedia`, `navigator`, or `document.createElement`. Always derive the correct window/document from the nearest DOM element.
@@ -65,7 +67,7 @@ getOwnerWindow(wrapper).getComputedStyle(wrapper).fontSize;
 
 | Directory | Files |
 |---|---|
-| `src/bases/` | `card-view-shared.ts`, `full-screen.ts`, `grid-view.ts`, `masonry-view.ts`, `scroll-pin.ts`, `shared-renderer.ts`, `utils.ts` |
+| `src/bases/` | `card-view-shared.ts`, `full-screen/controller.ts`, `full-screen/system-chrome.ts`, `grid-view.ts`, `masonry-view.ts`, `scroll-pin.ts`, `shared-renderer.ts`, `utils.ts` |
 | `src/core/` | `color-scale-probe.ts`, `context-menu.ts`, `embed-scroll-fade.ts`, `emoji-glyph.ts`, `hover-and-touch.ts`, `icon-alignment.ts`, `image-loader.ts`, `image-viewer-gestures.ts`, `image-viewer.ts`, `keyboard-nav/card-reveal.ts`, `keyboard-nav/focus-state.ts`, `multi-image/steps.ts`, `poster.ts`, `scroll-gradient.ts`, `scroll-preservation.ts`, `text-preview-dom.ts`, `truncation-cut.ts` |
 | `src/utils/` | `card-spacing.ts` |
 | `src/` | `plugin-settings.ts` |
@@ -161,5 +163,5 @@ A binding typed `OwnerWindow` does typecheck: `win.createDiv(cls)` calls that wi
 - **`new ResizeObserver(cb).observe(popoutEl)`** — uses the main window's `ResizeObserver` constructor. The observer silently never fires. Use `new getOwnerWindow(popoutEl).ResizeObserver(cb)`.
 - **`window.requestAnimationFrame(cb)` then `window.cancelAnimationFrame(id)`** — if the element is in a popout, the RAF runs in the main window's frame loop (wrong timing) and cancellation may target the wrong ID pool. Use `getOwnerWindow(el).requestAnimationFrame(cb)`.
 - **`getComputedStyle(el)` without qualifying the window** — reads from the main window's style context, which may return different values if the popout has different viewport dimensions. Use `getOwnerWindow(el).getComputedStyle(el)`.
-- **`document.createElement('div')` for visible DOM** — creates the element in the main window's document. Appending it to a popout element works but can cause `instanceof` failures and style resolution issues. Use `el.ownerDocument.createElement('div')`.
+- **`document.createElement('div')` for visible DOM** — creates the element in the main window's document. Appending it to a popout element works but can cause `instanceof` failures (before Obsidian 1.16) and style resolution issues. Use `el.ownerDocument.createElement('div')`.
 - **Canceling RAF after nullifying the window reference** — the `?? window` fallback targets the main window, making the cancel a no-op. Always cancel before clearing the reference. See `odkb/electron-popout-quirks.md` for details.
