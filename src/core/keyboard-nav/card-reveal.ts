@@ -25,14 +25,16 @@ const SCROLL_DRIFT_TOLERANCE = 4;
 /** Where a reveal lands its target. `center` is never asked for, so the landing math leaves it out. */
 type RevealBlock = 'start' | 'end' | 'nearest';
 
-/** The scroll port a card sits in. Found by walking up rather than by naming a class, so this module stays free of the Bases DOM it renders into. */
-function findScrollPort(el: HTMLElement): HTMLElement | null {
+/** The scroll port a card sits in. Found by walking up rather than by naming a class, so this module stays free of the Bases DOM it renders into. `viewScroller`, the view's own scroller, counts whenever the walk reaches it and it overflows, whatever its computed overflow: a Tab's glide hold hides it while programmatic scrolls still move it, and a view that does not overflow still falls through to the note around it. */
+function findScrollPort(
+  el: HTMLElement,
+  viewScroller: HTMLElement | null = null
+): HTMLElement | null {
   const win = getOwnerWindow(el);
   let node = el.parentElement;
   while (node) {
-    const overflowY = win.getComputedStyle(node).overflowY;
     if (
-      (overflowY === 'auto' || overflowY === 'scroll') &&
+      (node === viewScroller || hasScrollingOverflow(win, node)) &&
       node.scrollHeight > node.clientHeight
     ) {
       return node;
@@ -40,6 +42,21 @@ function findScrollPort(el: HTMLElement): HTMLElement | null {
     node = node.parentElement;
   }
   return null;
+}
+
+/** Whether `node`'s computed vertical overflow lets it scroll. */
+function hasScrollingOverflow(win: Window, node: HTMLElement): boolean {
+  const overflowY = win.getComputedStyle(node).overflowY;
+  return overflowY === 'auto' || overflowY === 'scroll';
+}
+
+/** Every scroller above `port`, innermost first. Found once per reveal, with its port and before the reveal scrolls anything, since the walk reads each ancestor's computed style up to the document root and a held key's re-assert two frames later would repeat it. */
+function findOuterScrollers(port: HTMLElement): HTMLElement[] {
+  const scrollers: HTMLElement[] = [];
+  for (let outer = findScrollPort(port); outer; outer = findScrollPort(outer)) {
+    scrollers.push(outer);
+  }
+  return scrollers;
 }
 
 /** Whether a card lies wholly inside the port, so revealing it needs no scroll. */
@@ -67,7 +84,12 @@ export interface CardRevealPlan {
   port: HTMLElement | null;
   /** Whether `port` is the view's own scroller, the only one the view's top row may scroll to the very top: a base in a note whose view does not overflow has the note's scroller as its port, and scrolling that to zero threw the note to its very top. */
   portIsViewScroller: boolean;
+  /** The scrollers above `port`, innermost first, which the reveal keeps the target in sight of — see findOuterScrollers. */
+  outerScrollers: readonly HTMLElement[];
 }
+
+/** A plan's outer scrollers when it has no port, shared so a press with nothing to scroll allocates nothing. */
+const NO_SCROLLERS: readonly HTMLElement[] = [];
 
 /** Where the reveal should put a card the navigation just landed on. `viewScroller` is the view's own scroller.
  *
@@ -79,10 +101,18 @@ export function planCardReveal(
   key: string,
   viewScroller: HTMLElement | null
 ): CardRevealPlan {
-  const port = findScrollPort(card);
+  const port = findScrollPort(card, viewScroller);
   // Nothing to measure against, so the browser's own minimal scroll is the only safe reveal
-  if (!port) return { block: 'nearest', port, portIsViewScroller: false };
+  if (!port) {
+    return {
+      block: 'nearest',
+      port,
+      portIsViewScroller: false,
+      outerScrollers: NO_SCROLLERS,
+    };
+  }
   const portIsViewScroller = port === viewScroller;
+  const outerScrollers = findOuterScrollers(port);
   const portRect = port.getBoundingClientRect();
   const cardRect = card.getBoundingClientRect();
 
@@ -95,23 +125,25 @@ export function planCardReveal(
       port.scrollTop > 0 &&
       isInViewTopRow(card)
     ) {
-      return { block: 'start', port, portIsViewScroller };
+      return { block: 'start', port, portIsViewScroller, outerScrollers };
     }
     return {
       block: verticalRevealBlock(cardRect, portRect),
       port,
       portIsViewScroller,
+      outerScrollers,
     };
   }
 
   // Horizontal movement guarantees only that the card's TOP edge is visible. `nearest` scrolls the minimum to fit the card, which already reveals a top-clipped card's top edge and never hides it when only the bottom is clipped — so the sole gap is a card TALLER than the port, where nothing fits and `nearest` may settle on the bottom edge instead. Top-aligning only when the top is actually out of view keeps a sideways press from scrolling further than the invariant needs.
   if (cardRect.top < portRect.top) {
-    return { block: 'start', port, portIsViewScroller };
+    return { block: 'start', port, portIsViewScroller, outerScrollers };
   }
   return {
     block: isWhollyInside(cardRect, portRect) ? null : 'nearest',
     port,
     portIsViewScroller,
+    outerScrollers,
   };
 }
 
@@ -155,9 +187,12 @@ function isInViewTopRow(card: HTMLElement): boolean {
   return isInFirstRowOf(card, section);
 }
 
-/** Whether no part of the card lies inside its scroll port, so its ring cannot be seen at all. */
-export function isOutsideScrollPort(card: HTMLElement): boolean {
-  const port = findScrollPort(card);
+/** Whether no part of the card lies inside its scroll port, so its ring cannot be seen at all. `viewScroller` is the view's own scroller, as planCardReveal takes it. */
+export function isOutsideScrollPort(
+  card: HTMLElement,
+  viewScroller: HTMLElement | null
+): boolean {
+  const port = findScrollPort(card, viewScroller);
   if (!port) return false;
   const portRect = port.getBoundingClientRect();
   const cardRect = card.getBoundingClientRect();
@@ -169,8 +204,9 @@ function isClipped(card: HTMLElement, port: HTMLElement): boolean {
   const portRect = port.getBoundingClientRect();
   const cardRect = card.getBoundingClientRect();
   // A card taller than the port can never fit; correcting it would fight the smooth scroll forever.
-  if (cardRect.height > portRect.height) return false;
-  return cardRect.top < portRect.top || cardRect.bottom > portRect.bottom;
+  return (
+    cardRect.height <= portRect.height && !isWhollyInside(cardRect, portRect)
+  );
 }
 
 /** The lines a reveal lands an element on, in px down from the port's top edge — the ones `scrollIntoView` aligns to. */
@@ -229,10 +265,11 @@ function scrollAndReport(
   if (behavior === 'smooth') onSmoothScroll?.(scroller);
 }
 
-/** Scroll `port` to `top`, then each scroller above it by the least that keeps `card` in sight. The port alone takes the reveal's alignment: `scrollIntoView` aligns every scrolling ancestor, so in a base in a note it scrolled the note too, putting the card at the note pane's edge and the note text above the base out of view. An outer scroller moves only when the card would otherwise land outside it, as when the note has scrolled part of the base away. */
+/** Scroll `port` to `top`, then each of `outerScrollers` by the least that keeps `card` in sight. The port alone takes the reveal's alignment: `scrollIntoView` aligns every scrolling ancestor, so in a base in a note it scrolled the note too, putting the card at the note pane's edge and the note text above the base out of view. An outer scroller moves only when the card would otherwise land outside it, as when the note has scrolled part of the base away. */
 function scrollPortTo(
   card: HTMLElement,
   port: HTMLElement,
+  outerScrollers: readonly HTMLElement[],
   top: number,
   behavior: ScrollBehavior,
   onSmoothScroll: SmoothScrollReport | undefined
@@ -249,7 +286,7 @@ function scrollPortTo(
   if (behavior === 'smooth' && shift !== 0) onSmoothScroll?.(port);
   // Where the card will sit once the port's scroll lands, which a smooth scroll has not reached yet
   keepInOuterScrollers(
-    port,
+    outerScrollers,
     cardRect.top - shift,
     cardRect.bottom - shift,
     behavior,
@@ -257,15 +294,15 @@ function scrollPortTo(
   );
 }
 
-/** Scroll each scroller above `port` by the least that keeps a card whose edges will sit at `cardTop` and `cardBottom` on screen in sight. */
+/** Scroll each of `outerScrollers`, innermost first, by the least that keeps a card whose edges will sit at `cardTop` and `cardBottom` on screen in sight. */
 function keepInOuterScrollers(
-  port: HTMLElement,
+  outerScrollers: readonly HTMLElement[],
   cardTop: number,
   cardBottom: number,
   behavior: ScrollBehavior,
   onSmoothScroll: SmoothScrollReport | undefined
 ): void {
-  for (let outer = findScrollPort(port); outer; outer = findScrollPort(outer)) {
+  for (const outer of outerScrollers) {
     const outerRect = outer.getBoundingClientRect();
     let delta = 0;
     if (cardTop < outerRect.top) delta = cardTop - outerRect.top;
@@ -281,13 +318,14 @@ function keepInOuterScrollers(
 /** Bring a card that already lies wholly inside its port into the view of the scrollers above it, which the port's plan cannot see: in a base in a note, the note may have scrolled it out of sight. */
 function revealInOuterScrollers(
   card: HTMLElement,
-  port: HTMLElement,
+  outerScrollers: readonly HTMLElement[],
   behavior: ScrollBehavior,
   onSmoothScroll: SmoothScrollReport | undefined
 ): void {
+  if (outerScrollers.length === 0) return;
   const cardRect = card.getBoundingClientRect();
   keepInOuterScrollers(
-    port,
+    outerScrollers,
     cardRect.top,
     cardRect.bottom,
     behavior,
@@ -399,23 +437,22 @@ function correctAfterScroll(
   schedule();
 }
 
-/** Bring a card into view the way an arrow key would, but aligned by the card's POSITION rather than by a key — for a focus move whose target, unlike an arrow's, is not chosen from what is on screen. A successor above the pane comes in top-aligned, one below comes in bottom-aligned, and a fully visible one — which includes every card that slid into the deleted slot — leaves the pane alone, though a note around a base still brings it into its own view. `viewScroller` is the view's own scroller, as planCardReveal takes it. */
+/** Bring a card into view the way an arrow key would, but aligned by the card's POSITION rather than by a key — for a focus move whose target no arrow's direction picked: the delete restore's successor, the card a Tab landed on mid-glide, the hovered card an arrow press starts navigation from. One above the pane comes in top-aligned, one below comes in bottom-aligned, and a fully visible one — which includes every card that slid into a deleted slot — leaves the pane alone, though a note around a base still brings it into its own view. `viewScroller` is the view's own scroller, as planCardReveal takes it. */
 export function revealIfClipped(
   card: HTMLElement,
   viewScroller: HTMLElement | null,
   {
     onSmoothScroll,
     instant = false,
-    port = findScrollPort(card),
   }: {
     onSmoothScroll?: SmoothScrollReport;
     /** Jump as a held arrow key's reveal does, for a reveal that only takes back a few pixels. */
     instant?: boolean;
-    /** The scroller to reveal in, for a caller whose scroller findScrollPort cannot see: one whose overflow is hidden for a momentum stop still takes programmatic scrolls. */
-    port?: HTMLElement | null;
   } = {}
 ): void {
+  const port = findScrollPort(card, viewScroller);
   if (!port) return;
+  const outerScrollers = findOuterScrollers(port);
   const block = verticalRevealBlock(
     card.getBoundingClientRect(),
     port.getBoundingClientRect()
@@ -423,7 +460,7 @@ export function revealIfClipped(
   if (!block) {
     revealInOuterScrollers(
       card,
-      port,
+      outerScrollers,
       instant ? 'instant' : 'smooth',
       onSmoothScroll
     );
@@ -432,7 +469,12 @@ export function revealIfClipped(
   // `instant` takes a held key's path: a jump in the same task, re-asserted two frames out
   revealCard(
     card,
-    { block, port, portIsViewScroller: port === viewScroller },
+    {
+      block,
+      port,
+      portIsViewScroller: port === viewScroller,
+      outerScrollers,
+    },
     instant,
     onSmoothScroll
   );
@@ -458,14 +500,12 @@ export function revealCard(
   cancelPendingReveal();
   // An earlier reveal's smooth scroll keeps animating after its token is canceled and can carry a target that is in view now out of it, and only a fresh `nearest` scroll replaces that animation. With nothing in flight the pane is at rest, so a wholly visible target needs neither a port scroll nor a correction, only the scrollers above the port, which the plan never measured.
   if (plan.block === null && !earlierRevealInFlight) {
-    if (plan.port) {
-      revealInOuterScrollers(
-        card,
-        plan.port,
-        held ? 'instant' : 'smooth',
-        onSmoothScroll
-      );
-    }
+    revealInOuterScrollers(
+      card,
+      plan.outerScrollers,
+      held ? 'instant' : 'smooth',
+      onSmoothScroll
+    );
     return;
   }
   const block = plan.block ?? 'nearest';
@@ -524,7 +564,7 @@ function alignCardForReveal(
   behavior: ScrollBehavior,
   onSmoothScroll: SmoothScrollReport | undefined
 ): HTMLElement | null {
-  const { port } = plan;
+  const { port, outerScrollers } = plan;
   // No scroller to measure against, so the browser's own scroll is the only reveal there is. Unreported: with no ancestor overflowing, it moves no scroller a view corrects
   if (!port) {
     card.scrollIntoView({ block, behavior });
@@ -532,7 +572,7 @@ function alignCardForReveal(
   }
   // The top row goes to the very top rather than to the scroll padding: only the view's inset lies above it, and the padding would leave a sliver of it hidden. No correction — mounts during the scroll land below the top, so nothing can move a scrollTop of zero. Only on the view's own scroller: any other is the note around a base whose view does not overflow, and its top is the note's.
   if (block === 'start' && plan.portIsViewScroller && isInViewTopRow(card)) {
-    scrollPortTo(card, port, 0, behavior, onSmoothScroll);
+    scrollPortTo(card, port, outerScrollers, 0, behavior, onSmoothScroll);
     return null;
   }
   // The group-section anchor exists to pull a heading into view ABOVE the card, which only means anything when the card is going to the top. A bottom-aligned card leaves its heading on screen anyway, one card height up, so anchoring the section there would scroll well past the target.
@@ -543,6 +583,13 @@ function alignCardForReveal(
     block,
     readLandingLines(anchor, port)
   );
-  scrollPortTo(card, port, port.scrollTop + offset, behavior, onSmoothScroll);
+  scrollPortTo(
+    card,
+    port,
+    outerScrollers,
+    port.scrollTop + offset,
+    behavior,
+    onSmoothScroll
+  );
   return anchor;
 }

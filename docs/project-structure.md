@@ -224,6 +224,7 @@ dynamic-views/
 │   │   ├── card-view-shared.test.ts
 │   │   ├── change-detection.test.ts
 │   │   ├── correction-guards.test.ts
+│   │   ├── full-screen-behavior.test.ts
 │   │   ├── full-screen-factory.test.ts
 │   │   ├── grid-cold-start.test.ts
 │   │   ├── grid-equalize.test.ts
@@ -337,6 +338,7 @@ dynamic-views/
 │   │   ├── bases-config.ts           # createBasesConfigStub() — minimal BasesViewConfig stand-in
 │   │   ├── card-view-harness.ts      # CardViewHarness — the minimal constructed CardViewShared; contentHiddenReveal — the shared content-hidden reveal methods for a plain view stub
 │   │   ├── frame-queue.ts            # installFakeRaf — a manual rAF queue a suite flushes frame by frame
+│   │   ├── full-screen-fixtures.ts   # Phone full screen fixtures: the Capacitor StatusBar stub installed at import (statusBar), makeDOM, makePlugin, stubLiftLayout, addSearchRow, addMaskedRootSplit, setKeyboardHeight, deliverResize
 │   │   ├── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, fireTouch, flushMicrotasks (re-exported from async.ts), mountDualImageEmbed
 │   │   ├── preload-fixtures.ts       # Preload worker and status probe stubs: the Image stubs (LoadingImage, HttpFailingImage, DeferredImage), usePreloadStubs, mockStatus, requestedUrls, deferred (re-exported from async.ts)
 │   │   ├── resize-observer.ts        # InertResizeObserver, RecordingResizeObserver, StubResizeObserver — the ResizeObserver stand-ins jsdom lacks: one that never delivers, one recording each instance with spies and its callback, one recording what it observes and delivering a content-box entry

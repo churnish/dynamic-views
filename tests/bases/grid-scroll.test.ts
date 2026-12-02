@@ -13,10 +13,12 @@
  * uses, so removing the guard fails the test.
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { DynamicViewsGridView } from '../../src/bases/grid-view';
 import type { VirtualItem } from '../../src/core/virtual-scroll';
+import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
 import {
+  MOMENTUM_GUARD_MS,
   ROWS_PER_COLUMN,
   MAX_BATCH_SIZE,
   PANE_MULTIPLIER,
@@ -453,5 +455,125 @@ describe('remeasureMountedCards collapsed-pane guard (real method)', () => {
 
     expect(items[0].height).toBe(208);
     expect(stub.recomputeYPositions).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The layout-settled step at Grid's scroll idle — after the idle sync, or on WebKit after the mount-lock release
+// ---------------------------------------------------------------------------
+
+describe('Grid scroll idle: the layout-settled step', () => {
+  const proto = DynamicViewsGridView.prototype as unknown as {
+    scheduleVirtualScrollSync: (this: unknown) => void;
+    releaseScrollMountLocks: (this: unknown, atScrollIdle?: boolean) => void;
+  };
+
+  let raf: FakeRaf | null = null;
+
+  afterEach(() => {
+    raf?.restore();
+    raf = null;
+    vi.useRealTimers();
+  });
+
+  /** A stub whose sync frame runs on the fake frame queue; `budgetLeft` makes the first sync reschedule itself, as one whose budget left cards to mount does. */
+  function syncStub(budgetLeft = false) {
+    raf = installFakeRaf();
+    const stub = {
+      virtualScrollRafId: null as number | null,
+      settleAfterIdleSync: true,
+      win: window,
+      scrollEl: { clientHeight: 300 },
+      updateCachedGroupOffsets: vi.fn(),
+      syncVirtualScroll: vi.fn((): void => {
+        if (!budgetLeft) return;
+        budgetLeft = false;
+        proto.scheduleVirtualScrollSync.call(stub);
+      }),
+      onLayoutSettled: vi.fn(),
+    };
+    return stub;
+  }
+
+  it('runs once the idle sync has mounted its cards', () => {
+    const stub = syncStub();
+    proto.scheduleVirtualScrollSync.call(stub);
+    expect(stub.onLayoutSettled).not.toHaveBeenCalled();
+
+    raf!.flush();
+
+    expect(stub.onLayoutSettled).toHaveBeenCalledTimes(1);
+    expect(stub.settleAfterIdleSync).toBe(false);
+  });
+
+  it('waits for the frame that mounts the cards a sync left to its next frame', () => {
+    const stub = syncStub(true);
+    proto.scheduleVirtualScrollSync.call(stub);
+
+    raf!.flush();
+    expect(stub.onLayoutSettled).not.toHaveBeenCalled();
+
+    raf!.flush();
+    expect(stub.onLayoutSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not run for a sync no idle asked for', () => {
+    const stub = syncStub();
+    stub.settleAfterIdleSync = false;
+    proto.scheduleVirtualScrollSync.call(stub);
+
+    raf!.flush();
+
+    expect(stub.onLayoutSettled).not.toHaveBeenCalled();
+  });
+
+  /** A WebKit stub holding one scroll-mount lock, with a touch that ended `sinceTouchEnd` ms ago. */
+  function lockStub(sinceTouchEnd: number) {
+    vi.useFakeTimers();
+    const locked = document.createElement('div');
+    locked.classList.add('dynamic-views-height-locked');
+    return {
+      scrollMountLockedEls: new Set([locked]),
+      cardResizeDirty: false,
+      touchActive: false,
+      lastTouchEndTime: performance.now() - sinceTouchEnd,
+      scrollIdleTimeout: null as number | null,
+      withScrollPin: (work: () => void) => work(),
+      releaseScrollMountLocks: proto.releaseScrollMountLocks,
+      remeasureMountedCards: vi.fn(),
+      equalizeRowHeights: vi.fn(),
+      onLayoutSettled: vi.fn(),
+    };
+  }
+
+  it('runs after the scroll-idle release on WebKit, once a release deferred for momentum has run', () => {
+    const stub = lockStub(0);
+    proto.releaseScrollMountLocks.call(stub, true);
+    expect(stub.remeasureMountedCards).not.toHaveBeenCalled();
+    expect(stub.onLayoutSettled).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(MOMENTUM_GUARD_MS + 50);
+
+    expect(stub.remeasureMountedCards).toHaveBeenCalledTimes(1);
+    expect(stub.onLayoutSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs at the scroll-idle release with no lock left to release', () => {
+    const stub = lockStub(MOMENTUM_GUARD_MS);
+    stub.scrollMountLockedEls.clear();
+
+    proto.releaseScrollMountLocks.call(stub, true);
+
+    expect(stub.onLayoutSettled).toHaveBeenCalledTimes(1);
+  });
+
+  // A touch starts a scroll rather than ending one
+  it('does not run for the touchstart release', () => {
+    const stub = lockStub(MOMENTUM_GUARD_MS);
+
+    proto.releaseScrollMountLocks.call(stub);
+
+    expect(stub.remeasureMountedCards).toHaveBeenCalledTimes(1);
+    expect(stub.onLayoutSettled).not.toHaveBeenCalled();
   });
 });

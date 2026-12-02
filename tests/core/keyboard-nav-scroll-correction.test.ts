@@ -5,7 +5,12 @@ import {
 } from '../../src/core/keyboard-nav/card-reveal';
 import { setKeyboardNavActive } from '../../src/core/keyboard-nav/focus-state';
 import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
-import { makeCard, makeScrollPort, rect } from '../helpers/scroll-port';
+import {
+  makeCard,
+  makeGridContainer,
+  makeScrollPort,
+  rect,
+} from '../helpers/scroll-port';
 import { makeGridRects, pressArrow } from '../helpers/virtual-card-rects';
 
 /**
@@ -28,9 +33,7 @@ interface Fixture {
 /** A 400px port, and a card `contentTop` down its content whose on-screen top follows the port's scrollTop. */
 function setup(contentTop: number, scrollTop = 0): Fixture {
   const port = makeScrollPort({ rect: rect(0, 0, 80, 400), scrollTop });
-  const container = document.createElement('div');
-  container.className = 'dynamic-views-grid';
-  port.appendChild(container);
+  const container = makeGridContainer(port);
   setKeyboardNavActive(container, true, { animate: false });
   const card = makeCard(container, () =>
     rect(0, contentTop - port.scrollTop, 80, CARD_HEIGHT)
@@ -106,13 +109,53 @@ describe('post-scroll correction', () => {
     );
   });
 
-  // A momentum stop hides the view scroller's overflow, which hides it from the reveal's own scroller search
-  it('reveals in the port it is handed when its overflow is hidden', () => {
+  // A Tab's glide hold and a momentum stop hide the view scroller's overflow, and programmatic scrolls still move it
+  it('reveals in the view scroller while its overflow is hidden', () => {
     const { card, port } = setup(1000);
     port.style.overflowY = 'hidden';
-    revealIfClipped(card, port, { instant: true, port });
+    revealIfClipped(card, port, { instant: true });
     expect(port.scrollTo).toHaveBeenCalledWith({
       top: 700,
+      behavior: 'instant',
+    });
+  });
+
+  it('plans an arrow press against the view scroller while its overflow is hidden', () => {
+    const port = makeScrollPort({ rect: rect(0, 0, 400, 400) });
+    port.style.overflowY = 'hidden';
+    const grid = makeGridRects(
+      [
+        { x: 0, y: 300 },
+        { x: 0, y: 420 },
+      ],
+      { w: 80, h: 60 },
+      port
+    );
+    setKeyboardNavActive(grid.container, true, { animate: false });
+    pressArrow('ArrowDown', grid, 0);
+    raf.flush();
+    raf.flush();
+    // Bottom-aligned in the view's own pane, not left to the browser's scrollIntoView
+    expect(port.scrollTo).toHaveBeenCalledExactlyOnceWith({
+      top: 80,
+      behavior: 'smooth',
+    });
+    expect(grid.cards[1].scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it('falls through to the note around a view whose hidden overflow has nothing to scroll', () => {
+    const note = makeScrollPort({ rect: rect(0, 0, 80, 400) });
+    const view = makeScrollPort({
+      rect: rect(0, 0, 80, 400),
+      scrollHeight: 400,
+      parent: note,
+    });
+    view.style.overflowY = 'hidden';
+    const card = makeCard(view, rect(0, 420, 80, 60));
+    revealIfClipped(card, view, { instant: true });
+    expect(view.scrollTo).not.toHaveBeenCalled();
+    expect(note.scrollTo).toHaveBeenCalledWith({
+      top: 80,
       behavior: 'instant',
     });
   });

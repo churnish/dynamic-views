@@ -10,6 +10,7 @@ import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
 import { CONTENT_HIDDEN_CLASS } from './content-visibility';
 import { FRAME_STEP_ANIMATION_MS } from './constants';
 import { setInteractSource } from './hover-and-touch';
+import { GRID_CONTAINER_CLASS } from '../constants';
 
 const CLIP_HIDDEN_CLASS = 'poster-clip-hidden';
 const HAS_PARAGRAPHS_CLASS = 'has-paragraphs';
@@ -57,7 +58,7 @@ export function isClippablePosterCard(el: HTMLElement): boolean {
     el.classList.contains('image-format-poster') &&
     (el.classList.contains('has-poster')
       ? !!el.closest('.poster-static')
-      : !!el.closest('.dynamic-views-grid'))
+      : !!el.closest(`.${GRID_CONTAINER_CLASS}`))
   );
 }
 

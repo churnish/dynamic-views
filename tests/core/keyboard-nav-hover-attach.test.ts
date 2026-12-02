@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setupHoverKeyboardNavigation } from '../../src/core/keyboard-nav';
-import { makeCard, rect } from '../helpers/scroll-port';
+import {
+  makeCard,
+  makeGridContainer,
+  pressKey,
+  rect,
+} from '../helpers/scroll-port';
 
 /**
  * setupHoverKeyboardNavigation binds only once the view calls reattach() after
@@ -8,19 +13,20 @@ import { makeCard, rect } from '../helpers/scroll-port';
  * never feeds data to (e.g. the hidden editor copy of an embedded base) never
  * renders one, so a poll would run forever.
  */
-function buildGridContainer(): HTMLElement {
-  const container = document.createElement('div');
-  container.className = 'dynamic-views-grid';
-  document.body.appendChild(container);
-  return container;
-}
+
+/** No ancestor scrolls here, so the hovered card's reveal never scrolls and reports nothing. */
+const NO_REVEAL = {
+  viewScroller: null,
+  onSmoothScroll: () => {},
+  unhide: () => {},
+};
 
 function buildHoveredCard(parent: HTMLElement): HTMLElement {
   return makeCard(parent, rect(0, 0, 80, 60));
 }
 
 function pressArrowRight(): void {
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+  pressKey(document, 'ArrowRight');
 }
 
 describe('setupHoverKeyboardNavigation container attach', () => {
@@ -44,7 +50,8 @@ describe('setupHoverKeyboardNavigation container attach', () => {
     handle = setupHoverKeyboardNavigation(
       () => hoveredCard,
       () => null,
-      onNavigationStart
+      onNavigationStart,
+      NO_REVEAL
     );
     expect(vi.getTimerCount()).toBe(0);
 
@@ -62,10 +69,11 @@ describe('setupHoverKeyboardNavigation container attach', () => {
     handle = setupHoverKeyboardNavigation(
       () => hoveredCard,
       () => container,
-      onNavigationStart
+      onNavigationStart,
+      NO_REVEAL
     );
 
-    container = buildGridContainer();
+    container = makeGridContainer();
     const card = buildHoveredCard(container);
     hoveredCard = card;
     handle.reattach();
@@ -84,10 +92,11 @@ describe('setupHoverKeyboardNavigation container attach', () => {
     handle = setupHoverKeyboardNavigation(
       () => hoveredCard,
       () => container,
-      onNavigationStart
+      onNavigationStart,
+      NO_REVEAL
     );
 
-    container = buildGridContainer();
+    container = makeGridContainer();
     const card = buildHoveredCard(container);
     hoveredCard = card;
     handle.reattach();
@@ -111,10 +120,11 @@ describe('setupHoverKeyboardNavigation container attach', () => {
     handle = setupHoverKeyboardNavigation(
       () => hoveredCard,
       () => container,
-      onNavigationStart
+      onNavigationStart,
+      NO_REVEAL
     );
 
-    container = buildGridContainer();
+    container = makeGridContainer();
     hoveredCard = buildHoveredCard(container);
     handle.reattach();
     handle.cleanup();

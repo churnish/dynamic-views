@@ -33,7 +33,11 @@ import {
 import { VIEW_DEFAULTS } from '../../src/constants';
 import type { CardNavMemory, ResolvedSettings } from '../../src/types';
 import { deferred, flushMicrotasks, type Deferred } from '../helpers/async';
-import { rect } from '../helpers/scroll-port';
+import {
+  makeGridContainer,
+  pressKey as press,
+  rect,
+} from '../helpers/scroll-port';
 import { noticeLog, resetNoticeLog } from '../__mocks__/obsidian';
 import { InertResizeObserver } from '../helpers/resize-observer';
 
@@ -114,9 +118,7 @@ function renderRow(count: number, slots = false): Fixture {
   const renderer = new SharedCardRenderer(app as never, {} as never, {
     current: null,
   });
-  const container = document.createElement('div');
-  container.className = 'dynamic-views-grid';
-  document.body.appendChild(container);
+  const container = makeGridContainer();
   const focusCleanup = initializeContainerFocus(container);
   const containerRef = { current: container };
   const handles: CardHandle[] = [];
@@ -155,6 +157,9 @@ function renderRow(count: number, slots = false): Fixture {
         index,
         containerRef,
         ...hooks,
+        // No card here gets hover intent, since canHoverInput is mocked false
+        onHoverStart: () => {},
+        onHoverEnd: () => {},
         getArrowNavigationInputs: (_cardEl, renderedIndex) => ({
           virtualRects: rects(),
           currentIndex: renderedIndex,
@@ -189,21 +194,6 @@ function renderRow(count: number, slots = false): Fixture {
     fullRender,
     focusCleanup,
   };
-}
-
-function press(
-  target: HTMLElement,
-  key: string,
-  init: KeyboardEventInit = {}
-): KeyboardEvent {
-  const event = new KeyboardEvent('keydown', {
-    key,
-    bubbles: true,
-    cancelable: true,
-    ...init,
-  });
-  target.dispatchEvent(event);
-  return event;
 }
 
 /** The scope a focused card pushed. The mock Scope keeps its handlers in registration order: Mod+Enter, then the delete key. */
@@ -302,6 +292,27 @@ describe('card keydown: arrows', () => {
     // The target's own focus listener is the one report; the navigate callback makes no second
     expect(hooks.onFocusChange).toHaveBeenCalledTimes(1);
     expect(hooks.onFocusChange).toHaveBeenCalledWith('Note 1.md');
+  });
+
+  it('switches the ring on for a press with no card to move to', () => {
+    const { cards, container } = row(1);
+    cards[0].focus();
+
+    const event = press(cards[0], 'ArrowRight');
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(cards[0]);
+    expect(isKeyboardNavActive(container)).toBe(true);
+  });
+
+  it('leaves the ring off for a press on a control inside the card that moves nowhere', () => {
+    const { cards, container } = row(1);
+    const link = cards[0].createEl('a', { href: '#' });
+    link.focus();
+
+    press(link, 'ArrowRight');
+
+    expect(isKeyboardNavActive(container)).toBe(false);
   });
 });
 
@@ -415,7 +426,7 @@ describe('roving tab stop', () => {
   });
 });
 
-// CardViewShared's placement where the pane's visible cards settle, run against a row's real renderer: Tab lands where the user left only while that card shows in the pane, else on the pane's top-left card, so it never scrolls the pane
+// CardViewShared's placement where the pane's visible cards settle, run against a row's real renderer: Tab lands where the user left only while all of that card shows in the pane, else on the pane's top-left card, so it never scrolls the pane
 describe("roving tab stop: the view's placement", () => {
   const PANE_HEIGHT = 400;
   // tests/setup.ts installs a CSS stub carrying only supports(); the view's card query escapes its path
@@ -429,14 +440,16 @@ describe("roving tab stop: the view's placement", () => {
     delete cssGlobal.escape;
   });
 
-  /** Lay `cards` out at `tops` in a pane at the origin, then run the view's idle top-left record, which places the stop, with the row's renderer and memory. */
-  function recordIdleTopLeft(
+  /** Lay `cards` out at `tops` in a pane at the origin, then run the view's layout-settled step, which places the stop, with the row's renderer and memory. */
+  function settleLayout(
     fixture: Fixture,
     cards: readonly HTMLElement[],
     tops: readonly number[]
   ): void {
     const scrollEl = document.createElement('div');
     scrollEl.getBoundingClientRect = () => rect(0, 0, 800, PANE_HEIGHT);
+    // A pane with a box: a hidden one places no stop
+    Object.defineProperty(scrollEl, 'clientHeight', { value: PANE_HEIGHT });
     cards.forEach((card, i) => {
       card.getBoundingClientRect = () =>
         rect(0, tops[i], CARD_WIDTH, CARD_HEIGHT);
@@ -448,8 +461,8 @@ describe("roving tab stop: the view's placement", () => {
       cardNavMemory: fixture.memory,
       cardRenderer: fixture.renderer,
       landedAnchorPath: null,
-    }) as { recordIdleTopLeft(): void };
-    view.recordIdleTopLeft();
+    }) as { onLayoutSettled(): void };
+    view.onLayoutSettled();
   }
 
   it("keeps the stop on the last-focused note's card across a full render while it shows in the pane, wherever the render puts it", () => {
@@ -458,7 +471,7 @@ describe("roving tab stop: the view's placement", () => {
     fixture.cards[1].blur();
 
     const next = fixture.fullRender(['Note 2.md', 'Note 0.md', 'Note 1.md']);
-    recordIdleTopLeft(fixture, next, [0, 100, 200]);
+    settleLayout(fixture, next, [0, 100, 200]);
 
     expect(tabIndices(next)).toEqual([-1, -1, 0]);
   });
@@ -469,14 +482,14 @@ describe("roving tab stop: the view's placement", () => {
     cards[2].focus();
     cards[2].blur();
 
-    recordIdleTopLeft(fixture, cards, [0, 100, 900]);
+    settleLayout(fixture, cards, [0, 100, 900]);
     expect(tabIndices(cards)).toEqual([0, -1, -1]);
 
     // Cut by the pane's bottom edge: Chromium's focus scroll would center it
-    recordIdleTopLeft(fixture, cards, [-300, 0, 350]);
+    settleLayout(fixture, cards, [-300, 0, 350]);
     expect(tabIndices(cards)).toEqual([-1, 0, -1]);
 
-    recordIdleTopLeft(fixture, cards, [-300, 0, 250]);
+    settleLayout(fixture, cards, [-300, 0, 250]);
     expect(tabIndices(cards)).toEqual([-1, -1, 0]);
   });
 
@@ -486,7 +499,7 @@ describe("roving tab stop: the view's placement", () => {
     fixture.cards[1].blur();
 
     const next = fixture.fullRender(['Note 0.md', 'Note 2.md']);
-    recordIdleTopLeft(fixture, next, [-300, 0]);
+    settleLayout(fixture, next, [-300, 0]);
 
     expect(tabIndices(next)).toEqual([-1, 0]);
   });
@@ -497,7 +510,7 @@ describe("roving tab stop: the view's placement", () => {
     const { cards } = fixture;
     cards[0].focus();
 
-    recordIdleTopLeft(fixture, cards, [-300, 0, 100]);
+    settleLayout(fixture, cards, [-300, 0, 100]);
 
     expect(tabIndices(cards)).toEqual([0, -1, -1]);
     cards[0].blur();
@@ -507,7 +520,7 @@ describe("roving tab stop: the view's placement", () => {
     const fixture = row(3);
     const { cards } = fixture;
 
-    recordIdleTopLeft(fixture, cards, [-300, 0, 100]);
+    settleLayout(fixture, cards, [-300, 0, 100]);
 
     expect(tabIndices(cards)).toEqual([-1, 0, -1]);
   });

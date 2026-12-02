@@ -1,7 +1,7 @@
 /**
  * Behavior the Grid and Masonry card views share.
  *
- * Owns everything both views do the same way: the resize settle pass that re-anchors the focused or topmost card, the plugin settings listener and the text re-measure and poster re-clip that settings, theme and font changes drive, config initialization and repair, ordering-change detection, settings reading, the embed scroll fade, template toggling, group collapse and expand, full screen wiring, the end indicator, the empty state and hidden-render reveal, ephemeral scroll intake, the group offsets, the un-hide of a content-hidden card with the passes it skipped, the delete restore, the focus restore after a redraw, and the keyboard navigation wiring: card hooks, container binding, navigation rects and the cull guard.
+ * Owns everything both views do the same way: the resize settle pass that re-anchors the focused or topmost card, the plugin settings listener and the text re-measure and poster re-clip that settings, theme and font changes drive, config initialization and repair, ordering-change detection, settings reading, the embed scroll fade, template toggling, group collapse and expand, full screen wiring, the end indicator, the empty state and hidden-render reveal, ephemeral scroll intake, the group offsets, the un-hide of a content-hidden card with the passes it skipped, the delete restore, the focus restore after a redraw, and the keyboard navigation wiring: card hooks, container binding, navigation rects, the cull guard, the tab stop's placement in the pane and the Tab glide hold.
  *
  * The layout engines, virtual scrolling and card rendering stay in the subclasses, which differ substantially.
  */
@@ -77,7 +77,10 @@ import { diffSparseSettingsKeys } from '../persistence';
 import { getOwnerWindow } from '../utils/owner-window';
 import { afterTwoFrames } from '../utils/after-two-frames';
 import { getBasesEmbedWrapper } from '../utils/bases-embed';
-import { isEditableKeyTarget } from '../utils/editable-target';
+import {
+  isEditableKeyTarget,
+  isInEditableRegion,
+} from '../utils/editable-target';
 import { showNotice } from '../utils/notice';
 import { sanitizeString } from '../utils/sanitize';
 import {
@@ -94,6 +97,7 @@ import {
   isEdgeJumpScroll,
   isEdgeKey,
   isMountEstimateProfile,
+  type ScrollAnchor,
   type VirtualItem,
 } from '../core/virtual-scroll';
 import {
@@ -178,7 +182,7 @@ const MOMENTUM_FUSE_FAR_PX = 200;
 /** Momentum fuse: three consecutive same-direction pre-write drifts in this band mean deceleration re-based onto the pinned position and still gliding. */
 const MOMENTUM_FUSE_DRIFT_MIN_PX = 2;
 const MOMENTUM_FUSE_DRIFT_MAX_PX = 60;
-/** Hides the scroller's overflow on both axes for two frames — see killMomentum. */
+/** Hides the scroller's overflow on both axes: for two frames in killMomentum's kill (a resize settle mid-scroll, a mobile Tab mid-flick), and until the gesture goes quiet in the Tab glide hold off desktop (holdWheelGesture). */
 const MOMENTUM_KILL_CLASS = 'dynamic-views-momentum-kill';
 /** Hides the scroller's overflow for a Tab press's glide hold on desktop and keeps a new gesture latched to it — see holdGlideForTab. */
 const GLIDE_HOLD_CLASS = 'dynamic-views-glide-hold';
@@ -241,7 +245,17 @@ interface CardFocusSnapshot {
 /** The controls inside a card a redraw restore puts focus back on. Any other focused descendant is a non-interactive tabIndex -1 element. */
 const RESTORABLE_CONTROL = 'input, a[href], button, select, textarea';
 
-/** Whether any pixel of `rect` lies inside the pane `portRect`, below the `visibleTop` px the full screen notch band covers: the one visibility test the top-left record and the tab stop's placement share. */
+/** Layout places card and pane edges at fractions of a pixel, so edges within this distance of each other count as level. */
+const SUBPIXEL_TOLERANCE_PX = 0.5;
+
+/** One read of the pane and its mounted cards, which the top-left record and the tab stop's placement share: `visibleTop` is how far below the pane top visibility starts, nonzero only under the full screen notch band. */
+interface PaneSnapshot {
+  portRect: DOMRect;
+  visibleTop: number;
+  cards: { card: HTMLElement; rect: DOMRect }[];
+}
+
+/** Whether any pixel of `rect` lies inside the pane `portRect`, below the `visibleTop` px the full screen notch band covers: the top-left record's visibility test, where the tab stop's placement asks fitsInPane instead. */
 function showsInPane(
   rect: DOMRect,
   portRect: DOMRect,
@@ -260,8 +274,21 @@ function fitsInPane(
   visibleTop: number
 ): boolean {
   return (
-    rect.top - portRect.top >= visibleTop - 0.5 &&
-    rect.bottom - portRect.top <= portRect.height + 0.5
+    rect.top - portRect.top >= visibleTop - SUBPIXEL_TOLERANCE_PX &&
+    rect.bottom - portRect.top <= portRect.height + SUBPIXEL_TOLERANCE_PX
+  );
+}
+
+/** Whether a card at `top`, `left` lies above the best so far, or level with it and further left: the topmost-then-leftmost pick both the top-left record and the tab stop's placement make. */
+function isMoreTopLeft(
+  top: number,
+  left: number,
+  bestTop: number,
+  bestLeft: number
+): boolean {
+  return (
+    top < bestTop - SUBPIXEL_TOLERANCE_PX ||
+    (top <= bestTop + SUBPIXEL_TOLERANCE_PX && left < bestLeft)
   );
 }
 
@@ -290,7 +317,7 @@ export interface GroupExpansion {
 export abstract class CardViewShared extends BasesView {
   // TEMP DEBUG — kept intentionally for ongoing mount ordering work.
   // Toggle: __slowMount() / __slowMount(false). Auditors: ignore.
-  /** Slows virtual-scroll mounting in every card view, open now or opened later, so the fill order can be followed by eye */
+  /** Slows virtual-scroll mounting in all card views, open now or opened later, so the fill order can be followed by eye */
   static debugSlowMount = false;
 
   /** Which view registration this instance is — passed to settings/template
@@ -315,12 +342,12 @@ export abstract class CardViewShared extends BasesView {
       DynamicViews | undefined;
   }
 
-  /** The plugin, for the constructors. Bases constructs a card view only through the factory the loaded plugin registered, so it is always present there — unlike later calls, which can land while the plugin is disabled. */
+  /** The plugin, for the constructors. Bases constructs a Grid or Masonry view only through the factory the loaded plugin registered, so it is always present there — unlike later calls, which can land while the plugin is disabled. */
   protected requirePlugin(): DynamicViews {
     const plugin = this.plugin;
     if (!plugin) {
       throw new Error(
-        'Dynamic Views: a card view was constructed while the plugin is not loaded'
+        'Dynamic Views: a Grid or Masonry view was constructed while the plugin is not loaded'
       );
     }
     return plugin;
@@ -580,12 +607,15 @@ export abstract class CardViewShared extends BasesView {
   // #endregion Group offsets
 
   // #region Delete restore
-  /** All virtual items this render mounted or scheduled, in data order.
-   *  Declared here rather than per-subclass: both views populate it the same
-   *  way, and the delete-restore methods below need to read it. */
+  /** All virtual items this render mounted or scheduled, in data order. Declared here rather than per-subclass: both views populate it the same way, and the delete-restore methods below need to read it. */
   protected virtualItems: VirtualItem[] = [];
   /** `virtualItems` indexed by group key — same shape in both views. */
   protected virtualItemsByGroup = new Map<string | undefined, VirtualItem[]>();
+
+  /** The item rendering `path`, or undefined when the note is not among this view's items. */
+  protected itemByPath(path: string): VirtualItem | undefined {
+    return this.virtualItems.find((item) => item.cardData.path === path);
+  }
 
   /** Each item's permanent slot, which dies with the item, because every path that discards a slot also discards its item (a group collapse evicts its items, and a full render resets virtualItems). */
   protected readonly cardSlots = new WeakMap<VirtualItem, HTMLElement>();
@@ -595,8 +625,7 @@ export abstract class CardViewShared extends BasesView {
     return container.createDiv(CARD_SLOT_CLASS);
   }
 
-  /** The card a delete is in flight for. Consumed by that delete's own render,
-   *  which moves the ring to whichever card takes its place. */
+  /** The card a delete is in flight for. Consumed by that delete's own render, which moves the ring to whichever card takes its place. */
   protected pendingDeleteFocus: PendingDeleteFocus | null = null;
   protected pendingDeleteExpiry: number | undefined;
   /** A successor the delete's render found while that delete's prompt was still open, with its note's path: a full render landing before the prompt settles replaces the element. It shows the ring without taking focus, and takes focus once the prompt settles. */
@@ -605,10 +634,7 @@ export abstract class CardViewShared extends BasesView {
   /** Paths the vault reported deleted that no render has dropped yet. Kept until a render drops them, never on a timer: a hidden view replays its render on reveal, however late. */
   private deletedPaths = new Set<string>();
 
-  /** This group's successor to the deleted card, by whichever rule the view
-   *  uses — Grid by entry order, Masonry by nearest x/y. Only called when
-   *  `candidates` is non-empty; an emptied group falls through to
-   *  `resolveEmptiedGroupSuccessor` instead. */
+  /** This group's successor to the deleted card, by whichever rule the view uses — Grid by entry order, Masonry by nearest x/y. Only called when `candidates` is non-empty; an emptied group falls through to `resolveEmptiedGroupSuccessor` instead. */
   protected abstract resolveInGroupSuccessor(
     candidates: readonly VirtualItem[],
     pending: PendingDeleteFocus
@@ -617,7 +643,7 @@ export abstract class CardViewShared extends BasesView {
   /** Mount the virtual item at `index` and return its card, already mounted or newly so, with its post-mount passes done or scheduled, so no caller depends on a scroll sync following. Callers: arrow navigation to an unmounted card, the delete restore's successor, and the redraw restore's card. View-specific: Grid and Masonry mount into different containers and finish a mount differently. */
   protected abstract mountVirtualItemByIndex(index: number): HTMLElement | null;
 
-  protected clearPendingDeleteFocus(): void {
+  private clearPendingDeleteFocus(): void {
     this.pendingDeleteFocus = null;
     window.clearTimeout(this.pendingDeleteExpiry);
     this.pendingDeleteExpiry = undefined;
@@ -625,8 +651,7 @@ export abstract class CardViewShared extends BasesView {
 
   /** Remember where a card being deleted sat, or forget an abandoned delete.
    *
-   *  Runs synchronously before the deletion prompt, so no render can have
-   *  intervened and the lookup cannot miss in practice. */
+   *  Runs synchronously before the deletion prompt, so no render can have intervened and the lookup cannot miss in practice. */
   protected recordPendingDeleteFocus(path: string | null): void {
     if (path === null) {
       // A delete that fails after its render has already held the successor back.
@@ -634,7 +659,7 @@ export abstract class CardViewShared extends BasesView {
       this.clearPendingDeleteFocus();
       return;
     }
-    const item = this.virtualItems.find((v) => v.cardData.path === path);
+    const item = this.itemByPath(path);
     if (!item) return;
     const { below, above } = this.adjacentGroupKeys(item.groupKey);
     this.pendingDeleteFocus = {
@@ -643,8 +668,7 @@ export abstract class CardViewShared extends BasesView {
       groupKey: item.groupKey,
       groupsBelow: below,
       groupsAbove: above,
-      // Raw, group-local coordinates: cachedGroupOffsets is stale at the render
-      // tail, so candidates and origin can only be compared in this space.
+      // Raw, group-local coordinates: cachedGroupOffsets is stale at the render tail, so candidates and origin can only be compared in this space.
       x: item.x,
       y: item.y,
       scrollTop: this.scrollEl.scrollTop,
@@ -654,11 +678,7 @@ export abstract class CardViewShared extends BasesView {
 
   /** Arm the record's own expiry once the file is actually gone.
    *
-   *  A timer rather than a render decision: promptForDeletion resolves ~50ms
-   *  BEFORE the view's data loses the path, so a render landing in that window
-   *  sees "settled, path present" and would discard the record the delete's own
-   *  render needs — which the plugin's 250ms trailing timer makes routine on
-   *  chained deletes. */
+   *  A timer rather than a render decision: promptForDeletion resolves ~50ms BEFORE the view's data loses the path, so a render landing in that window sees "settled, path present" and would discard the record the delete's own render needs — which the plugin's 250ms trailing timer makes routine on chained deletes. */
   protected expirePendingDeleteFocus(path: string): void {
     this.focusDeferredDeleteSuccessor();
     const record = this.pendingDeleteFocus;
@@ -672,11 +692,7 @@ export abstract class CardViewShared extends BasesView {
     }, PENDING_DELETE_FOCUS_TTL_MS);
   }
 
-  /** Move the ring to the card that takes a deleted card's place — this
-   *  group's successor via `resolveInGroupSuccessor`, or, when the delete
-   *  emptied the group, the nearest neighboring group's edge card. The ring
-   *  does not fade in, while an off-screen successor still scrolls in smoothly
-   *  through `revealIfClipped`.
+  /** Move the ring to the card that takes a deleted card's place — this group's successor via `resolveInGroupSuccessor`, or, when the delete emptied the group, the nearest neighboring group's edge card. The ring does not fade in, while an off-screen successor still scrolls in smoothly through `revealIfClipped`.
    *
    *  Called from the render tail, where every item has a position (in Masonry, written synchronously, so x/y are valid there). A render over DEFERRED_MOUNT_THRESHOLD mounts only the window around the pane, so the successor may still be unmounted. */
   protected restoreFocusAfterDelete(pending: PendingDeleteFocus): void {
@@ -698,21 +714,14 @@ export abstract class CardViewShared extends BasesView {
       this.focusCardWithRing(el);
     } else {
       // Obsidian's unlinked-attachment question is open and holds the keyboard. Focusing the card here routed that question's Escape and Enter to the card: Escape dropped the ring and Enter opened the note. The ring is held on it instead, shown at once, until the question settles.
-      this.unhideFocusTarget(el);
-      setKeyboardNavActive(this.getKeyboardNavContainer(), true, {
-        animate: false,
-      });
+      this.showRingOn(el);
       setCardRingHeld(el, true);
       this.deferredDeleteFocus = {
         el,
         path: this.virtualItems[successor].cardData.path,
       };
     }
-    // Any successor can land off screen: the card before a group's deleted last
-    // card sits a row up, Masonry's nearest card may reach past the pane in
-    // another column, and a neighboring group's card can lie beyond it. One
-    // that is fully visible — which includes every card that slid into the
-    // deleted slot — stays put; revealIfClipped aligns any other by position.
+    // Any successor can land off screen: the card before a group's deleted last card sits a row up, Masonry's nearest card may reach past the pane in another column, and a neighboring group's card can lie beyond it. One that is fully visible — which includes every card that slid into the deleted slot — stays put; revealIfClipped aligns any other by position.
     revealIfClipped(el, this.scrollEl, {
       onSmoothScroll: (scroller) => this.noteRevealScroll(scroller),
     });
@@ -729,7 +738,7 @@ export abstract class CardViewShared extends BasesView {
       el.focus({ preventScroll: true });
     } else {
       // The render that replaced it captured no focus, which sat in the prompt, and started its new container with the ring off
-      const item = this.virtualItems.find((v) => v.cardData.path === path);
+      const item = this.itemByPath(path);
       const fresh = item ? this.mountVirtualItemByIndex(item.index) : null;
       if (fresh) this.focusCardWithRing(fresh);
     }
@@ -762,7 +771,7 @@ export abstract class CardViewShared extends BasesView {
     hoveredCard: null,
   };
   /** Removes focus management from the current keyboard-nav container, or null before the first render. */
-  protected focusCleanup: (() => void) | null = null;
+  private focusCleanup: (() => void) | null = null;
   /** The element each full render draws its cards into, directly or through group containers: Grid's card feed, Masonry's masonry container. Also the keyboard-nav container. Every card's hooks capture the box, so it is never reassigned; bindKeyboardNavContainer writes it. */
   protected readonly cardContainerRef: { current: HTMLElement | null } = {
     current: null,
@@ -828,9 +837,21 @@ export abstract class CardViewShared extends BasesView {
     this.keyboardNav = setupHoverKeyboardNavigation(
       () => this.cardNavMemory.hoveredCard,
       () => this.getKeyboardNavContainer(),
-      (e, cardEl) => this.cardRenderer.handleNavigationStart(e, cardEl)
+      (e, cardEl) => this.cardRenderer.handleNavigationStart(e, cardEl),
+      {
+        viewScroller: this.scrollEl,
+        onSmoothScroll: (scroller) => this.noteRevealScroll(scroller),
+        unhide: (card) => this.unhideFocusTarget(card),
+      }
     );
     this.register(this.keyboardNav.cleanup);
+    // The delete records and the container's focus handlers end with the view
+    this.register(() => {
+      this.clearPendingDeleteFocus();
+      this.deferredDeleteFocus = null;
+      this.focusCleanup?.();
+      this.focusCleanup = null;
+    });
   }
 
   /** Make a full render's new container the keyboard-nav container, moving focus management off the one it replaced. */
@@ -851,11 +872,7 @@ export abstract class CardViewShared extends BasesView {
     const items = this.virtualItems;
     const rects = this.navigationRects;
     if (rects.length > items.length) rects.length = items.length;
-    // Group ordinals are display-order positions among distinct group
-    // keys — including the "no value" group's own key — so a grouped
-    // view's boundary walk (findColumnOnlyVerticalTarget /
-    // findColumnOnlyHorizontalTarget) never conflates that group with an
-    // actually ungrouped view, which has nothing to walk into.
+    // Group ordinals are display-order positions among distinct group keys — including the "no value" group's own key — so a grouped view's boundary walk (findColumnOnlyVerticalTarget / findColumnOnlyHorizontalTarget) never conflates that group with an actually ungrouped view, which has nothing to walk into.
     // Grid gets them too, harmlessly: its row search never reads a rect's group.
     const groupOrdinals = this.isGrouped ? this.navigationGroupOrdinals : null;
     groupOrdinals?.clear();
@@ -895,15 +912,19 @@ export abstract class CardViewShared extends BasesView {
     this.catchUpRevealedPasses(revealed);
   }
 
-  /** Un-hide `el`, show the ring without its fade, then focus it, in that order. After keyboard input, which every restore follows, a script focus() matches :focus-visible, so handleFocusin would otherwise activate first — on the animated path — and the no-fade activation would then find nav already on with the fade running. */
-  private focusCardWithRing(el: HTMLElement): void {
+  /** Un-hide `el` and show the ring without its fade, for a restore that rings a card, focused or held. */
+  private showRingOn(el: HTMLElement): void {
     this.unhideFocusTarget(el);
     setKeyboardNavActive(this.getKeyboardNavContainer(), true, {
       animate: false,
     });
+  }
+
+  /** Un-hide `el`, show the ring without its fade, then focus it, in that order. After keyboard input, which every restore follows, a script focus() matches :focus-visible, so handleFocusin would otherwise activate first — on the animated path — and the no-fade activation would then find nav already on with the fade running. */
+  private focusCardWithRing(el: HTMLElement): void {
+    this.showRingOn(el);
     el.focus({ preventScroll: true });
   }
-  // #endregion Keyboard navigation
 
   /** The index of the item `el` renders, read off the item because a group collapse renumbers items after a card's closure captured the index it rendered at. That index is tried first, since it holds until a collapse. */
   protected currentIndexOf(
@@ -990,9 +1011,7 @@ export abstract class CardViewShared extends BasesView {
     const doc = this.containerEl.ownerDocument;
     // Focus anywhere but body moved on its own, to a modal or another view, and is not this restore's to take back
     if (doc.activeElement && doc.activeElement !== doc.body) return;
-    const item = this.virtualItems.find(
-      (i) => i.cardData.path === snapshot.path
-    );
+    const item = this.itemByPath(snapshot.path);
     if (!item) return;
     const el = this.mountVirtualItemByIndex(item.index);
     if (!el) return;
@@ -1000,7 +1019,7 @@ export abstract class CardViewShared extends BasesView {
     const target = control
       ? this.sameControls(el, control.tag, control.type)[control.ordinal]
       : el;
-    // The note lost that control in the redraw: focus stays on body, as it did before this restore existed
+    // The note lost that control in the redraw: focus stays on body
     if (!target) return;
     // Each branch un-hides only now that something will take focus, so a card nothing focuses keeps the state virtual scroll gave it. A control's card can be one virtual scroll hid and kept (a ringless focused card is not cull-exempt, so it hides before it unmounts), so the passes skipped while hidden are caught up too.
     if (control) {
@@ -1020,6 +1039,23 @@ export abstract class CardViewShared extends BasesView {
     if (isKeyboardNavActive(container)) setKeyboardNavActive(container, false);
   }
 
+  /** What a full render captures for restoreRenderFocus, read before its rebuild drops focus to body. Nothing for a delete render, which keeps its own successor restore, nor for a render with no `redrawAnchor` (an ordering change, a query the user changed, a shuffle), which moves the pane itself, so a restored ring could land off screen. */
+  protected captureRedrawFocus(
+    deleteRender: PendingDeleteFocus | null,
+    redrawAnchor: ScrollAnchor | null
+  ): CardFocusSnapshot | null {
+    return deleteRender || !redrawAnchor ? null : this.captureCardFocus();
+  }
+
+  /** Put focus back at a full render's tail, after the scroll restore and the deferred mount, so the note's new card is in place: a delete render moves the ring to the deleted card's successor, any other restores what captureRedrawFocus captured. `deleteRender` is the gate's record, never re-read here: by now the field can hold a later delete's record, whose own render has not happened yet, and consuming it would move focus and pin the scroll on a render that removed nothing. */
+  protected restoreRenderFocus(
+    deleteRender: PendingDeleteFocus | null,
+    snapshot: CardFocusSnapshot | null
+  ): void {
+    if (deleteRender) this.consumeDeleteRender(deleteRender);
+    this.restoreCardFocus(snapshot);
+  }
+
   /** Whether virtual scroll must leave `el` mounted rather than cull it. Both views' unmountVirtualItem ask this before any other side effect. */
   protected isCullExempt(el: HTMLElement): boolean {
     // A card that holds focus while the ring shows must survive the cull: unmounting it drops focus to body, and the focusout handler then clears the ring. The exemption keeps the card mounted so focus never drops at all; restoreCardFocus covers only redraws, which replace the card anyway.
@@ -1036,6 +1072,182 @@ export abstract class CardViewShared extends BasesView {
         el.dataset.path === this.motionTopLeftPath)
     );
   }
+  // #endregion Keyboard navigation
+
+  // #region Tab stop
+  /** Put the view's one tab stop where Tab lands without scrolling the pane: on the card the user last focused while all of it shows there, else on the top-left card that shows whole, else on the card that shows most. Run where the pane's visible cards have settled (onLayoutSettled), from that step's own read of the pane, and again by a Tab press aimed at the view. A stop left outside the pane let Tab focus a content-hidden card and throw the pane back to it — measured, from 2700 to 693, and from 1766 to the first card after a full render. */
+  private placeTabStopInPane(pane?: PaneSnapshot): void {
+    // A hidden pane (a background tab) measures every card at zero, so every card would pass as wholly on screen and the stop would move to one never checked against the pane
+    if (this.isPaneHidden()) return;
+    // A card holding focus keeps the stop wherever it has scrolled: moving it to a card on screen let Tab from the focused card land on that card when it came next in the page (measured: the focused card scrolled above the pane, the stop moved to a card on screen, and Tab went to that card instead of leaving the base)
+    const focused = this.focusedCardIn()?.card ?? null;
+    if (focused) {
+      this.cardRenderer.moveTabStop(focused);
+      return;
+    }
+    const shown = pane ?? this.readPane();
+    const lastFocused = this.mountedCardEl(this.cardNavMemory.lastFocusedPath);
+    if (lastFocused && this.isCardWhollyOnScreen(lastFocused, shown)) {
+      this.cardRenderer.moveTabStop(lastFocused);
+      return;
+    }
+    const target = this.tabStopCardInPane(shown);
+    if (target) this.cardRenderer.moveTabStop(target);
+  }
+
+  /** The card Tab may land on without moving the pane far: the top-left mounted card that shows whole, or, when none does (cards taller than the pane), the one showing the most of itself. Chromium's focus scroll centers a card that fits the pane but shows only in part (measured: a card 56px above the pane top moved the pane 393px), while it scrolls a taller card only to its nearest edge, and not at all when it covers the pane (measured on a 420px card in a 185px pane: no scroll when it covered the pane, a 57px nudge when cut at one edge, 300px when only 3px of it showed). */
+  private tabStopCardInPane({
+    portRect,
+    visibleTop,
+    cards,
+  }: PaneSnapshot): HTMLElement | null {
+    let whole: HTMLElement | null = null;
+    let wholeTop = Infinity;
+    let wholeLeft = Infinity;
+    let most: HTMLElement | null = null;
+    let mostShown = 0;
+    for (const { card, rect } of cards) {
+      if (card.classList.contains(CONTENT_HIDDEN_CLASS)) continue;
+      const top = rect.top - portRect.top;
+      if (fitsInPane(rect, portRect, visibleTop)) {
+        if (isMoreTopLeft(top, rect.left, wholeTop, wholeLeft)) {
+          whole = card;
+          wholeTop = top;
+          wholeLeft = rect.left;
+        }
+        continue;
+      }
+      const shown =
+        Math.min(rect.bottom - portRect.top, portRect.height) -
+        Math.max(top, visibleTop);
+      if (shown > mostShown + SUBPIXEL_TOLERANCE_PX) {
+        most = card;
+        mostShown = shown;
+      }
+    }
+    return whole ?? most;
+  }
+
+  /** The mounted card rendering `path`, or null. */
+  private mountedCardEl(path: string | null): HTMLElement | null {
+    if (path === null) return null;
+    return this.containerEl.querySelector<HTMLElement>(
+      `.card[data-path="${CSS.escape(path)}"]`
+    );
+  }
+
+  /** Whether all of `card` shows in the pane `pane` read. A content-hidden card paints nothing, so it never counts. */
+  private isCardWhollyOnScreen(
+    card: HTMLElement,
+    { portRect, visibleTop }: PaneSnapshot
+  ): boolean {
+    if (card.classList.contains(CONTENT_HIDDEN_CLASS)) return false;
+    return fitsInPane(card.getBoundingClientRect(), portRect, visibleTop);
+  }
+  // #endregion Tab stop
+
+  // #region Tab glide hold
+  /** When the last wheel event reached the view's scroller, stamped by onScrollInput: a Tab press holds a gesture only while these are arriving, and until they stop. */
+  private lastWheelAt = -Infinity;
+
+  /** Capture phase, so the stop is placed before the browser picks the next element — see placeTabStopForTab. */
+  private readonly onTabKey = (e: KeyboardEvent): void => {
+    if (e.key === 'Tab') this.placeTabStopForTab(e);
+  };
+
+  /** Place the tab stop as a Tab press aimed at this view is about to move focus, since the stop placed at scroll idle goes stale until the next idle: mid-scroll, and after a group fold or an in-place update. Capture phase runs before the browser picks the next element, and the browser takes the tabindex this writes (measured: Tab mid-scroll landed on the card in the pane with no scroll, where the idle-placed stop threw the pane from 1384 to 0). A Tab from inside the card container moves among one card's controls, so it leaves the stop where it is. */
+  private placeTabStopForTab(e: KeyboardEvent): void {
+    // A view whose container has left the document has no cards to place a stop on
+    if (!this.containerEl.isConnected || !this.isOwnKeyTarget(e.target)) return;
+    if (this.getKeyboardNavContainer()?.contains(e.target as Node | null))
+      return;
+    // An editor keeps Tab, so focus never moves: a Tab typed in the note around an embed would otherwise place a stop and, just after a wheel event, hold the pane for nothing. A form field such as the toolbar's search hands Tab on, so it still counts.
+    if (isInEditableRegion(e.target)) return;
+    this.placeTabStopInPane();
+    this.holdGlideForTab();
+  }
+
+  /**
+   * Stop the gesture moving the pane as Tab moves focus into the view — finger travel and its glide alike — so the card Tab lands on stays in view, and let the next gesture scroll at once.
+   *
+   * Chromium latches a whole gesture (travel plus glide) to one scroller at its first wheel event, the only one it sends blocking: with a non-passive wheel listener on the scroller that event alone reads cancelable (measured with synthetic gestures, Chrome 150: true on the first event of each gesture, false on the rest; with passive listeners only, false on all). So the hold ends exactly at a new gesture's first event, with no guess from delta sizes or quiet gaps. Web content cannot tell finger travel from glide: WheelEvent.momentum is behind a Blink flag that is off.
+   *
+   * Hidden overflow is the stop: measured on macOS (Obsidian 1.15.1, Chrome 150), a glide's events cannot be canceled, one scrollTop write or two frames of hidden overflow let it carry on (5–141px), and resetting scrollTop in a scroll listener jittered, since the compositor paints each glide step first. Programmatic scrolls still run under it, so arrow navigation's reveals work during the hold.
+   */
+  private holdGlideForTab(): void {
+    if (this.overflowHoldRelease) return;
+    if (performance.now() - this.lastWheelAt < GLIDE_QUIET_MS) {
+      this.holdWheelGesture();
+      return;
+    }
+    // A finger flick sends no wheel events, so its glide shows only as scroll motion, and killMomentum's two frames of hidden overflow end it (measured on iPhone). Off mobile, motion with no wheel events is a key, scrollbar or programmatic scroll, which a Tab has no reason to stop. With no scroll under way nothing is held, so a swipe right after the Tab scrolls.
+    if (!Platform.isMobile || !this.scrollWasInMotion()) return;
+    this.killMomentum();
+    this.revealFocusedAfterSlip(() => false);
+  }
+
+  /** The wheel half of holdGlideForTab: hidden overflow from the Tab keydown until the gesture goes quiet, the cap passes, or a new gesture begins. */
+  private holdWheelGesture(): void {
+    const el = this.scrollEl;
+    const startedAt = performance.now();
+    // The latch keeper and the first-event release were measured in desktop Chromium only, so mobile (WebKit, and Android's WebView, unmeasured) keeps the plain hidden overflow and the quiet-gap release
+    const holdClass = Platform.isDesktopApp
+      ? GLIDE_HOLD_CLASS
+      : MOMENTUM_KILL_CLASS;
+    // Main window, like the other timers here: a popout's timers die with it
+    let timer = 0;
+    let newGestureBegan = false;
+    const onNewGesture = (e: WheelEvent): void => {
+      // Every later event of the held gesture arrives non-cancelable, so this is a new gesture's first event; GLIDE_HOLD_CLASS has kept it latched to this scroller, and it scrolls once the released style reaches the compositor
+      if (!e.cancelable) return;
+      newGestureBegan = true;
+      release();
+    };
+    const release = () => {
+      if (this.overflowHoldRelease !== release) return;
+      this.overflowHoldRelease = null;
+      window.clearTimeout(timer);
+      el.removeEventListener('wheel', onNewGesture);
+      el.classList.remove(holdClass);
+    };
+    this.overflowHoldRelease = release;
+    el.classList.add(holdClass);
+    // Non-passive only so a gesture's first event reads cancelable; it never prevents, and it lives only as long as the hold, so ordinary scrolling never waits on the main thread
+    if (Platform.isDesktopApp) {
+      el.addEventListener('wheel', onNewGesture, { passive: false });
+    }
+    const poll = () => {
+      const releaseAt = Math.min(
+        this.lastWheelAt + GLIDE_QUIET_MS,
+        startedAt + GLIDE_HOLD_CAP_MS
+      );
+      const now = performance.now();
+      if (now >= releaseAt) {
+        release();
+        return;
+      }
+      // Wakes only when a limit can have passed: the quiet gap after the latest wheel event, or the cap. A wheel event since moves the quiet limit on, so the wake-up re-reads it.
+      timer = window.setTimeout(poll, releaseAt - now);
+    };
+    poll();
+    // A new swipe is the user moving the pane on purpose; pulling the card back would fight it
+    this.revealFocusedAfterSlip(() => newGestureBegan);
+  }
+
+  /** The glide slips 2–14px between the Tab keydown and the hidden overflow taking effect (measured), which can leave the focused card cut off; by two frames out focus has landed and the slip has painted, and the pane holds still from then on, so the card is shown whole now rather than when the glide ends up to a second later (measured: 945ms). */
+  private revealFocusedAfterSlip(standDown: () => boolean): void {
+    afterTwoFrames(
+      getOwnerWindow(this.containerEl),
+      () => {
+        const focused = this.focusedCardIn()?.card;
+        if (!focused) return;
+        // Instant, as a held arrow key's reveal: the slip is a few pixels
+        revealIfClipped(focused, this.scrollEl, { instant: true });
+      },
+      { isStale: standDown }
+    );
+  }
+  // #endregion Tab glide hold
 
   private resizeSettleRafId: number | null = null;
   private resizeEventSeq = 0;
@@ -1312,24 +1524,17 @@ export abstract class CardViewShared extends BasesView {
   }
 
   /**
-   * Anchor of a resize settle currently in flight, read by the cull guard
-   * (isCullExempt).
+   * Anchor of a resize settle currently in flight, read by the cull guard (isCullExempt).
    *
-   * Culling the anchor strands the settle pass: it measures the card rather than
-   * predicting it, and a culled card never remounts on its own once the view has
-   * scrolled away. The focused card is already spared for that reason — this
-   * covers the unfocused case, which has nothing else holding it in the DOM.
+   * Culling the anchor strands the settle pass: it measures the card rather than predicting it, and a culled card never remounts on its own once the view has scrolled away. The focused card is already spared for that reason — this covers the unfocused case, which has nothing else holding it in the DOM.
    *
-   * A field rather than a method because the cull guard runs with synthetic
-   * `this` in tests, where a missing method throws and a missing field is
-   * merely undefined.
+   * A field rather than a method because the cull guard runs with synthetic `this` in tests, where a missing method throws and a missing field is merely undefined.
    */
   protected settleAnchorPath: string | null = null;
 
   /** Path of the card at the pane's top-left the last time scrolling was idle, refreshed by recordIdleTopLeft — the resize settle's pre-reflow fallback when nothing is visibly focused. */
   protected idleTopLeftPath: string | null = null;
-  private idleTopLeftTimer: number | null = null;
-  /** When ordinary scrolling — a drag, momentum, a wheel — last moved this view; stamped by trackResizeScrollState, read by scrollWasInMotion. */
+  /** When ordinary scrolling — a drag, momentum, a wheel — last moved this view; stamped by trackViewScroll, read by scrollWasInMotion. */
   private scrollMotionAt = -Infinity;
   /** The scroller's width at the previous scroll event, so the scroll a width change's own reflow fires is never mistaken for motion. */
   private scrollMotionWidth = -1;
@@ -1345,41 +1550,41 @@ export abstract class CardViewShared extends BasesView {
   private motionAtReflow = false;
   /** Held for a burst that began mid-scroll, so later width callbacks inherit it. */
   private motionBurst = false;
-  /** Undoes killMomentum, or null. */
-  private momentumKillRestore: (() => void) | null = null;
-  /** When the last wheel event reached the view's scroller: a Tab press holds a gesture only while these are arriving, and until they stop. */
-  private lastWheelAt = -Infinity;
+  /** Ends the overflow hold in place, or null: killMomentum's two-frame kill or a Tab's glide hold (holdWheelGesture). One slot for both keeps the two holds from stacking, since neither starts while it is set. */
+  private overflowHoldRelease: (() => void) | null = null;
   /** The card the last settle pass released at its mark. Per the user, it stays the top-left record while it still sits there, so back-and-forth resizes keep one card at the top until the view scrolls away from it, even where the 1px rule would pick a card overhanging from another Masonry column (measured: four resizes pushed the original card 276px down). */
   private landedAnchorPath: string | null = null;
 
-  /** Disposer for the in-flight settle's user-scroll-intent watch, or null
-   *  between settles — see scheduleResizeSettle and teardownResizeSettle. */
+  /** Disposer for the in-flight settle's user-scroll-intent watch, or null between settles — see scheduleResizeSettle and teardownResizeSettle. */
   private resizeSettleIntentDispose: (() => void) | null = null;
 
-  /**
-   * The card a resize should re-anchor on: topmost, then leftmost, counting a
-   * card visible when any pixel of it is inside the pane.
-   *
-   * Mirrors `getScrollAnchor`'s selection, but read from the DOM rather than
-   * stored geometry — the settle pass measures rather than predicts.
-   */
-  private topmostVisibleCardPath(): string | null {
+  /** Read the pane and every mounted card's rect once, for the top-left record and the tab stop's placement to share. */
+  private readPane(): PaneSnapshot {
     const portRect = this.scrollEl.getBoundingClientRect();
     // In full screen a card showing only inside the notch band is hidden behind it, so visibility starts below the band.
     const visibleTop = this.fullScreenNotchInset(portRect.top);
+    const cards = Array.from(
+      this.containerEl.querySelectorAll<HTMLElement>('.card'),
+      (card) => ({ card, rect: card.getBoundingClientRect() })
+    );
+    return { portRect, visibleTop, cards };
+  }
+
+  /**
+   * The card a resize should re-anchor on: topmost, then leftmost, counting a card visible when any pixel of it is inside the pane.
+   *
+   * Mirrors `getScrollAnchor`'s selection, but read from the DOM rather than stored geometry — the settle pass measures rather than predicts.
+   */
+  private topmostVisibleCardPath(
+    { portRect, visibleTop, cards }: PaneSnapshot = this.readPane()
+  ): string | null {
     let bestTop = Infinity;
     let bestLeft = Infinity;
     let bestPath: string | null = null;
-    const cards =
-      this.containerEl?.querySelectorAll<HTMLElement>('.card') ?? [];
-    for (const card of cards) {
-      const rect = card.getBoundingClientRect();
+    for (const { card, rect } of cards) {
       if (!showsInPane(rect, portRect, visibleTop)) continue;
       const top = rect.top - portRect.top;
-      if (
-        top < bestTop - 0.5 ||
-        (top <= bestTop + 0.5 && rect.left < bestLeft)
-      ) {
+      if (isMoreTopLeft(top, rect.left, bestTop, bestLeft)) {
         bestTop = top;
         bestLeft = rect.left;
         bestPath = card.dataset.path ?? null;
@@ -1388,22 +1593,20 @@ export abstract class CardViewShared extends BasesView {
     return bestPath;
   }
 
-  /** What the top-left records read: the card the last settle pass landed while it still sits at its mark, else the 1px rule's pick. */
-  private readTopLeftPath(): string | null {
+  /** What the top-left records read: the card the last settle pass landed while it still sits at its mark, else the 1px rule's pick from `pane`, or from a fresh read without one. */
+  private readTopLeftPath(pane?: PaneSnapshot): string | null {
     const landed = this.landedAnchorPath;
     if (landed !== null) {
       if (this.isAtResizeMark(landed)) return landed;
       // The view has scrolled away from it; from here the 1px rule picks, even if the view comes back.
       this.landedAnchorPath = null;
     }
-    return this.topmostVisibleCardPath();
+    return this.topmostVisibleCardPath(pane);
   }
 
   /** Whether a card still sits where the settle pass parks an anchor: one gap below the pane top, within LANDED_ANCHOR_TOLERANCE_PX. */
   private isAtResizeMark(path: string): boolean {
-    const card = this.containerEl?.querySelector<HTMLElement>(
-      `.card[data-path="${CSS.escape(path)}"]`
-    );
+    const card = this.mountedCardEl(path);
     if (!card) return false;
     const offset =
       card.getBoundingClientRect().top -
@@ -1412,91 +1615,26 @@ export abstract class CardViewShared extends BasesView {
     return Math.abs(offset) < LANDED_ANCHOR_TOLERANCE_PX;
   }
 
-  /** Refresh idleTopLeftPath from the DOM, at the end of every full render and wherever a view's layout has just settled. */
-  protected recordIdleTopLeft(): void {
-    this.idleTopLeftPath = this.readTopLeftPath();
+  /** Refresh idleTopLeftPath from `pane`, read where a view's layout has just settled — see onLayoutSettled. */
+  private recordIdleTopLeft(pane: PaneSnapshot = this.readPane()): void {
+    this.idleTopLeftPath = this.readTopLeftPath(pane);
     // Layout has settled, so this read is at least as fresh as any per-scroll one, and a frozen pre-reflow record nobody consumed is stale by now.
     this.motionTopLeftPath = this.idleTopLeftPath;
     this.motionRecordFrozen = false;
     this.motionAtReflow = false;
-    this.placeTabStopInPane();
   }
 
-  /** Put the view's one tab stop where Tab lands without scrolling the pane: on the card the user last focused while all of it shows there, else on the top-left card that shows whole, else on the card that shows most. Run here, where the pane's visible cards have settled, so a Tab press needs no layout read of its own. A stop left outside the pane let Tab focus a content-hidden card and throw the pane back to it — measured, from 2700 to 693, and from 1766 to the first card after a full render. */
-  private placeTabStopInPane(): void {
-    // A card holding focus keeps the stop wherever it has scrolled: moving it to a card on screen let Tab from the focused card land on that card when it came next in the page (measured: M052 scrolled above the pane, the stop moved to M073, and Tab went to M073 instead of leaving the base)
-    const focused = this.focusedCardInView();
-    if (focused) {
-      this.cardRenderer.moveTabStop(focused);
-      return;
-    }
-    const lastFocused = this.mountedCardEl(this.cardNavMemory.lastFocusedPath);
-    if (lastFocused && this.isCardWhollyOnScreen(lastFocused)) {
-      this.cardRenderer.moveTabStop(lastFocused);
-      return;
-    }
-    const target = this.tabStopCardInPane();
-    if (target) this.cardRenderer.moveTabStop(target);
+  /** Wherever a view's layout has just settled — the end of every full render, the end of each view's own scroll-idle pass, a settle pass's landing — refresh the idle top-left record, then place the tab stop, from one read of the pane. Called at scroll idle rather than per scroll event, so a rotation's own reflow scroll cannot overwrite the record before the first width-change callback reads it. */
+  protected onLayoutSettled(): void {
+    // A view whose container has left the document has no cards to read, and a hidden pane (a background tab) measures every card at zero, so its record would replace the resize settle's fallback with null
+    if (!this.containerEl?.isConnected || this.isPaneHidden()) return;
+    const pane = this.readPane();
+    this.recordIdleTopLeft(pane);
+    this.placeTabStopInPane(pane);
   }
 
-  /** The card Tab may land on without moving the pane far: the top-left mounted card that shows whole, or, when none does (cards taller than the pane), the one showing the most of itself. Chromium's focus scroll centers a card that fits the pane but shows only in part (measured: a card 56px above the pane top moved the pane 393px), while it scrolls a taller card only to its nearest edge, and not at all when it covers the pane (measured on a 420px card in a 185px pane: no scroll when it covered the pane, a 57px nudge when cut at one edge, 300px when only 3px of it showed). */
-  private tabStopCardInPane(): HTMLElement | null {
-    const portRect = this.scrollEl.getBoundingClientRect();
-    const visibleTop = this.fullScreenNotchInset(portRect.top);
-    let whole: HTMLElement | null = null;
-    let wholeTop = Infinity;
-    let wholeLeft = Infinity;
-    let most: HTMLElement | null = null;
-    let mostShown = 0;
-    for (const card of this.containerEl.querySelectorAll<HTMLElement>(
-      '.card'
-    )) {
-      if (card.classList.contains(CONTENT_HIDDEN_CLASS)) continue;
-      const rect = card.getBoundingClientRect();
-      const top = rect.top - portRect.top;
-      if (fitsInPane(rect, portRect, visibleTop)) {
-        if (
-          top < wholeTop - 0.5 ||
-          (top <= wholeTop + 0.5 && rect.left < wholeLeft)
-        ) {
-          whole = card;
-          wholeTop = top;
-          wholeLeft = rect.left;
-        }
-        continue;
-      }
-      const shown =
-        Math.min(rect.bottom - portRect.top, portRect.height) -
-        Math.max(top, visibleTop);
-      if (shown > mostShown + 0.5) {
-        most = card;
-        mostShown = shown;
-      }
-    }
-    return whole ?? most;
-  }
-
-  /** The mounted card rendering `path`, or null. */
-  private mountedCardEl(path: string | null): HTMLElement | null {
-    if (path === null) return null;
-    return this.containerEl.querySelector<HTMLElement>(
-      `.card[data-path="${CSS.escape(path)}"]`
-    );
-  }
-
-  /** Whether all of `card` shows in the pane. A content-hidden card paints nothing, so it never counts. */
-  private isCardWhollyOnScreen(card: HTMLElement): boolean {
-    if (card.classList.contains(CONTENT_HIDDEN_CLASS)) return false;
-    const portRect = this.scrollEl.getBoundingClientRect();
-    return fitsInPane(
-      card.getBoundingClientRect(),
-      portRect,
-      this.fullScreenNotchInset(portRect.top)
-    );
-  }
-
-  /** Both views call this on every scroll. It stamps the velocity samples and per-scroll top-left record that scrollWasInMotion and resizeAnchorPath read, then schedules the idle top-left record — trailing, so a rotation's own reflow scroll cannot overwrite the record before the first width-change callback reads it. */
-  protected trackResizeScrollState(): void {
+  /** Both views call this on every scroll event. It feeds the edge-jump latch's release and the scroll session start (isEdgeJump), the velocity samples (scrollWasInMotion), the per-scroll top-left record on mobile (resizeAnchorPath), and a width change's reflow verdict and frozen pre-reflow record (scheduleResizeSettle). */
+  protected trackViewScroll(): void {
     // Released here, not only in isEdgeJump: Masonry asks isEdgeJump only while scrolling up, so a jump away from the edge would otherwise leave the hold standing for a later keyless return to it
     if (
       this.edgeJumpLatch !== null &&
@@ -1529,12 +1667,6 @@ export abstract class CardViewShared extends BasesView {
       this.scrollMotionPrevAt = -Infinity;
     }
     this.scrollMotionWidth = width;
-    if (this.idleTopLeftTimer !== null)
-      window.clearTimeout(this.idleTopLeftTimer);
-    this.idleTopLeftTimer = window.setTimeout(() => {
-      this.idleTopLeftTimer = null;
-      if (this.containerEl?.isConnected) this.recordIdleTopLeft();
-    }, SCROLL_IDLE_SYNC_MS);
   }
 
   /** Whether the last two same-width scroll samples are recent and faster than momentum's dying tail. */
@@ -1562,19 +1694,18 @@ export abstract class CardViewShared extends BasesView {
   /** The document the key watch is attached to, so a popout move can detach it there. */
   private scrollKeyDoc: Document | null = null;
 
-  private readonly onScrollInput = (): void => {
-    this.scrollInputAt = performance.now();
+  /** One stamp per input event, capture phase on the scroller: scroll input for isEdgeJump, and a wheel event's arrival for the Tab glide hold too. */
+  private readonly onScrollInput = (e: Event): void => {
+    const now = performance.now();
+    this.scrollInputAt = now;
+    if (e.type === 'wheel') this.lastWheelAt = now;
   };
 
   /** Capture phase: an edge key reaching a card still counts as one for isEdgeJump, though the card handler may consume it. */
   private readonly onScrollKey = (e: KeyboardEvent): void => {
-    if (e.key === 'Tab') {
-      this.placeTabStopForTab(e);
-      return;
-    }
     const isEdge = isEdgeKey(e);
     if (!isEdge && !SCROLL_KEYS.has(e.key)) return;
-    // A key aimed at another pane — the file explorer, a Reading view, another card view — scrolls nothing here
+    // A key aimed at another pane — the file explorer, a Reading view, another Grid or Masonry view — scrolls nothing here
     if (!this.isOwnKeyTarget(e.target)) return;
     if (isEdge) this.edgeKeyAt = performance.now();
     else this.scrollInputAt = performance.now();
@@ -1586,117 +1717,9 @@ export abstract class CardViewShared extends BasesView {
     if (!isEdgeKey(e) && !SCROLL_KEYS.has(e.key)) return;
     // Another pane's key scrolls nothing here, and would hold off this view's writes for nothing
     if (!this.isOwnKeyTarget(e.target)) return;
-    // A key typed in an editor or a field inside this leaf, such as the note an embed sits in or the toolbar's search, animates no card view, and stamping it would hold off this view's scroll corrections for up to a second
+    // A key typed in an editor or a field inside this leaf, such as the note an embed sits in or the toolbar's search, animates no Grid or Masonry view, and stamping it would hold off this view's scroll corrections for up to a second
     if (!isEditableKeyTarget(e.target)) this.keyScrollAt = performance.now();
   };
-
-  /** Place the tab stop as a Tab press aimed at this view is about to move focus, since the stop placed at scroll idle goes stale until the next idle: mid-scroll, and after a group fold or an in-place update. Capture phase runs before the browser picks the next element, and the browser takes the tabindex this writes (measured: Tab mid-scroll landed on the card in the pane with no scroll, where the idle-placed stop threw the pane from 1384 to 0). A Tab from inside the card container moves among one card's controls, so it leaves the stop where it is. */
-  private placeTabStopForTab(e: KeyboardEvent): void {
-    // A view whose container has left the document has no cards to place a stop on
-    if (!this.containerEl.isConnected || !this.isOwnKeyTarget(e.target)) return;
-    if (this.getKeyboardNavContainer()?.contains(e.target as Node | null))
-      return;
-    this.placeTabStopInPane();
-    this.holdGlideForTab();
-  }
-
-  /** The card in this view that holds focus, or null. */
-  private focusedCardInView(): HTMLElement | null {
-    // Duck-typed: instanceof HTMLElement is false for a popout's elements
-    const active = this.containerEl.ownerDocument
-      .activeElement as HTMLElement | null;
-    const container = this.getKeyboardNavContainer();
-    if (!active || !container?.contains(active)) return null;
-    return active.closest<HTMLElement>('.card');
-  }
-
-  private readonly onGlideWheel = (): void => {
-    this.lastWheelAt = performance.now();
-  };
-
-  /**
-   * Stop the gesture moving the pane as Tab moves focus into the view — finger travel and its glide alike — so the card Tab lands on stays in view, and let the next gesture scroll at once.
-   *
-   * Chromium latches a whole gesture (travel plus glide) to one scroller at its first wheel event, the only one it sends blocking: with a non-passive wheel listener on the scroller that event alone reads cancelable (measured with synthetic gestures, Chrome 150: true on the first event of each gesture, false on the rest; with passive listeners only, false on all). So the hold ends exactly at a new gesture's first event, with no guess from delta sizes or quiet gaps. Web content cannot tell finger travel from glide: WheelEvent.momentum is behind a Blink flag that is off.
-   *
-   * Hidden overflow is the stop: measured on macOS (Obsidian 1.15.1, Chrome 150), a glide's events cannot be canceled, one scrollTop write or two frames of hidden overflow let it carry on (5–141px), and resetting scrollTop in a scroll listener jittered, since the compositor paints each glide step first. Programmatic scrolls still run under it, so arrow navigation's reveals work during the hold.
-   */
-  private holdGlideForTab(): void {
-    if (this.momentumKillRestore) return;
-    if (performance.now() - this.lastWheelAt < GLIDE_QUIET_MS) {
-      this.holdWheelGesture();
-      return;
-    }
-    // A finger flick sends no wheel events, so its glide shows only as scroll motion, and killMomentum's two frames of hidden overflow end it (measured on iPhone). Off mobile, motion with no wheel events is a key, scrollbar or programmatic scroll, which a Tab has no reason to stop. With no scroll under way nothing is held, so a swipe right after the Tab scrolls.
-    if (!Platform.isMobile || !this.scrollWasInMotion()) return;
-    this.killMomentum();
-    this.revealFocusedAfterSlip(() => false);
-  }
-
-  /** The wheel half of holdGlideForTab: hidden overflow from the Tab keydown until the gesture goes quiet, the cap passes, or a new gesture begins. */
-  private holdWheelGesture(): void {
-    const el = this.scrollEl;
-    const startedAt = performance.now();
-    // The latch keeper and the first-event release were read and measured in Chromium only, so WebKit keeps the plain hidden overflow and the quiet-gap release
-    const holdClass = Platform.isDesktopApp
-      ? GLIDE_HOLD_CLASS
-      : MOMENTUM_KILL_CLASS;
-    // Main window, like the other timers here: a popout's timers die with it
-    let timer = 0;
-    let newGestureBegan = false;
-    const onNewGesture = (e: WheelEvent): void => {
-      // Every later event of the held gesture arrives non-cancelable, so this is a new gesture's first event; GLIDE_HOLD_CLASS has kept it latched to this scroller, and it scrolls once the released style reaches the compositor
-      if (!e.cancelable) return;
-      newGestureBegan = true;
-      release();
-    };
-    const release = () => {
-      if (this.momentumKillRestore !== release) return;
-      this.momentumKillRestore = null;
-      window.clearTimeout(timer);
-      el.removeEventListener('wheel', onNewGesture);
-      el.classList.remove(holdClass);
-    };
-    this.momentumKillRestore = release;
-    el.classList.add(holdClass);
-    // Non-passive only so a gesture's first event reads cancelable; it never prevents, and it lives only as long as the hold, so ordinary scrolling never waits on the main thread
-    if (Platform.isDesktopApp) {
-      el.addEventListener('wheel', onNewGesture, { passive: false });
-    }
-    const poll = () => {
-      const now = performance.now();
-      if (
-        now - this.lastWheelAt >= GLIDE_QUIET_MS ||
-        now - startedAt >= GLIDE_HOLD_CAP_MS
-      ) {
-        release();
-        return;
-      }
-      timer = window.setTimeout(poll, 20);
-    };
-    timer = window.setTimeout(poll, 20);
-    // A new swipe is the user moving the pane on purpose; pulling the card back would fight it
-    this.revealFocusedAfterSlip(() => newGestureBegan);
-  }
-
-  /** The glide slips 2–14px between the Tab keydown and the hidden overflow taking effect (measured), which can leave the focused card cut off; by two frames out focus has landed and the slip has painted, and the pane holds still from then on, so the card is shown whole now rather than when the glide ends up to a second later (measured: 945ms). */
-  private revealFocusedAfterSlip(standDown: () => boolean): void {
-    const win = getOwnerWindow(this.containerEl);
-    win.requestAnimationFrame(() =>
-      win.requestAnimationFrame(() => {
-        if (standDown()) return;
-        const focused = this.focusedCardInView();
-        if (!focused) return;
-        // Instant, as a held arrow key's reveal: the slip is a few pixels
-        // The view's own scroller, named: its overflow may still be hidden for the hold, which hides it from the reveal's own scroller search
-        revealIfClipped(focused, this.scrollEl, {
-          onSmoothScroll: (scroller) => this.noteRevealScroll(scroller),
-          instant: true,
-          port: this.scrollEl,
-        });
-      })
-    );
-  }
 
   /** Hold this view's compensating writes while a keyboard-nav reveal's smooth scroll moves its pane, which a scrollTop write would cancel. Only the reveal knows whether a press animates: a press onto a card already in view scrolls nothing, and a key repeat jumps. */
   protected noteRevealScroll(scroller: HTMLElement): void {
@@ -1712,7 +1735,7 @@ export abstract class CardViewShared extends BasesView {
     return scope.contains(target as Node | null);
   }
 
-  /** Stamp the scroll sources isEdgeJump reads. Called once, first, from each view's onload(). */
+  /** Stamp the scroll sources isEdgeJump and the key-scroll guard read, and each wheel event's arrival, which the Tab glide hold reads (onScrollInput); then attach the key watch, Tab's tab stop placement included. Called once, first, from each view's onload(). */
   protected registerScrollSourceWatch(): void {
     // The scroller moves with the view into a popout, so these need no reattach, unlike the key watch
     for (const type of USER_SCROLL_INPUT_EVENTS) {
@@ -1721,9 +1744,6 @@ export abstract class CardViewShared extends BasesView {
         passive: true,
       });
     }
-    this.registerDomEvent(this.scrollEl, 'wheel', this.onGlideWheel, {
-      passive: true,
-    });
     // Closes a key scroll the moment its animation lands, so the corrections it holds off resume at once
     this.registerDomEvent(
       this.scrollEl,
@@ -1746,6 +1766,10 @@ export abstract class CardViewShared extends BasesView {
       capture: true,
       passive: true,
     });
+    doc.addEventListener('keydown', this.onTabKey, {
+      capture: true,
+      passive: true,
+    });
     doc.addEventListener('keydown', this.onUnconsumedScrollKey, {
       passive: true,
     });
@@ -1754,6 +1778,9 @@ export abstract class CardViewShared extends BasesView {
 
   private detachScrollKeyWatch(): void {
     this.scrollKeyDoc?.removeEventListener('keydown', this.onScrollKey, {
+      capture: true,
+    });
+    this.scrollKeyDoc?.removeEventListener('keydown', this.onTabKey, {
       capture: true,
     });
     this.scrollKeyDoc?.removeEventListener(
@@ -1828,22 +1855,20 @@ export abstract class CardViewShared extends BasesView {
   /**
    * Kill a mobile momentum scroll so the settle pass has nothing to pin against.
    *
-   * The failure: measured on iPhone, a scrollTop write during momentum is overridden by the deceleration the next frame, while two frames of overflow: hidden end it and keep the offset.
-   * Android too: measured on a Pixel (Obsidian 1.15.1), a Tab mid-fling ended the glide on the spot, where the same fling alone ran on for another 2,700px. The fuse covers a fling that survives a resize.
+   * The failure: measured on iPhone, a scrollTop write during momentum is overridden by the deceleration the next frame, while two frames of overflow: hidden end it and keep the offset. Android too: measured on a Pixel (Obsidian 1.15.1), a Tab mid-fling ended the glide on the spot, where the same fling alone ran on for another 2,700px. The fuse covers a fling that survives a resize.
    */
   private killMomentum(): void {
-    if (!Platform.isMobile || this.momentumKillRestore) return;
+    if (!Platform.isMobile || this.overflowHoldRelease) return;
     const el = this.scrollEl;
     el.classList.add(MOMENTUM_KILL_CLASS);
     const restore = () => {
-      if (this.momentumKillRestore !== restore) return;
-      this.momentumKillRestore = null;
+      if (this.overflowHoldRelease !== restore) return;
+      this.overflowHoldRelease = null;
       el.classList.remove(MOMENTUM_KILL_CLASS);
     };
-    this.momentumKillRestore = restore;
+    this.overflowHoldRelease = restore;
     // This is THE restore, not a safety net — two frames is the measured duration overflow needs to be hidden for the deceleration to end.
-    const win = getOwnerWindow(this.containerEl);
-    win.requestAnimationFrame(() => win.requestAnimationFrame(restore));
+    afterTwoFrames(getOwnerWindow(this.containerEl), restore);
   }
 
   /** The card a view's own column-change restore keeps in place: the settle pass's anchor while one is held, else the visibly focused card. No mid-scroll live-read fallback: a motion burst holds an anchor for that case, so every other caller (Masonry's own initial-render and expand-group sources included) preserves position rather than reading live. */
@@ -1860,14 +1885,7 @@ export abstract class CardViewShared extends BasesView {
       return this.topmostVisibleCardPath();
     // The motion record is refreshed by every idle record too, so it is never older than the idle one; it is newer exactly when a scroll ran after the last idle read, which is the case the idle record gets wrong.
     const recorded = this.motionTopLeftPath ?? this.idleTopLeftPath;
-    if (
-      recorded &&
-      this.containerEl?.querySelector(
-        `.card[data-path="${CSS.escape(recorded)}"]`
-      )
-    ) {
-      return recorded;
-    }
+    if (recorded && this.mountedCardEl(recorded)) return recorded;
     return this.topmostVisibleCardPath();
   }
 
@@ -1921,37 +1939,18 @@ export abstract class CardViewShared extends BasesView {
   /**
    * Re-anchor the focused card once resizing stops.
    *
-   * Both views restore the scroll position during a resize from `getAnchorTop`,
-   * which sums STORED item heights — and an unmounted item's height is an
-   * estimate, so the sum is wrong by however far those estimates miss. A single
-   * resize lands a few pixels out; a drag compounds the error across every step
-   * and nothing re-anchors once the real heights arrive. Measured on a 1300->800
-   * drag: the focused card settled 419px down the pane in Grid, 65px in Masonry,
-   * against an intended one card gap.
+   * Both views restore the scroll position during a resize from `getAnchorTop`, which sums STORED item heights — and an unmounted item's height is an estimate, so the sum is wrong by however far those estimates miss. A single resize lands a few pixels out; a drag compounds the error across every step and nothing re-anchors once the real heights arrive. Measured on a 1300->800 drag: the focused card settled 419px down the pane in Grid, 65px in Masonry, against an intended one card gap.
    *
-   * This pass measures the card itself instead of predicting it, so it is exact
-   * regardless of what the estimates did. It can always do so: the virtual-scroll
-   * cull guard keeps the focused card mounted.
+   * This pass measures the card itself instead of predicting it, so it is exact regardless of what the estimates did. It can always do so: the virtual-scroll cull guard keeps the focused card mounted.
    *
-   * Debounced rather than run per resize event — a drag fires continuously, and
-   * correcting mid-drag would fight the layout that is still settling.
+   * Debounced rather than run per resize event — a drag fires continuously, and correcting mid-drag would fight the layout that is still settling.
    */
   protected scheduleResizeSettle(width: number): void {
-    // WIDTH changes only. Mounting and unmounting cards changes the container's
-    // HEIGHT, which fires the same observer — including during a keyboard reveal,
-    // whose bottom-aligned card the settle pass would then drag back to the top.
-    // Width is also the only dimension that reflows columns, so a height-only
-    // change cannot have invalidated the anchor anyway.
-    // A hidden pane measures 0 and a revealed one jumps straight back, so a tab
-    // switch looks like two resizes. Ignoring 0 entirely means `lastSettleWidth`
-    // keeps the last width the view was actually VISIBLE at, and a reveal at that
-    // same width is correctly a no-op — without this, leaving a tab and returning
-    // re-anchored the view and moved the scroll position with no resize at all.
+    // WIDTH changes only. Mounting and unmounting cards changes the container's HEIGHT, which fires the same observer — including during a keyboard reveal, whose bottom-aligned card the settle pass would then drag back to the top. Width is also the only dimension that reflows columns, so a height-only change cannot have invalidated the anchor anyway.
+    // A hidden pane measures 0 and a revealed one jumps straight back, so a tab switch looks like two resizes. Ignoring 0 entirely means `lastSettleWidth` keeps the last width the view was actually VISIBLE at, and a reveal at that same width is correctly a no-op — without this, leaving a tab and returning re-anchored the view and moved the scroll position with no resize at all.
     if (width === 0) return;
     if (width === this.lastSettleWidth) return;
-    // First observation seeds the width without acting: there is no previous
-    // layout to preserve on initial render, and pinning the topmost card there
-    // would move the starting scroll position.
+    // First observation seeds the width without acting: there is no previous layout to preserve on initial render, and pinning the topmost card there would move the starting scroll position.
     const seeding = this.lastSettleWidth === -1;
     this.lastSettleWidth = width;
     if (seeding) return;
@@ -1965,14 +1964,8 @@ export abstract class CardViewShared extends BasesView {
     this.motionAtReflow = false;
     this.motionRecordFrozen = false;
     const win = getOwnerWindow(this.containerEl);
-    // Chosen once per resize BURST and held for its duration. Re-picking each poll
-    // follows the drag instead of resisting it: the anchor scrolls away, a later
-    // poll adopts whatever is topmost by then, and the card the user was looking
-    // at ends up anywhere — measured at 974px down the pane on a Grid drag.
-    //
-    // A focused card outranks the topmost one — losing sight of the ring is worse
-    // than losing the scroll position. With nothing focused, the card the user is
-    // looking at is the one at the top of the pane.
+    // Chosen once per resize BURST and held for its duration. Re-picking each poll follows the drag instead of resisting it: the anchor scrolls away, a later poll adopts whatever is topmost by then, and the card the user was looking at ends up anywhere — measured at 974px down the pane on a Grid drag.
+    // A focused card outranks the topmost one — losing sight of the ring is worse than losing the scroll position. With nothing focused, the card the user is looking at is the one at the top of the pane.
     // resizeAnchorPath also prefers the idle top-left record over a live DOM read here, since a plain DOM-focused but not visibly focused card must not win either.
     this.settleAnchorPath ??= this.resizeAnchorPath();
     // Consumed: the records named it if it still sat at its mark, and this burst lands its own.
@@ -1991,12 +1984,7 @@ export abstract class CardViewShared extends BasesView {
     let driftFrames = 0;
     let driftSign = 0;
     const measure = (): number | null => {
-      if (!anchorEl?.isConnected) {
-        anchorEl =
-          this.containerEl?.querySelector<HTMLElement>(
-            `.card[data-path="${CSS.escape(settlingPath)}"]`
-          ) ?? null;
-      }
+      if (!anchorEl?.isConnected) anchorEl = this.mountedCardEl(settlingPath);
       if (!anchorEl) return null;
       return (
         anchorEl.getBoundingClientRect().top -
@@ -2015,14 +2003,12 @@ export abstract class CardViewShared extends BasesView {
         this.resizeSettleIntentDispose = null;
       };
       if (!this.containerEl?.isConnected) return release();
-      // An arrow press has placed a different card deliberately; that outranks
-      // this pass. A null focus is not a move — it is the unfocused resize case.
+      // An arrow press has placed a different card deliberately; that outranks this pass. A null focus is not a move — it is the unfocused resize case.
       const focused = this.visiblyFocusedCardPath();
       if (focused !== null && focused !== settlingPath) return release();
       const offset = measure();
 
-      // A resize landed since the last frame: renew the budget, which therefore
-      // measures a QUIET period rather than a total lifetime.
+      // A resize landed since the last frame: renew the budget, which therefore measures a QUIET period rather than a total lifetime.
       if (this.resizeEventSeq !== seenSeq) {
         seenSeq = this.resizeEventSeq;
         frames = 0;
@@ -2047,21 +2033,11 @@ export abstract class CardViewShared extends BasesView {
         }
       }
 
-      // Re-assert EVERY frame, including mid-relayout, so the card stays pinned
-      // to the top while the layout reflows and the resize appears to pivot
-      // around it. Holding off until the view reported itself idle let the card
-      // drift and then snap — measured at a 1110px single-frame jump. A partial
-      // layout just means the next frame corrects again. Skipped only when the
-      // anchor is momentarily culled; it remounts as the layout settles.
+      // Re-assert EVERY frame, including mid-relayout, so the card stays pinned to the top while the layout reflows and the resize appears to pivot around it. Holding off until the view reported itself idle let the card drift and then snap — measured at a 1110px single-frame jump. A partial layout just means the next frame corrects again. Skipped only when the anchor is momentarily culled; it remounts as the layout settles.
       if (offset !== null && pinning) {
         const scrollTop = this.scrollEl.scrollTop;
         const byCardEdge = scrollTop + offset;
-        // Below the container's own top inset there is nothing above the anchor
-        // but that inset, so it is the first card in its column: park at the very
-        // top rather than leaving a strip of empty inset above it. Computed
-        // OUTSIDE the "needs correcting" test — a view whose own restore already
-        // satisfied the card-edge rule still needs this snap, which is why the
-        // clamp did nothing while it sat behind that guard.
+        // Below the container's own top inset there is nothing above the anchor but that inset, so it is the first card in its column: park at the very top rather than leaving a strip of empty inset above it. Computed OUTSIDE the "needs correcting" test — a view whose own restore already satisfied the card-edge rule still needs this snap, which is why the clamp did nothing while it sat behind that guard.
         let written: number | null = null;
         if (byCardEdge <= this.viewTopInset()) {
           if (scrollTop > 1) {
@@ -2085,9 +2061,7 @@ export abstract class CardViewShared extends BasesView {
         steadyFrames = 0;
       }
 
-      // NEVER stop early on a stable measurement. A drag's gap between steps is
-      // indistinguishable from a settled layout, and releasing there let the next
-      // event adopt a different anchor mid-drag — traced ending 1240px off.
+      // NEVER stop early on a stable measurement. A drag's gap between steps is indistinguishable from a settled layout, and releasing there let the next event adopt a different anchor mid-drag — traced ending 1240px off.
       frames++;
       const settled =
         frames >= RESIZE_SETTLE_MAX_FRAMES &&
@@ -2098,15 +2072,12 @@ export abstract class CardViewShared extends BasesView {
         // The records last read the 1px rule's pick during the hold; the card this pass held takes over while it sits at its mark. Not after a tripped fuse, whose glide has already carried the view on.
         if (pinning) {
           this.landedAnchorPath = settlingPath;
-          this.recordIdleTopLeft();
+          this.onLayoutSettled();
         }
         release();
       }
     };
-    // A genuine user scroll must win over this pass instantly — the scroll event
-    // itself can't tell the two apart, since this pass's own scrollTop writes
-    // fire it too, so input events are the only signal (see user-scroll-intent.ts).
-    // One watch per burst, covering every frame until the poll above releases it.
+    // A genuine user scroll must win over this pass instantly — the scroll event itself can't tell the two apart, since this pass's own scrollTop writes fire it too, so input events are the only signal (see user-scroll-intent.ts). One watch per burst, covering every frame until the poll above releases it.
     this.resizeSettleIntentDispose = watchUserScrollIntent(
       this.scrollEl,
       () => {
@@ -2122,13 +2093,9 @@ export abstract class CardViewShared extends BasesView {
     this.resizeSettleRafId = win.requestAnimationFrame(poll);
   }
 
-  /** Cancel an in-flight settle's pending frame and drop its scroll-intent watch.
-   *  Neither grid-view.ts nor masonry-view.ts otherwise tears down
-   *  resizeSettleRafId, so without this call from each view's onunload a settle
-   *  caught mid-poll at view close would leak the watch's listeners past the
-   *  view's lifetime. */
+  /** Cancel an in-flight settle's pending frame and drop its scroll-intent watch, and end the overflow hold in place: killMomentum's kill, or a Tab's glide hold with its wheel listener. Neither grid-view.ts nor masonry-view.ts otherwise tears down resizeSettleRafId, so without this call from each view's onunload a settle caught mid-poll at view close would leak the watch's listeners past the view's lifetime. */
   protected teardownResizeSettle(): void {
-    this.momentumKillRestore?.();
+    this.overflowHoldRelease?.();
     this.motionBurst = false;
     if (this.resizeSettleRafId !== null) {
       getOwnerWindow(this.containerEl).cancelAnimationFrame(
@@ -2140,10 +2107,6 @@ export abstract class CardViewShared extends BasesView {
     this.landedAnchorPath = null;
     this.resizeSettleIntentDispose?.();
     this.resizeSettleIntentDispose = null;
-    if (this.idleTopLeftTimer !== null) {
-      window.clearTimeout(this.idleTopLeftTimer);
-      this.idleTopLeftTimer = null;
-    }
   }
 
   /** Recalculate totalEntries excluding collapsed groups. Called on

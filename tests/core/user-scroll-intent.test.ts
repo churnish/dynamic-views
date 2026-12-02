@@ -78,6 +78,40 @@ describe('watchUserScrollIntent', () => {
     expect(onIntent).toHaveBeenCalledTimes(1);
   });
 
+  // With nothing focused, as after a click on the pane, a scroll key targets body, which the scroller never sees
+  it('fires on an unconsumed scroll key aimed at body', () => {
+    const el = mountScrollEl();
+    const onIntent = vi.fn();
+    watchUserScrollIntent(el, onIntent);
+
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'PageDown',
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+
+    expect(onIntent).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not fire on a scroll key aimed at another pane', () => {
+    const el = mountScrollEl();
+    const otherPane = mountScrollEl();
+    const onIntent = vi.fn();
+    watchUserScrollIntent(el, onIntent);
+
+    otherPane.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'PageDown',
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+
+    expect(onIntent).not.toHaveBeenCalled();
+  });
+
   // A card's own keydown handler sits on a descendant and runs in the target
   // phase, ahead of this bubble-phase listener, calling preventDefault() on the
   // keys it acts on — arrow navigation, Enter/Space to open. Those presses must

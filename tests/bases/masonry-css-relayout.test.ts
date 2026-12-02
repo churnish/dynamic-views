@@ -77,6 +77,8 @@ function makeStub(drift = true): RelayoutStub {
     observerWindow: null,
     register: vi.fn(),
     scheduleResizeSettle: vi.fn(),
+    // The idle pass ends in the top-left record and tab stop placement, which these plain-object panes cannot measure
+    onLayoutSettled: vi.fn(),
     flushRevealCssChanges: vi.fn(() => false),
     replayHiddenRender: vi.fn(),
     cardRenderer: { refreshImageChangesWhileHidden: vi.fn() },

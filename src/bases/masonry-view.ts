@@ -11,7 +11,7 @@ import {
   transformBasesEntries,
 } from '../core/data-transform';
 import { getCardSpacing } from '../utils/card-spacing';
-import { MASONRY_VIEW_TYPE } from '../constants';
+import { MASONRY_CONTAINER_CLASS, MASONRY_VIEW_TYPE } from '../constants';
 import {
   computeRenderHashes,
   detectEntryChanges,
@@ -1202,9 +1202,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.renderState.fullRenderPending = false;
         // The tail draws the live fold set, which toggles during the load may have moved since the hash claim
         this.renderState.lastDrawnFolds = new Set(this.collapsedGroups);
-        // Read before the rebuild drops focus to body. A delete render keeps its own successor restore, and a render with no anchor (an ordering change, a query the user changed, a shuffle) moves the pane itself, so a restored ring could land off screen
-        const focusBeforeRedraw =
-          deleteRender || !redrawAnchor ? null : this.captureCardFocus();
+        const focusBeforeRedraw = this.captureRedrawFocus(
+          deleteRender,
+          redrawAnchor
+        );
 
         // Preserve height during clear to prevent parent scroll reset
         const currentHeight = this.containerEl.scrollHeight;
@@ -1237,7 +1238,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
         // Ungrouped: needs masonry-container for CSS height:auto rule
         // Grouped: individual group containers get masonry-container class
         const masonryContainer = this.containerEl.createDiv(
-          `dynamic-views-masonry${isGrouped ? ' bases-cards-container' : ' masonry-container'}`
+          `${MASONRY_CONTAINER_CLASS}${isGrouped ? ' bases-cards-container' : ' masonry-container'}`
         );
         this.bindKeyboardNavContainer(masonryContainer);
 
@@ -1497,12 +1498,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
         // Remove height preservation now that scroll is restored
         this.containerEl.removeClass('dynamic-views-height-preserved');
         // Refreshed here too, not only at scroll-idle — a render can land the pane somewhere the user never scrolled to.
-        this.recordIdleTopLeft();
+        this.onLayoutSettled();
 
-        // The gate's record, never re-read here: by now the field can hold a later delete's record, whose own render has not happened yet, and consuming it would move focus and pin the scroll on a render that removed nothing.
-        if (deleteRender) this.consumeDeleteRender(deleteRender);
-        // After the scroll restore and the deferred mount, so the note's new card is in place
-        this.restoreCardFocus(focusBeforeRedraw);
+        this.restoreRenderFocus(deleteRender, focusBeforeRedraw);
         // The last scroll step: the saved position is updated only a frame after a scroll event, so an update replayed in this task would otherwise restore the position from before this render
         this.scrollPreservation?.recordCurrentPosition();
       } catch (e) {
@@ -2249,6 +2247,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
    * Arm (re-arming on every call) the idle timer that runs one remeasureAndReposition() pass once scrolling and mounting settle, clearing mountVirtualItem's explicit inline heights. The card size observer does not re-measure on its own no-op deliveries (see hasCardHeightDrift), so it leaves these heights in place.
    *
    * A pending unpark remeasure runs in 'ignore' mode, as content-update relayout does: an unpark is a content change, so it does not wait out postResizeScrollActive (measured: with every item mounted, both the image-load relayout and the card observer dropped a delivery inside that window, leaving 16 px of overlap after 2.5 s). Only it retries while blocked; scroll- and mount-armed passes keep their no-retry behavior, and at-rest corrections stay off, per the #358 comments.
+   *
+   * The pass ends in onLayoutSettled: Masonry's scroll idle is where its layout settles, so the top-left record and the tab stop are read after the remeasure has moved the cards rather than before.
    */
   private armScrollIdleRemeasure(): void {
     if (this.scrollIdleRemeasureTimeout !== null) {
@@ -2264,12 +2264,19 @@ export class DynamicViewsMasonryView extends CardViewShared {
       ) {
         this.remeasureAndReposition();
       }
-      if (!this.pendingUnparkRemeasure) return;
-      if (!this.containerEl?.isConnected) {
-        this.pendingUnparkRemeasure = false;
-        return;
+      if (this.pendingUnparkRemeasure) {
+        if (!this.containerEl?.isConnected) {
+          this.pendingUnparkRemeasure = false;
+          return;
+        }
+        // Re-armed while blocked: the pass that runs then is the one the layout settles after
+        if (this.correctionBlocked('ignore')) {
+          this.armScrollIdleRemeasure();
+          return;
+        }
       }
-      if (this.correctionBlocked('ignore')) this.armScrollIdleRemeasure();
+      // Last, once the remeasure has moved the cards into place
+      this.onLayoutSettled();
     }, SCROLL_IDLE_SYNC_MS);
   }
 
@@ -3634,7 +3641,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // Deferred remeasure corrects estimated heights after mount
     this.scheduleInitialRemeasure();
   }
-
+  // #endregion Virtual scroll
+  // #region Keyboard navigation
   /** Mount the virtual item at `index` for arrow navigation to an unmounted card, the delete restore's successor or the redraw restore's card, running the post-mount passes at once: the redraw restore never scrolls, so no scroll sync follows to run them. */
   protected mountVirtualItemByIndex(index: number): HTMLElement | null {
     // A direct read: rebuildGroupIndex keeps every index equal to its array position
@@ -3656,8 +3664,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
   ): number | null {
     return findNearestIndex(candidates, { x: pending.x, y: pending.y });
   }
-
-  // #endregion Virtual scroll
+  // #endregion Keyboard navigation
   // #region Card rendering
   private renderCard(
     container: HTMLElement,
@@ -4447,7 +4454,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
       // Virtual scroll sync (RAF-debounced, runs on every scroll)
       this.scheduleVirtualScrollSync();
-      this.trackResizeScrollState();
+      this.trackViewScroll();
       this.armScrollIdleRemeasure();
 
       // During WebKit momentum, arm idle timer to flush deferred work
@@ -4607,8 +4614,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     clearViewContainerStyles(this.containerEl);
     this.teardownEmbedScrollFade();
     this.teardownEmbedPaneObserver();
-    this.clearPendingDeleteFocus();
-    this.focusCleanup?.();
     // The cards are discarded with the view, and a discarded img keeps downloading; deferred so a view switched to can join downloads still in flight
     releaseDiscardedCardImages(this.containerEl);
     this.cardRenderer.cleanup(true); // Force image viewer cleanup on view destruction

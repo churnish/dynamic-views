@@ -5,7 +5,13 @@ import {
   isKeyboardNavActive,
   setKeyboardNavActive,
 } from '../../src/core/keyboard-nav/focus-state';
-import { makeCard, makeScrollPort, rect } from '../helpers/scroll-port';
+import {
+  makeCard,
+  makeGridContainer,
+  makeScrollPort,
+  pressKey,
+  rect,
+} from '../helpers/scroll-port';
 
 // The registry of open image viewers is module state the viewer itself fills, so the guard's cheap check is stubbed here and each test opens or closes it
 vi.mock('../../src/core/image-viewer', () => ({
@@ -13,15 +19,12 @@ vi.mock('../../src/core/image-viewer', () => ({
 }));
 
 /**
- * The hover handler listens on the whole document, once per open view, so it sees every arrow typed anywhere in the window. These pin what it leaves alone — editors, modals, an open image viewer, presses with no card in play — and that a DOM-focused card is activated only by its own view's handler.
+ * The hover handler listens on the whole document, once per open view, so it sees every arrow typed anywhere in the window. These pin what it leaves alone — editors, modals, an open image viewer, presses with no card in play, a DOM-focused card's own press — and that two views' handlers settle a press the same way in either attach order.
  */
 
 /** A Grid container in a port, the port in `parent` when one is given. */
 function makeView(parent?: HTMLElement): HTMLElement {
-  const container = document.createElement('div');
-  container.className = 'dynamic-views-grid';
-  makeScrollPort({ parent }).appendChild(container);
-  return container;
+  return makeGridContainer(makeScrollPort({ parent }));
 }
 
 /** The hover handler for `container`, with `hovered` holding hover intent. */
@@ -30,19 +33,18 @@ function attach(container: HTMLElement, hovered: HTMLElement | null) {
   const handle = setupHoverKeyboardNavigation(
     () => hovered,
     () => container,
-    onNavigationStart
+    onNavigationStart,
+    {
+      viewScroller: container.parentElement,
+      onSmoothScroll: vi.fn(),
+      unhide: vi.fn(),
+    }
   );
   return { onNavigationStart, cleanup: handle.cleanup };
 }
 
 function pressArrowDown(target: EventTarget = document): KeyboardEvent {
-  const e = new KeyboardEvent('keydown', {
-    key: 'ArrowDown',
-    bubbles: true,
-    cancelable: true,
-  });
-  target.dispatchEvent(e);
-  return e;
+  return pressKey(target, 'ArrowDown');
 }
 
 describe('hover keyboard navigation guards', () => {
@@ -172,16 +174,18 @@ describe('hover keyboard navigation guards', () => {
     expect(e.defaultPrevented).toBe(false);
   });
 
-  it("activates the ring for a DOM-focused card in its own view and lets the press through to the card's handler", () => {
+  // The card's own keydown handler switches the ring on, in tests/bases/card-keyboard.test.ts
+  it("leaves a DOM-focused card's press, ring and all, to the card's own handler", () => {
     const container = makeView();
     const focused = makeCard(container, rect(0, 100, 80, 60));
     focused.focus();
     const { cleanup } = attach(container, null);
     cleanups.push(cleanup);
 
-    const e = pressArrowDown();
+    const e = pressArrowDown(focused);
 
-    expect(isKeyboardNavActive(container)).toBe(true);
+    expect(isKeyboardNavActive(container)).toBe(false);
+    expect(document.activeElement).toBe(focused);
     expect(e.defaultPrevented).toBe(false);
   });
 
@@ -193,9 +197,35 @@ describe('hover keyboard navigation guards', () => {
     const { cleanup } = attach(otherView, null);
     cleanups.push(cleanup);
 
-    pressArrowDown();
+    pressArrowDown(focused);
 
     expect(isKeyboardNavActive(focusedView)).toBe(false);
     expect(isKeyboardNavActive(otherView)).toBe(false);
   });
+
+  // Each view attaches its own capture listener to the document, in whatever order the views loaded
+  it.each(['focused view first', 'hovered view first'])(
+    "hands a ringless card's press to the card hovered in another view, with the %s",
+    (order) => {
+      const focusedView = makeView();
+      const focused = makeCard(focusedView, rect(0, 100, 80, 60));
+      focused.focus();
+      const hoveredView = makeView();
+      const hovered = makeCard(hoveredView, rect(0, 100, 80, 60));
+      const attachFocused = () => attach(focusedView, null);
+      const attachHovered = () => attach(hoveredView, hovered);
+      const [first, second] =
+        order === 'focused view first'
+          ? [attachFocused(), attachHovered()]
+          : [attachHovered(), attachFocused()];
+      cleanups.push(first.cleanup, second.cleanup);
+
+      const e = pressArrowDown(focused);
+
+      expect(document.activeElement).toBe(hovered);
+      expect(isKeyboardNavActive(hoveredView)).toBe(true);
+      expect(isKeyboardNavActive(focusedView)).toBe(false);
+      expect(e.defaultPrevented).toBe(true);
+    }
+  );
 });

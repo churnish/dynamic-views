@@ -18,7 +18,7 @@ import {
 } from '../core/data-transform';
 import { getCardSpacing } from '../utils/card-spacing';
 import { applyHoverScale, cardReadsHoverScale } from '../core/hover-and-touch';
-import { GRID_VIEW_TYPE } from '../constants';
+import { GRID_CONTAINER_CLASS, GRID_VIEW_TYPE } from '../constants';
 import {
   computeRenderHashes,
   detectEntryChanges,
@@ -225,6 +225,8 @@ export class DynamicViewsGridView extends CardViewShared {
   private scrollMountLockedEls = new Set<HTMLElement>();
   private scrollIdleTimeout: number | null = null;
   private scrollIdleSyncId: number | null = null;
+  /** Set by the scroll-idle sync off WebKit, so the sync frame that mounts its last cards ends in onLayoutSettled; a scroll before then clears it. */
+  private settleAfterIdleSync = false;
   private touchActive = true;
   private lastTouchEndTime = 0;
   private touchAbort: AbortController | null = null;
@@ -605,6 +607,7 @@ export class DynamicViewsGridView extends CardViewShared {
       window.clearTimeout(this.scrollIdleSyncId);
       this.scrollIdleSyncId = null;
     }
+    this.settleAfterIdleSync = false;
     if (this.virtualScrollRafId !== null) {
       this.win.cancelAnimationFrame(this.virtualScrollRafId);
       this.virtualScrollRafId = null;
@@ -1195,9 +1198,10 @@ export class DynamicViewsGridView extends CardViewShared {
         this.renderState.fullRenderPending = false;
         // The tail draws the live fold set, which toggles during the load may have moved since the hash claim
         this.renderState.lastDrawnFolds = new Set(this.collapsedGroups);
-        // Read before the rebuild drops focus to body. A delete render keeps its own successor restore, and a render with no anchor (an ordering change, a query the user changed, a shuffle) moves the pane itself, so a restored ring could land off screen
-        const focusBeforeRedraw =
-          deleteRender || !redrawAnchor ? null : this.captureCardFocus();
+        const focusBeforeRedraw = this.captureRedrawFocus(
+          deleteRender,
+          redrawAnchor
+        );
 
         // Preserve height during clear to prevent parent scroll reset
         const currentHeight = this.containerEl.scrollHeight;
@@ -1231,7 +1235,7 @@ export class DynamicViewsGridView extends CardViewShared {
           );
           const laneWidth = (containerWidth - (cols - 1) * gap) / cols;
           this.measureLane = this.containerEl.createDiv(
-            'dynamic-views-measure-lane dynamic-views-grid'
+            `dynamic-views-measure-lane ${GRID_CONTAINER_CLASS}`
           );
           this.measureLane.style.width = `${laneWidth}px`;
         }
@@ -1250,7 +1254,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
         // Create cards feed container
         const feedEl = this.containerEl.createDiv(
-          `dynamic-views-grid${isGrouped ? ' bases-cards-container' : ''}`
+          `${GRID_CONTAINER_CLASS}${isGrouped ? ' bases-cards-container' : ''}`
         );
         this.bindKeyboardNavContainer(feedEl);
 
@@ -1752,12 +1756,10 @@ export class DynamicViewsGridView extends CardViewShared {
         // Remove height preservation now that scroll is restored
         this.containerEl.removeClass('dynamic-views-height-preserved');
         // Refreshed here too, not only at scroll-idle — a render can land the pane somewhere the user never scrolled to.
-        this.recordIdleTopLeft();
+        this.onLayoutSettled();
 
-        // The gate's record, never re-read here: by now the field can hold a later delete's record, whose own render has not happened yet, and consuming it would move focus and pin the scroll on a render that removed nothing. Ahead of checkAndLoadMore, which can start a batch append and renumber the group index this reads.
-        if (deleteRender) this.consumeDeleteRender(deleteRender);
-        // After the scroll restore and the deferred mount, so the note's new card is in place, and ahead of checkAndLoadMore, whose batch append renumbers the items
-        this.restoreCardFocus(focusBeforeRedraw);
+        // Ahead of checkAndLoadMore, which can start a batch append and renumber the items and the group index both restores read
+        this.restoreRenderFocus(deleteRender, focusBeforeRedraw);
         // The last scroll step: the saved position is updated only a frame after a scroll event, so an update replayed in this task would otherwise restore the position from before this render
         this.scrollPreservation?.recordCurrentPosition();
 
@@ -2393,15 +2395,18 @@ export class DynamicViewsGridView extends CardViewShared {
       }
 
       this.scheduleVirtualScrollSync();
-      this.trackResizeScrollState();
+      this.trackViewScroll();
 
       // Scroll-idle fallback: velocity gate suppresses budgetExhausted reschedule
       // during fast scroll. When scroll stops, no more events fire — this timeout
       // guarantees a final sync to mount remaining cards in the mount zone.
       if (this.scrollIdleSyncId !== null)
         window.clearTimeout(this.scrollIdleSyncId);
+      this.settleAfterIdleSync = false;
       this.scrollIdleSyncId = window.setTimeout(() => {
         this.scrollIdleSyncId = null;
+        // The layout settles once the idle sync has mounted the last cards; on WebKit, once the mount-lock release below has run instead
+        if (!this.measureLane) this.settleAfterIdleSync = true;
         this.scheduleVirtualScrollSync();
       }, SCROLL_IDLE_SYNC_MS);
 
@@ -2414,9 +2419,7 @@ export class DynamicViewsGridView extends CardViewShared {
         }
         this.scrollIdleTimeout = window.setTimeout(() => {
           this.scrollIdleTimeout = null;
-          this.releaseScrollMountLocks();
-          // Layout is settled now that the mount locks are released — a fair read for the resize settle's idle fallback.
-          this.recordIdleTopLeft();
+          this.releaseScrollMountLocks(true);
         }, MOUNT_REMEASURE_MS);
       }
 
@@ -3390,6 +3393,11 @@ export class DynamicViewsGridView extends CardViewShared {
       if (this.scrollEl.clientHeight === 0) return;
       this.updateCachedGroupOffsets();
       this.syncVirtualScroll();
+      // A sync that rescheduled itself for the cards its budget left leaves the settled read to the frame that mounts them
+      if (this.settleAfterIdleSync && this.virtualScrollRafId === null) {
+        this.settleAfterIdleSync = false;
+        this.onLayoutSettled();
+      }
     };
     this.virtualScrollRafId = this.win.requestAnimationFrame(step);
   }
@@ -3456,11 +3464,16 @@ export class DynamicViewsGridView extends CardViewShared {
     });
   }
 
-  /** Release height locks from scroll mounts (WebKit only).
-   *  Deferred during WebKit momentum — row reflow from lock release causes
-   *  visible content shifts during compositor deceleration. */
-  private releaseScrollMountLocks(): void {
-    if (this.scrollMountLockedEls.size === 0 && !this.cardResizeDirty) return;
+  /**
+   * Release height locks from scroll mounts (WebKit only). Deferred during WebKit momentum — row reflow from lock release causes visible content shifts during compositor deceleration.
+   *
+   * `atScrollIdle` marks the scroll-idle release, which ends in onLayoutSettled once the locks are released, a deferred release included. The touchstart flush passes false: a touch starts a scroll rather than ending one.
+   */
+  private releaseScrollMountLocks(atScrollIdle = false): void {
+    if (this.scrollMountLockedEls.size === 0 && !this.cardResizeDirty) {
+      if (atScrollIdle) this.onLayoutSettled();
+      return;
+    }
 
     // Defer until momentum ends
     if (
@@ -3471,7 +3484,7 @@ export class DynamicViewsGridView extends CardViewShared {
         MOMENTUM_GUARD_MS - (performance.now() - this.lastTouchEndTime) + 50;
       this.scrollIdleTimeout = window.setTimeout(() => {
         this.scrollIdleTimeout = null;
-        this.releaseScrollMountLocks();
+        this.releaseScrollMountLocks(atScrollIdle);
       }, remaining);
       return;
     }
@@ -3489,6 +3502,8 @@ export class DynamicViewsGridView extends CardViewShared {
       this.remeasureMountedCards();
       this.equalizeRowHeights();
     });
+    // After the pin, which has written the release's scroll correction
+    if (atScrollIdle) this.onLayoutSettled();
   }
 
   private remeasureMountedCards(): void {
@@ -3792,8 +3807,6 @@ export class DynamicViewsGridView extends CardViewShared {
     this.teardownEmbedPaneObserver();
     this.touchAbort?.abort();
     this.renderState.abortController?.abort();
-    this.clearPendingDeleteFocus();
-    this.focusCleanup?.();
     // The cards are discarded with the view, and a discarded img keeps downloading; deferred so a view switched to can join downloads still in flight
     releaseDiscardedCardImages(this.containerEl);
     this.cardRenderer.cleanup(true); // Force image viewer cleanup on view destruction

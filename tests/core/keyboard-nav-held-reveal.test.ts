@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cancelPendingReveal } from '../../src/core/keyboard-nav/card-reveal';
 import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
-import { makeScrollPort, rect } from '../helpers/scroll-port';
+import {
+  makeGridContainer,
+  makeScrollPort,
+  rect,
+} from '../helpers/scroll-port';
 import {
   buildCardsAndRects,
   makeGridRects,
@@ -112,9 +116,7 @@ describe('held arrow key reveal', () => {
 
   it('jumps a repeat into the view top row to the very top, and re-asserts it there', () => {
     const port = makeScrollPort({ rect: rect(0, 0, 80, 400), scrollTop: 100 });
-    const container = document.createElement('div');
-    container.className = 'dynamic-views-grid';
-    port.appendChild(container);
+    const container = makeGridContainer(port);
     const section = document.createElement('div');
     section.className = 'dynamic-views-group-section';
     section.getBoundingClientRect = () => rect(0, -80, 80, 1000);

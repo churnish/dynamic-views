@@ -310,20 +310,17 @@ export interface SortState {
 
 /** What keyboard navigation remembers about a view's cards between presses: where Tab re-enters the view, and which card the pointer holds hover intent on. The ring, its fade and the delete hold are per-container state in keyboard-nav/focus-state.ts instead. */
 export interface CardNavMemory {
-  /** Path of the note a card last took focus on, or null before any has: its card keeps the view's one tab stop (tabindex 0) while any of it shows in the pane. A path rather than an item index, which a render or a group collapse renumbers. Written by each card's focus listener, through the card hooks' onFocusChange. */
+  /** Path of the note a card last took focus on, or null before any has: its card keeps the view's one tab stop (tabindex 0) while all of it shows in the pane. A path rather than an item index, which a render or a group collapse renumbers. Written by each card's focus listener, through the card hooks' onFocusChange. */
   lastFocusedPath: string | null;
   /** The card holding hover intent, which an arrow press starts navigation from, or null. Set and cleared by the card hooks' onHoverStart and onHoverEnd, and dropped once its card leaves the DOM. */
   hoveredCard: HTMLElement | null;
 }
 
-/** What a view remembers about a card being deleted, so the render that
- *  follows can put the ring on whichever card takes its place.
+/** What a view remembers about a card being deleted, so the render that follows can put the ring on whichever card takes its place.
  *
- *  Captured before the delete reaches the vault, because afterwards the card is
- *  gone from both the DOM and the entry list. */
+ *  Captured before the delete reaches the vault, because afterwards the card is gone from both the DOM and the entry list. */
 export interface PendingDeleteFocus {
-  /** Identity of the deleted card. An index captured here would not survive the
-   *  render, which renumbers items from scratch. */
+  /** Identity of the deleted card. An index captured here would not survive the render, which renumbers items from scratch. */
   path: string;
   /** The deleted card's pre-render index, for Grid's successor-by-order rule. */
   index: number;
@@ -332,9 +329,7 @@ export interface PendingDeleteFocus {
   /** Keys of the groups below and above `groupKey`, nearest first. An emptied group is gone from the render that follows, so its neighbors can only be found from here. */
   groupsBelow: (string | undefined)[];
   groupsAbove: (string | undefined)[];
-  /** Group-LOCAL position, for Masonry's nearest-card rule. Candidates are
-   *  compared in the same space, since the absolute group offsets are stale at
-   *  the render tail. */
+  /** Group-LOCAL position, for Masonry's nearest-card rule. Candidates are compared in the same space, since the absolute group offsets are stale at the render tail. */
   x: number;
   y: number;
   /** Where the pane sat before the delete — a delete must not move it. */

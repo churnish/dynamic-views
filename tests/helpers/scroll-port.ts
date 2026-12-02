@@ -1,6 +1,7 @@
-/** jsdom fixtures for the scroll port keyboard navigation walks up to, and for the cards inside it. jsdom lays nothing out, so every on-screen position is a stubbed rect. */
+/** jsdom fixtures for the scroll port keyboard navigation walks up to, for the cards inside it, and for the key presses that drive it. jsdom lays nothing out, so every on-screen position is a stubbed rect. */
 
 import { vi } from 'vitest';
+import { GRID_CONTAINER_CLASS } from '../../src/constants';
 
 /** A DOMRect at `left`/`top`, `width` wide and `height` tall. */
 export function rect(
@@ -56,6 +57,30 @@ export function makeScrollPort(options: ScrollPortOptions = {}): HTMLElement {
   port.scrollTo = vi.fn() as typeof port.scrollTo;
   (options.parent ?? document.body).appendChild(port);
   return port;
+}
+
+/** A Grid card container, the element keyboard navigation keeps its state for, appended to `parent`, or to `document.body` when omitted. */
+export function makeGridContainer(parent?: HTMLElement): HTMLElement {
+  const container = document.createElement('div');
+  container.className = GRID_CONTAINER_CLASS;
+  (parent ?? document.body).appendChild(container);
+  return container;
+}
+
+/** Dispatch a bubbling, cancelable keydown of `key` at `target`, returning it so a test can read `defaultPrevented`. */
+export function pressKey(
+  target: EventTarget,
+  key: string,
+  init: KeyboardEventInit = {}
+): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', {
+    key,
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  target.dispatchEvent(event);
+  return event;
 }
 
 /** A focusable `.card` in `parent`, on screen at `screenRect`, or wherever a function of it says at each read, with `scrollIntoView` stubbed since jsdom has none. */

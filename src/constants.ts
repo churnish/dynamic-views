@@ -19,13 +19,17 @@ export const VALID_IMAGE_EXTENSIONS: string[] = [
   'webp',
 ];
 
-/** Bases view type strings the plugin registers. Single source of truth —
- *  grid-view.ts and masonry-view.ts import these rather than declaring their own. */
 /** Dynamic Views Help, the site built from `help/`; keep in step with `baseUrl` in `help/quartz.config.yaml`. Opened by the Open help command and the Help row in the settings tab. */
 export const HELP_URL = 'https://churnish.github.io/dynamic-views/';
 
+/** Bases view type strings the plugin registers. Single source of truth —
+ *  grid-view.ts and masonry-view.ts import these rather than declaring their own. */
 export const GRID_VIEW_TYPE = 'dynamic-views-grid';
 export const MASONRY_VIEW_TYPE = 'dynamic-views-masonry';
+
+/** The class on the element each view's full render draws its cards into, which is also its keyboard-nav container: Grid's card feed, Masonry's masonry container. The stylesheet spells the same names out. */
+export const GRID_CONTAINER_CLASS = 'dynamic-views-grid';
+export const MASONRY_CONTAINER_CLASS = 'dynamic-views-masonry';
 
 /** Whether `type` is Dynamic Views' Grid or Masonry view type. */
 export function isCardViewType(

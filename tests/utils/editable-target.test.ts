@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { isEditableKeyTarget } from '../../src/utils/editable-target';
+import {
+  isEditableKeyTarget,
+  isInEditableRegion,
+} from '../../src/utils/editable-target';
 
 /**
  * A key typed into an editor belongs to the editor: the key-scroll guard does not stamp it, and the hover handler does not turn it into card navigation.
@@ -54,5 +57,36 @@ describe('isEditableKeyTarget', () => {
   it('is false for a target that is no element', () => {
     expect(isEditableKeyTarget(document)).toBe(false);
     expect(isEditableKeyTarget(null)).toBe(false);
+  });
+});
+
+/**
+ * An editor keeps Tab, where a form field hands it on: a Tab typed in the note around an embed moves no focus, so no card view places its tab stop for it.
+ */
+describe('isInEditableRegion', () => {
+  it('is true inside a CodeMirror editor, whose content is contenteditable', () => {
+    const line = document
+      .createElement('div')
+      .createDiv({ cls: 'cm-content', attr: { contenteditable: 'true' } })
+      .createDiv('cm-line');
+    expect(isInEditableRegion(line)).toBe(true);
+  });
+
+  it('is false for a form field outside any editable region', () => {
+    expect(isInEditableRegion(document.createElement('input'))).toBe(false);
+  });
+
+  it("is false for a field in a base's toolbar inside a Live Preview note", () => {
+    const search = document
+      .createElement('div')
+      .createDiv({ cls: 'cm-content', attr: { contenteditable: 'true' } })
+      .createDiv({ cls: 'cm-embed-block', attr: { contenteditable: 'false' } })
+      .createEl('input');
+    expect(isInEditableRegion(search)).toBe(false);
+  });
+
+  it('is false for a target that is no element', () => {
+    expect(isInEditableRegion(document)).toBe(false);
+    expect(isInEditableRegion(null)).toBe(false);
   });
 });

@@ -7,7 +7,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'obsidian';
 import { KEY_SCROLL_MAX_MS } from '../../src/core/constants';
+import { revealIfClipped } from '../../src/core/keyboard-nav';
 import { CardViewHarness } from '../helpers/card-view-harness';
+import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
+import { pressKey as press } from '../helpers/scroll-port';
+
+// The slip reveal's contract here is when it runs and where, not how it scrolls, which tests/core/keyboard-nav-reveal-plan.test.ts covers
+vi.mock('../../src/core/keyboard-nav', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/core/keyboard-nav')>()),
+  revealIfClipped: vi.fn(),
+}));
+
+/** card-view-shared.ts's GLIDE_QUIET_MS and GLIDE_HOLD_CAP_MS, which it keeps to itself. */
+const GLIDE_QUIET_MS = 80;
+const GLIDE_HOLD_CAP_MS = 1500;
 
 const UNSTAMPED = {
   edgeKeyAt: -Infinity,
@@ -38,17 +51,6 @@ function makeLeafView() {
   };
 }
 
-function press(target: EventTarget, key: string, init: KeyboardEventInit = {}) {
-  target.dispatchEvent(
-    new KeyboardEvent('keydown', {
-      key,
-      bubbles: true,
-      cancelable: true,
-      ...init,
-    })
-  );
-}
-
 /** Makes `card` consume the keys a card's own keydown handler acts on, as arrow navigation and Enter or Space do. */
 function consumeKeys(card: HTMLElement): void {
   card.addEventListener('keydown', (e) => e.preventDefault());
@@ -57,6 +59,7 @@ function consumeKeys(card: HTMLElement): void {
 beforeEach(() => {
   now = 1000;
   vi.spyOn(performance, 'now').mockImplementation(() => now);
+  vi.mocked(revealIfClipped).mockClear();
 });
 
 afterEach(() => {
@@ -182,7 +185,7 @@ describe('key-scroll guard: which targets count', () => {
     expect(view.running).toBe(false);
   });
 
-  it('a key on another card view stamps only that view', () => {
+  it('a key on another Grid or Masonry view stamps only that view', () => {
     const first = makeLeafView();
     const second = makeLeafView();
 
@@ -307,19 +310,71 @@ describe('tab stop placed at the Tab press', () => {
     press(card, 'Tab');
     expect(placed).not.toHaveBeenCalled();
   });
+
+  /** A base in a Live Preview note: the leaf's editor holds the base, toolbar search included, in a contenteditable="false" widget. */
+  function embedView() {
+    const leaf = document.body.appendChild(document.createElement('div'));
+    leaf.className = 'workspace-leaf';
+    const editor = leaf.appendChild(document.createElement('div'));
+    editor.setAttribute('contenteditable', 'true');
+    const line = editor.appendChild(document.createElement('div'));
+    const widget = editor.appendChild(document.createElement('div'));
+    widget.setAttribute('contenteditable', 'false');
+    const search = widget.appendChild(document.createElement('input'));
+    const scrollEl = widget.appendChild(document.createElement('div'));
+    const containerEl = scrollEl.appendChild(document.createElement('div'));
+    const view = new CardViewHarness(scrollEl, containerEl);
+    const placed = vi
+      .spyOn(
+        view as unknown as { placeTabStopInPane(): void },
+        'placeTabStopInPane'
+      )
+      .mockImplementation(() => {});
+    return { scrollEl, line, search, placed };
+  }
+
+  // The editor keeps Tab, so focus never moves into the view
+  it('leaves the stop alone, and holds no gesture, for a Tab typed in the note around an embed', () => {
+    const { scrollEl, line, placed } = embedView();
+    scrollEl.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+
+    press(line, 'Tab');
+
+    expect(placed).not.toHaveBeenCalled();
+    expect(scrollEl.classList.contains('dynamic-views-glide-hold')).toBe(false);
+  });
+
+  it("places the stop for a Tab from the embed's own toolbar search, which hands Tab on", () => {
+    const { search, placed } = embedView();
+    press(search, 'Tab');
+    expect(placed).toHaveBeenCalledTimes(1);
+  });
 });
 
 // A trackpad gesture is latched to one scroller for its whole life, and only its first wheel event arrives cancelable: a Tab into the view mid-scroll hides the scroller's overflow until the gesture goes quiet or a new one begins
 describe('gesture held at the Tab press', () => {
   const HOLD = 'dynamic-views-glide-hold';
+  const KILL = 'dynamic-views-momentum-kill';
+  let raf: FakeRaf;
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    raf = installFakeRaf();
   });
 
   afterEach(() => {
+    raf.restore();
     vi.useRealTimers();
+    Platform.isDesktopApp = true;
   });
+
+  /** Moves the mocked clock and the fake timers together, a millisecond at a time, so each timer reads the time it fires at. */
+  function advance(ms: number): void {
+    for (let i = 0; i < ms; i++) {
+      now += 1;
+      vi.advanceTimersByTime(1);
+    }
+  }
 
   /** One wheel event; `first` marks a new gesture's first event, the only one Chromium sends cancelable. */
   function wheel(el: HTMLElement, first = false): void {
@@ -328,65 +383,183 @@ describe('gesture held at the Tab press', () => {
     );
   }
 
+  /** A view whose card focus can land on, with its scroller's listener calls recorded from here on. */
   function tabView() {
     const fixture = makeLeafView();
     vi.spyOn(
       fixture.view as unknown as { placeTabStopInPane(): void },
       'placeTabStopInPane'
     ).mockImplementation(() => {});
-    return fixture;
+    (
+      fixture.view as unknown as {
+        cardContainerRef: { current: HTMLElement | null };
+      }
+    ).cardContainerRef.current = fixture.card.parentElement;
+    fixture.card.dataset.path = 'a.md';
+    fixture.card.tabIndex = -1;
+    const addListener = vi.spyOn(fixture.scrollEl, 'addEventListener');
+    const removeListener = vi.spyOn(fixture.scrollEl, 'removeEventListener');
+    return { ...fixture, addListener, removeListener };
+  }
+
+  /** The Tab keydown from the toolbar search, then focus landing on the card, as the browser moves it after the keydown. */
+  function tabIn({ search, card }: ReturnType<typeof tabView>): void {
+    press(search, 'Tab');
+    card.focus();
+  }
+
+  /** The wheel listener the hold added, or undefined. */
+  function holdListener(
+    addListener: ReturnType<typeof tabView>['addListener']
+  ): unknown[] | undefined {
+    return addListener.mock.calls.find(([type]) => type === 'wheel');
   }
 
   it('hides the overflow at a Tab mid-gesture, until the gesture goes quiet', () => {
-    const { scrollEl, search } = tabView();
+    const fixture = tabView();
+    const { scrollEl } = fixture;
     wheel(scrollEl);
-    press(search, 'Tab');
+    tabIn(fixture);
     expect(scrollEl.classList.contains(HOLD)).toBe(true);
 
-    // The glide's tail keeps it held
-    now += 20;
+    // The glide's tail keeps it held, for the quiet gap after its latest event
+    advance(60);
     wheel(scrollEl);
-    vi.advanceTimersByTime(20);
+    advance(GLIDE_QUIET_MS - 1);
     expect(scrollEl.classList.contains(HOLD)).toBe(true);
 
-    now += 100;
-    vi.advanceTimersByTime(20);
+    advance(1);
     expect(scrollEl.classList.contains(HOLD)).toBe(false);
   });
 
+  // No card takes focus here: jsdom's focus arms a timer of its own
+  it('wakes only when a limit can have passed, rather than polling', () => {
+    const setTimer = vi.spyOn(window, 'setTimeout');
+    const fixture = tabView();
+    wheel(fixture.scrollEl);
+    press(fixture.search, 'Tab');
+
+    advance(GLIDE_QUIET_MS);
+
+    expect(fixture.scrollEl.classList.contains(HOLD)).toBe(false);
+    expect(setTimer).toHaveBeenCalledTimes(1);
+  });
+
   it("lets a new gesture through at its first event, while the held one's events keep coming", () => {
-    const { scrollEl, search } = tabView();
+    const fixture = tabView();
+    const { scrollEl } = fixture;
     wheel(scrollEl);
-    press(search, 'Tab');
+    tabIn(fixture);
     wheel(scrollEl);
     expect(scrollEl.classList.contains(HOLD)).toBe(true);
     wheel(scrollEl, true);
     expect(scrollEl.classList.contains(HOLD)).toBe(false);
   });
 
-  it('holds nothing at a Tab with no gesture under way, so a swipe right after scrolls', () => {
-    const { scrollEl, search } = tabView();
-    press(search, 'Tab');
+  it('listens for that first event non-passively, and only while the hold lasts', () => {
+    const fixture = tabView();
+    wheel(fixture.scrollEl);
+    tabIn(fixture);
+
+    const added = holdListener(fixture.addListener);
+    expect(added).toEqual(['wheel', expect.any(Function), { passive: false }]);
+    expect(fixture.removeListener).not.toHaveBeenCalled();
+
+    advance(GLIDE_QUIET_MS);
+    expect(fixture.removeListener).toHaveBeenCalledWith('wheel', added![1]);
+  });
+
+  // The glide slips a few pixels between the keydown and the hidden overflow taking effect
+  it('reveals the focused card two frames after the Tab, instantly, in the view scroller', () => {
+    const fixture = tabView();
+    const { scrollEl, card } = fixture;
+    wheel(scrollEl);
+    tabIn(fixture);
+
+    raf.flush();
+    expect(revealIfClipped).not.toHaveBeenCalled();
+    raf.flush();
+
+    expect(revealIfClipped).toHaveBeenCalledExactlyOnceWith(card, scrollEl, {
+      instant: true,
+    });
+  });
+
+  // A new swipe is the user moving the pane on purpose
+  it('reveals nothing once a new gesture has begun', () => {
+    const fixture = tabView();
+    wheel(fixture.scrollEl);
+    tabIn(fixture);
+    wheel(fixture.scrollEl, true);
+
+    raf.flush();
+    raf.flush();
+
+    expect(revealIfClipped).not.toHaveBeenCalled();
+  });
+
+  it('holds with the plain momentum kill off desktop, with no first-event listener', () => {
+    Platform.isDesktopApp = false;
+    const fixture = tabView();
+    const { scrollEl } = fixture;
+    wheel(scrollEl);
+    tabIn(fixture);
+
+    expect(scrollEl.classList.contains(KILL)).toBe(true);
     expect(scrollEl.classList.contains(HOLD)).toBe(false);
+    expect(holdListener(fixture.addListener)).toBeUndefined();
+
+    // Nothing reads a new gesture's first event, so only the quiet gap ends it
+    wheel(scrollEl, true);
+    expect(scrollEl.classList.contains(KILL)).toBe(true);
+    advance(GLIDE_QUIET_MS);
+    expect(scrollEl.classList.contains(KILL)).toBe(false);
+  });
+
+  it("ends at the view's teardown, listener and timer included", () => {
+    const fixture = tabView();
+    const { scrollEl } = fixture;
+    wheel(scrollEl);
+    // No card takes focus, whose jsdom timer the count below would include
+    press(fixture.search, 'Tab');
+    const added = holdListener(fixture.addListener);
+
+    (
+      fixture.view as unknown as { teardownResizeSettle(): void }
+    ).teardownResizeSettle();
+
+    expect(scrollEl.classList.contains(HOLD)).toBe(false);
+    expect(fixture.removeListener).toHaveBeenCalledWith('wheel', added![1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('holds nothing at a Tab with no gesture under way, so a swipe right after scrolls', () => {
+    const fixture = tabView();
+    tabIn(fixture);
+    expect(fixture.scrollEl.classList.contains(HOLD)).toBe(false);
   });
 
   it('holds nothing once the last gesture has gone quiet', () => {
-    const { scrollEl, search } = tabView();
-    wheel(scrollEl);
+    const fixture = tabView();
+    wheel(fixture.scrollEl);
     now += 100;
-    press(search, 'Tab');
-    expect(scrollEl.classList.contains(HOLD)).toBe(false);
+    tabIn(fixture);
+    expect(fixture.scrollEl.classList.contains(HOLD)).toBe(false);
   });
 
   it('ends the hold after the cap, should the wheel events never pause', () => {
-    const { scrollEl, search } = tabView();
+    const fixture = tabView();
+    const { scrollEl } = fixture;
     wheel(scrollEl);
-    press(search, 'Tab');
-    for (let t = 0; t < 1600; t += 20) {
-      now += 20;
+    tabIn(fixture);
+    for (let t = 20; t < GLIDE_HOLD_CAP_MS; t += 20) {
+      advance(20);
       wheel(scrollEl);
-      vi.advanceTimersByTime(20);
     }
+    advance(19);
+    expect(scrollEl.classList.contains(HOLD)).toBe(true);
+
+    advance(1);
     expect(scrollEl.classList.contains(HOLD)).toBe(false);
   });
 });
@@ -415,6 +588,34 @@ describe('touch glide stopped at the Tab press', () => {
     const { scrollEl, search } = tabView(true);
     press(search, 'Tab');
     expect(scrollEl.classList.contains(KILL)).toBe(true);
+  });
+
+  it('ends the kill after two frames, as it reveals the focused card in the view scroller', () => {
+    Platform.isMobile = true;
+    const raf = installFakeRaf();
+    try {
+      const { scrollEl, search, card, view } = tabView(true);
+      (
+        view as unknown as {
+          cardContainerRef: { current: HTMLElement | null };
+        }
+      ).cardContainerRef.current = card.parentElement;
+      card.dataset.path = 'a.md';
+      card.tabIndex = -1;
+      press(search, 'Tab');
+      card.focus();
+
+      raf.flush();
+      expect(scrollEl.classList.contains(KILL)).toBe(true);
+      raf.flush();
+
+      expect(scrollEl.classList.contains(KILL)).toBe(false);
+      expect(revealIfClipped).toHaveBeenCalledExactlyOnceWith(card, scrollEl, {
+        instant: true,
+      });
+    } finally {
+      raf.restore();
+    }
   });
 
   it('holds nothing on mobile once the view is still', () => {

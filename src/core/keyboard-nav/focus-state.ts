@@ -14,7 +14,7 @@ import { isViewerDismissing } from '../viewer-dismissal';
 import { cancelPendingRevealWithin } from './card-reveal';
 import { CARD_CLASS, CARD_SELECTOR } from './selectors';
 
-/** A card view container's focus management state. */
+/** A Grid or Masonry container's focus management state. */
 interface ContainerFocusState {
   /** When true, shows focus ring on focused card. Set true on keyboard activation, false on mouse click, Escape, or focusout. */
   active: boolean;

@@ -1,8 +1,4 @@
-/**
- * Detects the first sign of a genuine user scroll input on an element, so a
- * caller mid-way through its own corrective scrollTop writes can abort rather
- * than fight the user.
- */
+/** Detects the first sign of a genuine user scroll input on an element, so a caller mid-way through its own corrective scrollTop writes can abort rather than fight the user. */
 
 /** Keys that move the scroll position by default when nothing else consumes them. */
 export const SCROLL_KEYS = new Set([
@@ -31,27 +27,23 @@ const CAPTURE_PASSIVE: AddEventListenerOptions = {
 const CAPTURE: AddEventListenerOptions = { capture: true };
 
 /**
- * Watch `scrollEl` for the first genuine user scroll input and call `onIntent`
- * once, then stop watching.
+ * Watch `scrollEl` for the first genuine user scroll input and call `onIntent` once, then stop watching.
  *
- * The `scroll` event itself cannot tell a user scroll from a script-driven
- * one — a corrective `scrollTop` write, the compensation applied when a card
- * mounts, and the browser's own `overflow-anchor` adjustment all fire it with
- * nobody at the wheel. Input events are the only signal that is user-only: a
- * wheel turn, a touch, a pointer down, or an unconsumed scroll key always
- * means a person, and a script never dispatches one.
+ * The `scroll` event itself cannot tell a user scroll from a script-driven one — a corrective `scrollTop` write, the compensation applied when a card mounts, and the browser's own `overflow-anchor` adjustment all fire it with nobody at the wheel. Input events are the only signal that is user-only: a wheel turn, a touch, a pointer down, or an unconsumed scroll key always means a person, and a script never dispatches one.
  */
 export function watchUserScrollIntent(
   scrollEl: HTMLElement,
   onIntent: () => void
 ): () => void {
+  // The scroller's own document, so a popout's keys are heard: with nothing focused a key targets body, which the scroller never sees
+  const doc = scrollEl.ownerDocument;
   const onKeydown = (e: KeyboardEvent) => {
-    // Card handlers sit on a descendant and run in the target phase, ahead of
-    // this bubble-phase listener, calling preventDefault() on the keys they
-    // act on — arrow navigation, Enter/Space to open. Those presses must not
-    // read as scroll intent; only a key that reaches here unconsumed is
-    // actually about to scroll the page.
+    // Card handlers sit on a descendant and run in the target phase, ahead of this bubble-phase listener, calling preventDefault() on the keys they act on — arrow navigation, Enter/Space to open. Those presses must not read as scroll intent; only a key that reaches here unconsumed is actually about to scroll the page.
     if (e.defaultPrevented || !SCROLL_KEYS.has(e.key)) return;
+    // A key aimed at another pane scrolls nothing here; contains rather than an instanceof Node test, which is false for a popout's elements
+    if (e.target !== doc.body && !scrollEl.contains(e.target as Node | null)) {
+      return;
+    }
     fire();
   };
 
@@ -64,13 +56,13 @@ export function watchUserScrollIntent(
     for (const type of USER_SCROLL_INPUT_EVENTS) {
       scrollEl.removeEventListener(type, fire, CAPTURE);
     }
-    scrollEl.removeEventListener('keydown', onKeydown);
+    doc.removeEventListener('keydown', onKeydown);
   }
 
   for (const type of USER_SCROLL_INPUT_EVENTS) {
     scrollEl.addEventListener(type, fire, CAPTURE_PASSIVE);
   }
-  scrollEl.addEventListener('keydown', onKeydown);
+  doc.addEventListener('keydown', onKeydown);
 
   return dispose;
 }

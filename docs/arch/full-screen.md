@@ -30,6 +30,8 @@ Non-negotiable. Reject any implementation that violates these, regardless of tec
 | `src/core/constants.ts` | Tuning constants (`FULL_SCREEN_*`) |
 | `styles/_full-screen.scss` | Android: `full-screen-active`, `data-dynamic-views-show`, spacer, overlay, navbar and scrim rules. iOS: the `$ios-lift` block |
 | `tests/bases/full-screen-factory.test.ts` | Factory guard tests (missing DOM elements, mount/unmount lifecycle) |
+| `tests/bases/full-screen-behavior.test.ts` | Behavior pins driven through DOM events only: scroll rules, tap and band tap reveals, status bar, mask, Android bars, resize, unmount, drop |
+| `tests/helpers/full-screen-fixtures.ts` | Shared DOM stand-ins and the Capacitor StatusBar stub, which a test file imports ahead of `full-screen.ts` |
 
 ## Debug access
 

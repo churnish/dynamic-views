@@ -1446,6 +1446,7 @@ describe('armScrollIdleRemeasure', () => {
     hasExplicitScrollHeights: boolean;
     correctionBlocked: () => boolean;
     remeasureAndReposition: () => boolean;
+    onLayoutSettled: () => void;
   }
 
   function idleStub(
@@ -1457,6 +1458,7 @@ describe('armScrollIdleRemeasure', () => {
       hasExplicitScrollHeights,
       correctionBlocked: vi.fn(() => correctionBlocked),
       remeasureAndReposition: vi.fn(() => false),
+      onLayoutSettled: vi.fn(),
     };
   }
 
@@ -1471,6 +1473,21 @@ describe('armScrollIdleRemeasure', () => {
 
     expect(stub.remeasureAndReposition).toHaveBeenCalledTimes(1);
     expect(stub.scrollIdleRemeasureTimeout).toBeNull();
+  });
+
+  // Masonry's layout settles at its scroll idle: the top-left record and the tab stop read the cards where the remeasure has just put them
+  it('ends in the layout-settled step, after the remeasure', () => {
+    const stub = idleStub(true, false);
+    armScrollIdleRemeasure.call(stub);
+
+    vi.advanceTimersByTime(SCROLL_IDLE_SYNC_MS);
+
+    expect(stub.onLayoutSettled).toHaveBeenCalledTimes(1);
+    expect(
+      vi.mocked(stub.onLayoutSettled).mock.invocationCallOrder[0]
+    ).toBeGreaterThan(
+      vi.mocked(stub.remeasureAndReposition).mock.invocationCallOrder[0]
+    );
   });
 
   it('does nothing when no explicit heights are pending', () => {

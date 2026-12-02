@@ -5,18 +5,16 @@ import {
   isKeyboardNavActive,
   setKeyboardNavActive,
 } from '../../src/core/keyboard-nav/focus-state';
-import { makeCard, matchFocusVisible, rect } from '../helpers/scroll-port';
+import {
+  makeCard,
+  makeGridContainer,
+  matchFocusVisible,
+  rect,
+} from '../helpers/scroll-port';
 
 /**
  * initializeContainerFocus owns the two focus events that switch the ring on and off without an arrow key: a Tab into a card turns it on, and focus leaving the view's cards turns it off. Events are dispatched by hand, since jsdom neither sets `relatedTarget` reliably nor matches `:focus-visible`.
  */
-
-function makeView(): HTMLElement {
-  const container = document.createElement('div');
-  container.className = 'dynamic-views-grid';
-  document.body.appendChild(container);
-  return container;
-}
 
 /** A card in `parent`; where it sits on screen plays no part in focus handling. */
 function addCard(parent: HTMLElement): HTMLElement {
@@ -47,7 +45,7 @@ describe('initializeContainerFocus', () => {
 
   describe('focusin', () => {
     it('switches the ring on for a keyboard focus on a card', () => {
-      const container = makeView();
+      const container = makeGridContainer();
       init(container);
       const card = addCard(container);
       matchFocusVisible(card);
@@ -56,14 +54,14 @@ describe('initializeContainerFocus', () => {
     });
 
     it('leaves the ring off for a focus that is not keyboard-visible, as a click gives', () => {
-      const container = makeView();
+      const container = makeGridContainer();
       init(container);
       focusIn(addCard(container));
       expect(isKeyboardNavActive(container)).toBe(false);
     });
 
     it('leaves the ring off for the focus an image viewer hands back as it closes', () => {
-      const container = makeView();
+      const container = makeGridContainer();
       init(container);
       const card = addCard(container);
       matchFocusVisible(card);
@@ -75,7 +73,7 @@ describe('initializeContainerFocus', () => {
 
     // `:focus-visible` matches the focused element alone, so a Tab onto a control inside a card leaves the card unmatched: the control's own indicator shows, not the ring
     it('leaves the ring off for a keyboard focus on a control inside a card', () => {
-      const container = makeView();
+      const container = makeGridContainer();
       init(container);
       const link = addCard(container).createEl('a');
       matchFocusVisible(link);
@@ -89,7 +87,7 @@ describe('initializeContainerFocus', () => {
       container: HTMLElement;
       card: HTMLElement;
     } {
-      const container = makeView();
+      const container = makeGridContainer();
       init(container);
       setKeyboardNavActive(container, true, { animate: false });
       return { container, card: addCard(container) };
@@ -103,7 +101,7 @@ describe('initializeContainerFocus', () => {
 
     it('switches the ring off when focus moves to a card in another view', () => {
       const { container, card } = activeView();
-      const otherView = makeView();
+      const otherView = makeGridContainer();
       init(otherView);
       focusOut(card, addCard(otherView));
       expect(isKeyboardNavActive(container)).toBe(false);
@@ -130,14 +128,14 @@ describe('initializeContainerFocus', () => {
   });
 
   it('registers its handlers once, however often it is called', () => {
-    const container = makeView();
+    const container = makeGridContainer();
     const cleanup = initializeContainerFocus(container);
     cleanups.push(cleanup);
     expect(initializeContainerFocus(container)).toBe(cleanup);
   });
 
   it('stops handling focus once cleaned up', () => {
-    const container = makeView();
+    const container = makeGridContainer();
     initializeContainerFocus(container)();
     const card = addCard(container);
     matchFocusVisible(card);

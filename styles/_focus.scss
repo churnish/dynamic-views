@@ -19,7 +19,8 @@
 }
 
 .dynamic-views button:focus-visible,
-.dynamic-views [role='button']:focus-visible {
+.dynamic-views [role='button']:focus-visible,
+.dynamic-views [role='checkbox']:focus-visible {
   outline: 2px solid var(--dynamic-views-background-modifier-border-focus);
   outline-offset: 2px;
 }
@@ -40,11 +41,6 @@
 
 .dynamic-views [role='menuitem']:only-child:focus-visible {
   border-radius: 5px;
-}
-
-.dynamic-views [role='checkbox']:focus-visible {
-  outline: 2px solid var(--dynamic-views-background-modifier-border-focus);
-  outline-offset: 2px;
 }
 
 .dynamic-views-keyboard-nav .card:focus {

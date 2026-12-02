@@ -70,6 +70,8 @@ interface UpdateStub {
   restoreCardFocus: (snapshot: unknown) => void;
   unhideFocusTarget: (el: HTMLElement) => void;
   focusCardWithRing: (el: HTMLElement) => void;
+  showRingOn: (el: HTMLElement) => void;
+  itemByPath: (path: string) => unknown;
   lastRenderedSettings: ResolvedSettings | null;
   focusedCardIn: () => unknown;
   sameControls: () => HTMLElement[];
@@ -105,6 +107,8 @@ const focusRestore = CardViewShared.prototype as unknown as Pick<
   | 'restoreCardFocus'
   | 'unhideFocusTarget'
   | 'focusCardWithRing'
+  | 'showRingOn'
+  | 'itemByPath'
   | 'focusedCardIn'
   | 'sameControls'
   | 'isKeyboardNavVisible'
@@ -128,6 +132,8 @@ function makeStub(): UpdateStub {
     restoreCardFocus: focusRestore.restoreCardFocus,
     unhideFocusTarget: focusRestore.unhideFocusTarget,
     focusCardWithRing: focusRestore.focusCardWithRing,
+    showRingOn: focusRestore.showRingOn,
+    itemByPath: focusRestore.itemByPath,
     lastRenderedSettings: null,
     focusedCardIn: focusRestore.focusedCardIn,
     sameControls: focusRestore.sameControls,

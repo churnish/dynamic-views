@@ -1597,10 +1597,11 @@ interface SettleView {
   motionBurst: boolean;
   scheduleResizeSettle(width: number): void;
   teardownResizeSettle(): void;
-  trackResizeScrollState(): void;
+  trackViewScroll(): void;
   resizeRestoreAnchorPath(): string | null;
   resizeAnchorPath(): string | null;
   recordIdleTopLeft(): void;
+  onLayoutSettled(): void;
   getKeyboardNavContainer(): HTMLElement | null;
 }
 
@@ -1626,7 +1627,6 @@ function settleView(): SettleView & { scrollTopValue: () => number } {
     containerEl,
     settleAnchorPath: null,
     idleTopLeftPath: null,
-    idleTopLeftTimer: null,
     scrollMotionAt: -Infinity,
     scrollMotionWidth: -1,
     scrollMotionTop: 0,
@@ -1636,7 +1636,7 @@ function settleView(): SettleView & { scrollTopValue: () => number } {
     motionRecordFrozen: false,
     motionAtReflow: false,
     motionBurst: false,
-    momentumKillRestore: null,
+    overflowHoldRelease: null,
     landedAnchorPath: null,
     lastSettleWidth: -1,
     resizeEventSeq: 0,
@@ -2039,11 +2039,8 @@ describe('scheduleResizeSettle', () => {
     expect(removeListener).not.toHaveBeenCalled();
   });
 
-  // A rotation mid-scroll must not anchor on idleTopLeftPath, which the trailing
-  // timer keeps stale until the scroll quiets — so the settle pass needs its own,
-  // per-scroll top-left record and a velocity-based verdict for "a scroll just
-  // moved this view".
-  describe('trackResizeScrollState / scrollWasInMotion', () => {
+  // A rotation mid-scroll must not anchor on idleTopLeftPath, which stays stale until the scroll goes idle — so the settle pass needs its own, per-scroll top-left record and a velocity-based verdict for "a scroll just moved this view".
+  describe('trackViewScroll / scrollWasInMotion', () => {
     // 16ms apart, 8px moved — 0.5px/ms, above the motion threshold.
     it('freezes the pre-reflow top-left card through a width change and starts the pass on it', () => {
       Platform.isMobile = true;
@@ -2059,12 +2056,12 @@ describe('scheduleResizeSettle', () => {
         });
 
         const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
-        view.trackResizeScrollState(); // bootstrap: width -1 -> 800
-        view.trackResizeScrollState(); // first same-width scroll
+        view.trackViewScroll(); // bootstrap: width -1 -> 800
+        view.trackViewScroll(); // first same-width scroll
 
         now.mockReturnValue(1016);
         view.scrollEl.scrollTop = 1008; // +8px over 16ms
-        view.trackResizeScrollState(); // second same-width scroll
+        view.trackViewScroll(); // second same-width scroll
 
         // The reflow reorders which card is topmost.
         stubRect(pre, { top: 300, left: 0, height: 100 });
@@ -2072,7 +2069,7 @@ describe('scheduleResizeSettle', () => {
 
         now.mockReturnValue(1020);
         setWidth(700);
-        view.trackResizeScrollState(); // the reflow's own scroll, at the new width
+        view.trackViewScroll(); // the reflow's own scroll, at the new width
 
         expect(view.motionAtReflow).toBe(true);
         expect(view.motionTopLeftPath).toBe('pre.md');
@@ -2100,16 +2097,16 @@ describe('scheduleResizeSettle', () => {
         addCard(view, 'a.md', { top: 10, left: 0, height: 100 });
 
         const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
-        view.trackResizeScrollState(); // bootstrap
-        view.trackResizeScrollState(); // first same-width scroll
+        view.trackViewScroll(); // bootstrap
+        view.trackViewScroll(); // first same-width scroll
 
         now.mockReturnValue(1016);
         view.scrollEl.scrollTop = 1000.3; // +0.3px over 16ms
-        view.trackResizeScrollState(); // second same-width scroll
+        view.trackViewScroll(); // second same-width scroll
 
         now.mockReturnValue(1020);
         setWidth(700);
-        view.trackResizeScrollState(); // the reflow's own scroll, at the new width
+        view.trackViewScroll(); // the reflow's own scroll, at the new width
         expect(view.motionAtReflow).toBe(false);
 
         view.scheduleResizeSettle(700);
@@ -2131,15 +2128,15 @@ describe('scheduleResizeSettle', () => {
       addCard(view, 'a.md', { top: 10, left: 0, height: 100 });
 
       const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
-      view.trackResizeScrollState(); // bootstrap at 800
+      view.trackViewScroll(); // bootstrap at 800
 
       now.mockReturnValue(1010);
       setWidth(700);
-      view.trackResizeScrollState(); // width change: discards the sample pair
+      view.trackViewScroll(); // width change: discards the sample pair
 
       now.mockReturnValue(1026);
       view.scrollEl.scrollTop = 1100;
-      view.trackResizeScrollState(); // one same-width scroll at 700 — no partner to pair with
+      view.trackViewScroll(); // one same-width scroll at 700 — no partner to pair with
 
       expect(
         (
@@ -2159,10 +2156,10 @@ describe('scheduleResizeSettle', () => {
         addCard(view, 'a.md', { top: 10, left: 0, height: 100 });
         vi.spyOn(performance, 'now').mockReturnValue(1000);
 
-        view.trackResizeScrollState(); // first-ever call: width -1 -> 800
+        view.trackViewScroll(); // first-ever call: width -1 -> 800
         expect(view.motionTopLeftPath).toBeNull();
 
-        view.trackResizeScrollState(); // genuine same-width scroll
+        view.trackViewScroll(); // genuine same-width scroll
         expect(view.motionTopLeftPath).toBe('a.md');
 
         view.teardownResizeSettle();
@@ -2297,10 +2294,10 @@ describe('scheduleResizeSettle', () => {
 });
 
 // ---------------------------------------------------------------------------
-// recordIdleTopLeft — the tab stop stays on the last-focused card while it shows in the pane, else on the top-left card
+// onLayoutSettled — the tab stop stays on the last-focused card while all of it shows in the pane, else on the top-left card
 // ---------------------------------------------------------------------------
 
-describe('recordIdleTopLeft: the tab stop', () => {
+describe('onLayoutSettled: the tab stop', () => {
   // tests/setup.ts installs a CSS stub carrying only supports(); the card query escapes its path
   const cssGlobal = CSS as unknown as { escape?: (value: string) => string };
 
@@ -2313,20 +2310,26 @@ describe('recordIdleTopLeft: the tab stop', () => {
     document.body.replaceChildren();
   });
 
-  /** A settle view, its 500px pane at top 0, with a card at the pane's top-left and the last-focused note recorded as `lastFocusedPath`. */
-  function tabStopView(lastFocusedPath: string | null) {
+  /** A settle view, its 500px pane at top 0, with the last-focused note recorded as `lastFocusedPath` and, unless `topLeft` is false, a card at the pane's top-left. */
+  function tabStopView(
+    lastFocusedPath: string | null,
+    { topLeft = true }: { topLeft?: boolean } = {}
+  ) {
     const view = settleView();
+    // A pane with a box: jsdom lays nothing out, and a pane 0 tall and 0 wide reads as hidden
+    Object.defineProperty(view.scrollEl, 'clientHeight', {
+      configurable: true,
+      value: 500,
+    });
     const moveTabStop = vi.fn();
     Object.assign(view, {
       cardNavMemory: { lastFocusedPath, hoveredCard: null },
       cardRenderer: { moveTabStop },
     });
-    const topLeft = addCard(view, 'top-left.md', {
-      top: 10,
-      left: 0,
-      height: 100,
-    });
-    return { view, moveTabStop, topLeft };
+    const topLeftCard = topLeft
+      ? addCard(view, 'top-left.md', { top: 10, left: 0, height: 100 })
+      : null;
+    return { view, moveTabStop, topLeft: topLeftCard };
   }
 
   it('keeps the stop on the last-focused card while it shows whole inside the pane', () => {
@@ -2337,7 +2340,7 @@ describe('recordIdleTopLeft: the tab stop', () => {
       height: 100,
     });
 
-    view.recordIdleTopLeft();
+    view.onLayoutSettled();
 
     expect(view.idleTopLeftPath).toBe('top-left.md');
     expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(focused);
@@ -2348,22 +2351,17 @@ describe('recordIdleTopLeft: the tab stop', () => {
     const { view, moveTabStop, topLeft } = tabStopView('focused.md');
     addCard(view, 'focused.md', { top: 450, left: 200, height: 100 });
 
-    view.recordIdleTopLeft();
+    view.onLayoutSettled();
 
     expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(topLeft);
   });
 
   it('skips a top-left card the pane top cuts for the first card that shows whole', () => {
-    const view = settleView();
-    const moveTabStop = vi.fn();
-    Object.assign(view, {
-      cardNavMemory: { lastFocusedPath: null, hoveredCard: null },
-      cardRenderer: { moveTabStop },
-    });
+    const { view, moveTabStop } = tabStopView(null, { topLeft: false });
     addCard(view, 'cut.md', { top: -56, left: 0, height: 100 });
     const whole = addCard(view, 'whole.md', { top: 60, left: 0, height: 100 });
 
-    view.recordIdleTopLeft();
+    view.onLayoutSettled();
 
     expect(view.idleTopLeftPath).toBe('cut.md');
     expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(whole);
@@ -2371,12 +2369,7 @@ describe('recordIdleTopLeft: the tab stop', () => {
 
   // Cards taller than the pane: Chromium scrolls a card that covers the pane not at all, and one showing a sliver a long way
   it('takes the card that shows most when no card shows whole', () => {
-    const view = settleView();
-    const moveTabStop = vi.fn();
-    Object.assign(view, {
-      cardNavMemory: { lastFocusedPath: null, hoveredCard: null },
-      cardRenderer: { moveTabStop },
-    });
+    const { view, moveTabStop } = tabStopView(null, { topLeft: false });
     addCard(view, 'sliver.md', { top: -895, left: 0, height: 900 });
     const covering = addCard(view, 'covering.md', {
       top: 15,
@@ -2384,7 +2377,7 @@ describe('recordIdleTopLeft: the tab stop', () => {
       height: 900,
     });
 
-    view.recordIdleTopLeft();
+    view.onLayoutSettled();
 
     expect(view.idleTopLeftPath).toBe('sliver.md');
     expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(covering);
@@ -2395,7 +2388,7 @@ describe('recordIdleTopLeft: the tab stop', () => {
     const { view, moveTabStop, topLeft } = tabStopView('focused.md');
     addCard(view, 'focused.md', { top: -900, left: 0, height: 100 });
 
-    view.recordIdleTopLeft();
+    view.onLayoutSettled();
 
     expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(topLeft);
   });
@@ -2409,7 +2402,7 @@ describe('recordIdleTopLeft: the tab stop', () => {
     });
     focused.classList.add(CONTENT_HIDDEN_CLASS);
 
-    view.recordIdleTopLeft();
+    view.onLayoutSettled();
 
     expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(topLeft);
   });
@@ -2418,7 +2411,7 @@ describe('recordIdleTopLeft: the tab stop', () => {
   it('hands the stop to the top-left card when no card renders the last-focused note', () => {
     const { view, moveTabStop, topLeft } = tabStopView('gone.md');
 
-    view.recordIdleTopLeft();
+    view.onLayoutSettled();
 
     expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(topLeft);
   });
@@ -2427,9 +2420,44 @@ describe('recordIdleTopLeft: the tab stop', () => {
     const { view, moveTabStop, topLeft } = tabStopView(null);
     addCard(view, 'above.md', { top: -900, left: 0, height: 100 });
 
-    view.recordIdleTopLeft();
+    view.onLayoutSettled();
 
     expect(moveTabStop).toHaveBeenCalledExactlyOnceWith(topLeft);
+  });
+
+  // A background tab measures every card at zero, so each would pass as wholly on screen: the stop would move to a card never checked against the pane
+  it('leaves the stop alone in a pane with no box, reading no card', () => {
+    const { view, moveTabStop } = tabStopView('focused.md');
+    Object.defineProperty(view.scrollEl, 'clientHeight', {
+      configurable: true,
+      value: 0,
+    });
+    const zero = { top: 0, left: 0, height: 0 };
+    stubRect(view.scrollEl, zero);
+    for (const card of view.containerEl.querySelectorAll<HTMLElement>(
+      '.card'
+    )) {
+      stubRect(card, zero);
+    }
+    const focused = addCard(view, 'focused.md', zero);
+    const readFocused = vi.spyOn(focused, 'getBoundingClientRect');
+
+    view.onLayoutSettled();
+    expect(moveTabStop).not.toHaveBeenCalled();
+
+    readFocused.mockClear();
+    (view as unknown as { placeTabStopInPane(): void }).placeTabStopInPane();
+    expect(moveTabStop).not.toHaveBeenCalled();
+    expect(readFocused).not.toHaveBeenCalled();
+  });
+
+  it('records the top-left card without placing the stop when recordIdleTopLeft runs alone', () => {
+    const { view, moveTabStop } = tabStopView(null);
+
+    view.recordIdleTopLeft();
+
+    expect(view.idleTopLeftPath).toBe('top-left.md');
+    expect(moveTabStop).not.toHaveBeenCalled();
   });
 });
 
@@ -4728,7 +4756,6 @@ function makeEdgeJumpView(edgeKeyAt: number) {
     scrollMotionPrevAt: -Infinity,
     motionRecordFrozen: false,
     resizeSettleRafId: null,
-    idleTopLeftTimer: null,
     containerEl: null,
   }) as { scrollEl: { scrollTop: number } };
 }
@@ -4740,11 +4767,11 @@ describe('isEdgeJump', () => {
     }
   ).isEdgeJump;
 
-  const trackResizeScrollState = (
+  const trackViewScroll = (
     CardViewShared.prototype as unknown as {
-      trackResizeScrollState: (this: unknown) => void;
+      trackViewScroll: (this: unknown) => void;
     }
-  ).trackResizeScrollState;
+  ).trackViewScroll;
 
   function at(now: number) {
     vi.spyOn(performance, 'now').mockReturnValue(now);
@@ -4791,7 +4818,7 @@ describe('isEdgeJump', () => {
     at(10_200);
     expect(isEdgeJump.call(view, 0)).toBe(true);
     view.scrollEl.scrollTop = 3000;
-    trackResizeScrollState.call(view);
+    trackViewScroll.call(view);
     at(14_000);
     expect(isEdgeJump.call(view, 0)).toBe(false);
     vi.restoreAllMocks();
@@ -4801,7 +4828,7 @@ describe('isEdgeJump', () => {
     const view = makeEdgeJumpView(10_000);
     at(10_200);
     expect(isEdgeJump.call(view, 0)).toBe(true);
-    trackResizeScrollState.call(view);
+    trackViewScroll.call(view);
     at(14_000);
     expect(isEdgeJump.call(view, 0)).toBe(true);
     vi.restoreAllMocks();

@@ -85,6 +85,7 @@ describe('planCardReveal: vertical alignment follows the target position', () =>
       block: 'nearest',
       port: null,
       portIsViewScroller: false,
+      outerScrollers: [],
     });
   });
 });

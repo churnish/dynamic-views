@@ -104,7 +104,7 @@ interface RenderPathStub extends ViewStub {
   updateCardsInPlace: ReturnType<typeof vi.fn>;
   consumeOrderingChange: ReturnType<typeof vi.fn>;
   restoreEphemeralScroll: ReturnType<typeof vi.fn>;
-  recordIdleTopLeft: ReturnType<typeof vi.fn>;
+  onLayoutSettled: ReturnType<typeof vi.fn>;
   appendBatch: ReturnType<typeof vi.fn>;
   onDataUpdated: Mock<() => void>;
   invalidateRender(): void;
@@ -197,7 +197,7 @@ function renderPathStub(proto: object, viewKind: ViewKind): RenderPathStub {
     scheduleInitialRemeasure: vi.fn(),
     setupInfiniteScroll: vi.fn(),
     restoreEphemeralScroll: vi.fn(() => false),
-    recordIdleTopLeft: vi.fn(),
+    onLayoutSettled: vi.fn(),
     appendBatch: vi.fn(() => Promise.resolve()),
     // A heading click's card work, per view; the shared fold handlers around it run for real
     evictGroupItems: vi.fn(),
@@ -998,12 +998,12 @@ function onNextReplay(view: RenderPathStub, read: () => void): void {
   });
 }
 
-/** Asserts `spy` first ran after the pending render's tail, which ends with recordIdleTopLeft. */
+/** Asserts `spy` first ran after the pending render's tail, which ends with onLayoutSettled. */
 function expectAfterTheDraw(
   view: RenderPathStub,
   spy: ReturnType<typeof vi.fn>
 ): void {
-  const tailEnd = view.recordIdleTopLeft.mock.invocationCallOrder.at(-1);
+  const tailEnd = view.onLayoutSettled.mock.invocationCallOrder.at(-1);
   expect(tailEnd).toBeDefined();
   expect(spy.mock.invocationCallOrder[0]).toBeGreaterThan(tailEnd!);
 }

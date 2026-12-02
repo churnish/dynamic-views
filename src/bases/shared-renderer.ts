@@ -186,6 +186,7 @@ import {
   URL_ICON_SELECTOR,
   VISIBLE_BODY_SELECTOR,
 } from '../core/constants';
+import { GRID_CONTAINER_CLASS } from '../constants';
 import {
   shouldUseNotebookNavigator,
   navigateToFolderInNotebookNavigator,
@@ -281,10 +282,12 @@ export type { CardHandle } from '../core/card-data';
 export interface CardKeyboardNavHooks {
   /** The keyboard-nav container, read at each use because every full render replaces it. */
   containerRef: { current: HTMLElement | null };
-  /** A card took focus. Hands over its note's path, which the view records as the last-focused note, whose card keeps the tab stop while it shows in the pane. */
+  /** A card took focus. Hands over its note's path, which the view records as the last-focused note, whose card keeps the tab stop while all of it shows in the pane. */
   onFocusChange: (path: string) => void;
-  onHoverStart?: (el: HTMLElement) => void;
-  onHoverEnd?: () => void;
+  /** The pointer has shown hover intent on `el`, so an arrow press starts navigation from it. */
+  onHoverStart: (el: HTMLElement) => void;
+  /** The card's hover intent ended, by the pointer leaving or the image viewer closing with the pointer off the card. */
+  onHoverEnd: () => void;
   /** What an arrow press on this card navigates with, read at the press. Hands over the index the card rendered at, because a group collapse renumbers items after a card's closure captured `index`, so the view resolves the card's current one off its own item. Null when the card is no longer among the view's items. */
   getArrowNavigationInputs: (
     cardEl: HTMLElement,
@@ -867,7 +870,7 @@ export function applyCssOnlySettings(
     ].filter((c) =>
       c.classList.contains('has-poster')
         ? wasStaticBeforeToggle
-        : !!c.closest('.dynamic-views-grid')
+        : !!c.closest(`.${GRID_CONTAINER_CLASS}`)
     );
     if (cards.length > 0) clipPosterStaticOverflowBatch(cards);
   }
@@ -1806,18 +1809,10 @@ export class SharedCardRenderer {
   /** The window that issued `imageChangeFrameId`: a frame id cancels only on its own window. */
   private imageChangeFrameWin: OwnerWindow | null = null;
 
-  /** Set while a Mod+Arrow run is in progress. Mod+Arrow opens a file on every
-   *  press, so the pointer is left parked over a card the ring has long since
-   *  passed — and with Obsidian's page preview set to require Mod, holding it is
-   *  itself the gesture that summons a preview there. Previews stay suppressed
-   *  until the modifier comes back up, which is the only signal that the run is
-   *  over: the arrow presses cannot say whether another is coming. */
+  /** Set while a Mod+Arrow run is in progress. Mod+Arrow opens a file on every press, so the pointer is left parked over a card the ring has long since passed — and with Obsidian's page preview set to require Mod, holding it is itself the gesture that summons a preview there. Previews stay suppressed until the modifier comes back up, which is the only signal that the run is over: the arrow presses cannot say whether another is coming. */
   private modNavSuppressesPreview = false;
 
-  /** Released on the owner window rather than the card: the modifier can come up
-   *  after focus has moved into the file that was just opened, and a listener on
-   *  a card would never see it. Registered once per run and torn down with it, so
-   *  no listener outlives the suppression it clears. */
+  /** Released on the owner window rather than the card: the modifier can come up after focus has moved into the file that was just opened, and a listener on a card would never see it. Registered once per run and torn down with it, so no listener outlives the suppression it clears. */
   private modReleaseCleanup: (() => void) | null = null;
 
   /** Counts the opens Mod+Arrow starts, so only the newest open's completion hands focus back to its card. */
@@ -1856,13 +1851,7 @@ export class SharedCardRenderer {
     this.tabStopHandOffPath = cardEl.dataset.path ?? null;
   }
 
-  /** The press that STARTS navigation from a hovered card, with no card focused yet.
-   *  `setupHoverKeyboardNavigation` swallows that event before the card's own keydown
-   *  handler can see it, so everything the handler would have done for it has to
-   *  happen here: the preview decision, and the Mod+Arrow open of the card focus
-   *  lands on. Without the open, holding Mod through the first press focused a card
-   *  and opened nothing — the file only appeared on the SECOND press, once the card
-   *  handler was running. */
+  /** The press that STARTS navigation from a hovered card, with no card focused yet. `setupHoverKeyboardNavigation` swallows that event before the card's own keydown handler can see it, so everything the handler would have done for it has to happen here: the preview decision, and the Mod+Arrow open of the card focus lands on. Without the open, holding Mod through the first press focused a card and opened nothing — the file only appeared on the SECOND press, once the card handler was running. */
   public handleNavigationStart(e: KeyboardEvent, cardEl: HTMLElement): void {
     this.handleNavKeyPreview(e, cardEl);
     if (Keymap.isModEvent(e)) {
@@ -1870,12 +1859,8 @@ export class SharedCardRenderer {
     }
   }
 
-  /** What an arrow press does to a live page preview, for EVERY path that starts
-   *  or continues keyboard navigation. Public because the hover-to-start handler in
-   *  `keyboard-nav/index.ts` calls `stopImmediatePropagation()` before focusing the hovered
-   *  card, so the card's own keydown branch never runs on that press and cannot do
-   *  this itself. */
-  public handleNavKeyPreview(e: KeyboardEvent, el: HTMLElement): void {
+  /** What an arrow press does to a live page preview, for EVERY path that starts or continues keyboard navigation. */
+  private handleNavKeyPreview(e: KeyboardEvent, el: HTMLElement): void {
     if (Keymap.isModEvent(e)) {
       this.suppressPreviewUntilModRelease(el);
     } else {
@@ -1889,19 +1874,8 @@ export class SharedCardRenderer {
     if (this.modNavSuppressesPreview) return;
     this.modNavSuppressesPreview = true;
     const win = getOwnerWindow(el);
-    // Any keyup with neither modifier still down ends the run, so the release is
-    // caught whether the user lifts Meta or Control last. The window's `focus`
-    // covers the modifier being released while the window is NOT focused, where
-    // no keyup ever arrives — Cmd+Tab away and back. `blur` would seem the
-    // natural counterpart and is deliberately NOT used: the run itself opens a
-    // file on every press, which can move focus off this window, so blur fires
-    // DURING the gesture and released the suppression a few frames after it
-    // started.
-    // Structural read, NOT `e instanceof KeyboardEvent`: in a popout the module's
-    // KeyboardEvent binding is the MAIN window's constructor, so the test is false
-    // for an event the popout created and the guard fell through — measured as an
-    // arrow keyup releasing the run while Mod was still held. A blur carries
-    // neither flag, so it reads as released, which is what it means.
+    // Any keyup with neither modifier still down ends the run, so the release is caught whether the user lifts Meta or Control last. The window's `focus` covers the modifier being released while the window is NOT focused, where no keyup ever arrives — Cmd+Tab away and back. `blur` would seem the natural counterpart and is deliberately NOT used: the run itself opens a file on every press, which can move focus off this window, so blur fires DURING the gesture and released the suppression a few frames after it started.
+    // Structural read, NOT `e instanceof KeyboardEvent`: in a popout the module's KeyboardEvent binding is the MAIN window's constructor, so the test is false for an event the popout created and the guard fell through — measured as an arrow keyup releasing the run while Mod was still held. A blur carries neither flag, so it reads as released, which is what it means.
     const release = (e: Event) => {
       const keys = e as Partial<KeyboardEvent>;
       if (keys.metaKey || keys.ctrlKey) return;
@@ -1952,10 +1926,7 @@ export class SharedCardRenderer {
     }
   ) {}
 
-  /** Open the card focus just landed on, then hand focus back to the card so the
-   *  next arrow keeps navigating — the file explorer's Mod+Arrow never leaves the
-   *  tree either. The re-focus is guarded because an unpinned base is replaced by
-   *  the file it opens, taking the card with it. */
+  /** Open the card focus just landed on, then hand focus back to the card so the next arrow keeps navigating — the file explorer's Mod+Arrow never leaves the tree either. The re-focus is guarded so it never pulls focus back from wherever it moved while the open loaded, nor for an open a newer press has superseded. */
   private async openWhileNavigating(cardEl: HTMLElement): Promise<void> {
     const path = cardEl.dataset.path;
     if (!path) return;
@@ -1965,11 +1936,7 @@ export class SharedCardRenderer {
       this.app,
       sourceLeaf
     );
-    // active: false is what actually keeps the base in front. Restoring focus after
-    // an ordinary open does not hold — measured, the card regains focus and then
-    // Obsidian re-asserts it onto the file somewhere between the next frame and
-    // 100ms, so the ring survives one frame and vanishes. Opening inactive means
-    // nothing re-asserts, and the restore below then sticks.
+    // active: false is what actually keeps the base in front. Restoring focus after an ordinary open does not hold — measured, the card regains focus and then Obsidian re-asserts it onto the file somewhere between the next frame and 100ms, so the ring survives one frame and vanishes. Opening inactive means nothing re-asserts, and the restore below then sticks.
     await openFileAtTarget(this.app, path, target, sourceLeaf, {
       active: retainFocus ? false : undefined,
     });
@@ -1977,7 +1944,7 @@ export class SharedCardRenderer {
     if (generation !== this.navigateOpenGeneration) return;
     // Focus left the card while the open loaded (a plain arrow press moved it on, Escape dropped it, a click went into an editor), so handing it back would pull it from where the user put it. An inactive open never moves focus itself (measured: no focusin left the card during one), so the card still holding focus means nothing else took it.
     if (cardEl.ownerDocument.activeElement !== cardEl) return;
-    if (!retainFocus || !sourceLeaf || !cardEl.isConnected) return;
+    if (!retainFocus || !sourceLeaf) return;
     this.app.workspace.setActiveLeaf(sourceLeaf, { focus: true });
     // The press's own reveal places the card, and a focus scroll landing mid-reveal would cut that scroll short
     cardEl.focus({ preventScroll: true });
@@ -2470,29 +2437,14 @@ export class SharedCardRenderer {
       void this.app.workspace.openLinkText(card.path, '', 'tab');
       return false;
     });
-    // Delete the card's file, on whichever key the native file explorer uses:
-    // Mod+Backspace on macOS, bare Delete elsewhere. Obsidian gates its own two
-    // registrations on Platform.isMacOS the same way, so a single Mod binding
-    // would leave Windows and Linux users pressing a key the explorer never
-    // taught them. Empty modifier array is an exact match — a held modifier
-    // compiles to a different string and simply will not fire.
-    // promptForDeletion rather than trashFile: it reads the vault's own
-    // "Confirm before deleting files" setting and raises Obsidian's confirmation
-    // modal when that is on, then honors the Deleted files and unlinked-attachment
-    // settings too. trashFile does none of that and deleted without asking.
+    // Delete the card's file, on whichever key the native file explorer uses: Mod+Backspace on macOS, bare Delete elsewhere. Obsidian gates its own two registrations on Platform.isMacOS the same way, so a single Mod binding would leave Windows and Linux users pressing a key the explorer never taught them. Empty modifier array is an exact match — a held modifier compiles to a different string and simply will not fire.
+    // promptForDeletion rather than trashFile: it reads the vault's own "Confirm before deleting files" setting and raises Obsidian's confirmation modal when that is on, then honors the Deleted files and unlinked-attachment settings too. trashFile does none of that and deleted without asking.
     const trashCardFile = (e: KeyboardEvent) => {
       const file = this.app.vault.getAbstractFileByPath(card.path);
       if (!(file instanceof TFile)) return false;
-      // A live page preview would hang over the confirmation modal and then over
-      // the successor card, so it goes on the keypress. Through the shared gate
-      // rather than a bare dismiss because the macOS binding HOLDS Mod: with page
-      // preview set to require Mod, the held key is itself what summons a new
-      // preview under the parked pointer, so the run stays suppressed until the
-      // modifier comes up. The bare Delete binding elsewhere just dismisses.
+      // A live page preview would hang over the confirmation modal and then over the successor card, so it goes on the keypress. Through the shared gate rather than a bare dismiss because the macOS binding HOLDS Mod: with page preview set to require Mod, the held key is itself what summons a new preview under the parked pointer, so the run stays suppressed until the modifier comes up. The bare Delete binding elsewhere just dismisses.
       this.handleNavKeyPreview(e, cardEl);
-      // Bound now rather than read on the promise: a completed delete re-renders
-      // the view, which replaces the focus container, so a later read would
-      // release the hold on the NEW container and leave this one's to its timer.
+      // Bound now rather than read on the promise: a completed delete re-renders the view, which replaces the focus container, so a later read would release the hold on the NEW container and leave this one's to its timer.
       const container = keyboardNav.containerRef.current;
       keyboardNav.onCardDeleteRequested(card.path);
       holdKeyboardNavAcrossDelete(container);
@@ -2500,8 +2452,7 @@ export class SharedCardRenderer {
       const abandonDelete = () => {
         keyboardNav.onCardDeleteRequested(null);
         releaseKeyboardNavHold(container);
-        // Obsidian's Modal normally refocuses the card itself as it closes, so
-        // this only covers a path where nothing did.
+        // Obsidian's Modal normally refocuses the card itself as it closes, so this only covers a path where nothing did.
         if (
           cardEl.isConnected &&
           cardEl.ownerDocument.activeElement !== cardEl
@@ -2518,10 +2469,7 @@ export class SharedCardRenderer {
           }
           // The closing modal has already handed focus back to this card, so :focus carries the ring until the render moves it on; holding it longer would leave a second ring behind an arrow press made before that render.
           setCardRingHeld(cardEl, false);
-          // Hold stays set: the render that consumes the record is what moves
-          // focus to the successor, and releasing here would let this card's
-          // own focusout deactivate nav before it lands.
-          // Completion only starts the hold's ceiling.
+          // Hold stays set: the render that consumes the record is what moves focus to the successor, and releasing here would let this card's own focusout deactivate nav before it lands. Completion only starts the hold's ceiling.
           lapseKeyboardNavHold(container);
           keyboardNav.onCardDeleteSettled(card.path);
         },
@@ -2690,33 +2638,23 @@ export class SharedCardRenderer {
           } else if (isArrowKey(e.key)) {
             if (isImageViewerBlockingNav(keyboardNav.containerRef.current))
               return;
-            // Arrow navigation moves the ring without moving the pointer, so a page
-            // preview opened by hover keeps showing whatever the mouse still sits
-            // over — a card the focus has since left, floating over the cards the
-            // user is now moving through. Dismissed after the image viewer guard above, so
-            // a press that navigates nothing leaves the preview alone.
-            // A Mod+Arrow run additionally suppresses NEW previews until the
-            // modifier comes up: it opens a file on every press, and with page
-            // preview set to require Mod, holding it is itself what summons a
-            // preview under the parked pointer.
+            // Arrow navigation moves the ring without moving the pointer, so a page preview opened by hover keeps showing whatever the mouse still sits over — a card the focus has since left, floating over the cards the user is now moving through. Dismissed after the image viewer guard above, so a press that navigates nothing leaves the preview alone.
+            // A Mod+Arrow run additionally suppresses NEW previews until the modifier comes up: it opens a file on every press, and with page preview set to require Mod, holding it is itself what summons a preview under the parked pointer.
             this.handleNavKeyPreview(e, cardEl);
             e.preventDefault();
             const container = keyboardNav.containerRef.current;
+            // Switched on here rather than by the document's hover listener, so a ringless card's press shows its ring even with no card to move to, and no view's listener can switch it on before another view's listener reads it. Only for a press on the card itself: a control inside it keeps its own focus indicator.
+            if (e.target === cardEl) setKeyboardNavActive(container, true);
             const navigation = container?.isConnected
               ? keyboardNav.getArrowNavigationInputs(cardEl, keyboardNav.index)
               : null;
             if (container && navigation) {
               handleArrowNavigation(
                 e,
-                // The target's own focus listener reports its index and moves the tab stop
+                // The target's own focus listener records its note's path and moves the tab stop
                 (targetCard) => {
                   setKeyboardNavActive(container, true);
-                  // Mod held while arrowing opens whatever focus lands on, mirroring
-                  // the file explorer's own Mod+Arrow. The arrow event is deliberately
-                  // NOT passed to resolveFileOpenTarget: there Mod means "new tab", and
-                  // here it only means "open as I move", so a null event resolves the
-                  // same way a plain card click does — counterpart pane when the base's
-                  // tab is pinned, the base's own pane when it is not.
+                  // Mod held while arrowing opens whatever focus lands on, as the file explorer's Mod+Arrow does; where it opens is resolveNavigateOpenPlan's call (src/core/pane-target.ts)
                   if (Keymap.isModEvent(e)) {
                     void this.openWhileNavigating(targetCard);
                   }
@@ -2725,10 +2663,7 @@ export class SharedCardRenderer {
               );
             }
           } else if (e.key === 'Escape') {
-            const container = keyboardNav.containerRef.current;
-            if (container?.isConnected) {
-              setKeyboardNavActive(container, false);
-            }
+            setKeyboardNavActive(keyboardNav.containerRef.current, false);
             cardEl.blur();
           }
         },
@@ -2740,10 +2675,7 @@ export class SharedCardRenderer {
       cardEl.addEventListener(
         'mousedown',
         () => {
-          const container = keyboardNav.containerRef.current;
-          if (container) {
-            setKeyboardNavActive(container, false);
-          }
+          setKeyboardNavActive(keyboardNav.containerRef.current, false);
         },
         { signal, capture: true }
       );
@@ -2822,8 +2754,8 @@ export class SharedCardRenderer {
       setupCardHoverIntent(
         cardEl,
         {
-          onStart: () => keyboardNav?.onHoverStart?.(cardEl),
-          onEnd: () => keyboardNav?.onHoverEnd?.(),
+          onStart: () => keyboardNav?.onHoverStart(cardEl),
+          onEnd: () => keyboardNav?.onHoverEnd(),
         },
         signal
       );
