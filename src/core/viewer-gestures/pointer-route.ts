@@ -56,7 +56,7 @@ export function attachPointerRoute(parts: PointerRouteParts): () => void {
     if (stage.exiting) return;
     // A zoom animation still running lands first, so the wheel starts from where it was headed
     tween.finishNow();
-    // A trackpad pinch arrives as a Ctrl wheel on every platform
+    // A desktop trackpad pinch arrives as a Ctrl wheel; an iPad trackpad pinch zooms neither this image viewer nor native's (observed on iPadOS)
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       const zoom = limitZoom(

@@ -324,7 +324,7 @@ Clamping is against **live** dimensions: `panReach()` gives each axis's room as 
 
 ### Wheel and double-click zoom
 
-Three behaviors, each measured on native's wheel (Obsidian 1.15.1), on a `{ passive: false }` listener on the media box with no target check. Native's wheel works over its whole content box (measured), so the space around the image behaves as the image does, on every platform, and a mouse or trackpad on a tablet zooms too:
+Three behaviors, each measured on native's wheel (Obsidian 1.15.1), on a `{ passive: false }` listener on the media box with no target check. Native's wheel works over its whole content box (measured), so the space around the image behaves as the image does. The listener is not gated by platform, so a tablet with a mouse or trackpad gets it too; an iPad trackpad pinch, though, zooms neither this image viewer nor native's (observed on iPadOS):
 
 | Condition | Behavior |
 |---|---|
@@ -334,7 +334,7 @@ Three behaviors, each measured on native's wheel (Obsidian 1.15.1), on a `{ pass
 
 A zoom animation still running lands first, so the wheel starts from where it was headed. At the zoom's limit a Ctrl or Cmd wheel is still consumed, and writes nothing.
 
-**Zoom is additive, not multiplicative.** `wheelZoomChange()` scales `deltaY` by `deltaMode` (a line ×40, a page ×800), turns it into a step of `-delta / 150`, and doubles that on macOS when the raw `deltaY` is fractional — tested before the scaling, so a −2.5 line delta doubles and −3 does not. The result is added to the current zoom and clamped to 1–10. All of it is measured on native (Obsidian 1.15.1). Fractional deltas mean a trackpad, and a trackpad pinch arrives as a Ctrl wheel on every platform, so it lands in the zoom branch for free. No sensitivity setting multiplies the step.
+**Zoom is additive, not multiplicative.** `wheelZoomChange()` scales `deltaY` by `deltaMode` (a line ×40, a page ×800), turns it into a step of `-delta / 150`, and doubles that on macOS when the raw `deltaY` is fractional — tested before the scaling, so a −2.5 line delta doubles and −3 does not. The result is added to the current zoom and clamped to 1–10. All of it is measured on native (Obsidian 1.15.1). Fractional deltas mean a trackpad, and a desktop trackpad pinch arrives as a Ctrl wheel, so it lands in the zoom branch for free. No sensitivity setting multiplies the step.
 
 - **Pan**: `panX -= 1.5 × deltaX` (`WHEEL.panGain`), the same for Y. Screen pixels, so travel is a flat 1.5 × delta at every zoom level with no scale division.
 - **Focal zoom**: `zoomAround()`, `pan' = (pan − f) × (zNew / zOld) + f`, where `f` is the cursor's offset from the **media box** center, which stays fixed on screen.
