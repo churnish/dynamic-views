@@ -153,10 +153,10 @@ $property-value-height: 1lh;
     line-height: var(--dynamic-views-line-height-tight);
     white-space: nowrap;
     min-width: 0;
-    /* clip, not hidden: nothing scrolls this box, and only clip takes overflow-clip-margin, which leaves room on every side for a checkbox's focus ring where the engine supports it (Chromium 90+; Safari ignores it, hence the inline padding below) */
-    overflow: clip;
-    overflow-clip-margin: var(--size-2-1);
-    /* Room for a checkbox's focus ring, which app.css draws 2px outside the box (box-shadow 0 0 0 2px): this box clips, and a checkbox at its left edge lost the ring's outer strip (measured, names above or hidden). The negative margin cancels the padding, so nothing moves. Inline only: the bottom block's margin-top: auto (card views' bottom alignment) overrides a block margin, so vertical padding moved every row down 2px (measured). */
+    /* Clips sideways only, for values too long for the card. clip, not hidden, so the block is no scroll container and never shrinks below its rows, which leaves the vertical clip nothing to cut but ink: a checkbox's focus ring 0.5px from the block's top and bottom edges (iOS Simulator, iPad). overflow-clip-margin would leave that room in Chromium, but Safari ignores it (measured). */
+    overflow-x: clip;
+    overflow-y: visible;
+    /* Room for a checkbox's focus ring, which app.css draws 2px outside the box (box-shadow 0 0 0 2px): this box clips sideways, and a checkbox at its left edge lost the ring's outer strip (measured, names above or hidden). The negative margin cancels the padding, so nothing moves. */
     padding-inline: var(--size-2-1);
     margin-inline: calc(var(--size-2-1) * -1);
     display: flex;
