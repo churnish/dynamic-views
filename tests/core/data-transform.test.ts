@@ -13,7 +13,10 @@ import {
   HTMLValue,
   IconValue,
   ImageValue,
+  ListValue,
+  StringValue,
   TFile,
+  UrlValue,
   getLinkpath,
 } from 'obsidian';
 import type { ImageOutcome } from '../../src/types';
@@ -25,6 +28,11 @@ import {
   type PropertyValueItem,
 } from '../../src/core/property-extraction';
 import { toDisplayName } from '../../src/core/property-display';
+import {
+  PlaceholderUrlValue,
+  placeholderAddress,
+  placeholderList,
+} from '../helpers/url-values';
 
 // The shared mock has no getLinkpath; this one drops the subpath from the first `#` on, as Obsidian's does (Obsidian 1.14.2), and both the backlink index and getBacklinksForFile resolve links through it
 vi.mock('obsidian', async (importOriginal) => ({
@@ -2647,5 +2655,153 @@ describe('basesEntryToCardData — html subtitle', () => {
         'a, b'
       )
     ).toBe('Next');
+  });
+});
+
+describe('URL values drawn from other data', () => {
+  const entry = {
+    file: { path: 'Note.md', basename: 'Note', stat: { ctime: 1, mtime: 2 } },
+    getValue: vi.fn(),
+  } as any;
+  const cardData = {
+    path: 'Note.md',
+    folderPath: '',
+    tags: [],
+    yamlTags: [],
+    ctime: 0,
+    mtime: 0,
+  } as any;
+  const listMarker = (items: string[]) =>
+    MARKER_SENTINEL + JSON.stringify({ type: 'array', items });
+  const webLink = () =>
+    new PlaceholderUrlValue(
+      placeholderAddress(1),
+      'https://obsidian.md',
+      'Obsidian'
+    );
+
+  /** The string `value` resolves to as the frontmatter property `site`. */
+  const resolve = (value: unknown) => {
+    vi.mocked(getBasesPropertyValue).mockReturnValueOnce(value);
+    return resolveBasesProperty(
+      new App(),
+      'site',
+      entry,
+      cardData,
+      makeSettings()
+    );
+  };
+
+  /** The card `values`, keyed by property name, make under `settings`. */
+  const cardOf = (
+    values: Record<string, unknown>,
+    settings: Record<string, unknown>
+  ) => {
+    vi.mocked(getBasesPropertyValue).mockImplementation(
+      (_app, _entry, name) => values[name] ?? null
+    );
+    vi.mocked(getFirstBasesPropertyValue).mockImplementation(
+      (_app, _entry, names) => values[names[0]] ?? null
+    );
+    return cardDataFor(
+      new App(),
+      entry,
+      makeSettings({ titleProperty: '', ...settings }),
+      'none',
+      []
+    );
+  };
+
+  afterEach(() => {
+    vi.mocked(getBasesPropertyValue).mockReset();
+    vi.mocked(getFirstBasesPropertyValue).mockReset();
+  });
+
+  it('resolves a row to the link the value draws, not its placeholder data', () => {
+    expect(resolve(webLink())).toBe('[Obsidian](<https://obsidian.md>)');
+  });
+
+  it('resolves a URL value drawn as its own address to that address', () => {
+    expect(resolve(new UrlValue('https://obsidian.md'))).toBe(
+      'https://obsidian.md'
+    );
+  });
+
+  it('resolves each raw placeholder in a list to the link its value draws', () => {
+    const list = placeholderList([
+      { url: 'https://obsidian.md', caption: 'A' },
+      { url: 'https://obsidian.md/help', caption: 'B' },
+    ]);
+
+    expect(resolve(list)).toBe(
+      listMarker([
+        '[A](<https://obsidian.md>)',
+        '[B](<https://obsidian.md/help>)',
+      ])
+    );
+  });
+
+  it('keeps raw text in a list as written', () => {
+    expect(resolve(new ListValue(['[[note]]', 'plain']))).toBe(
+      listMarker(['[[note]]', 'plain'])
+    );
+  });
+
+  it('shows the drawn link in the subtitle', () => {
+    expect(
+      cardOf({ site: webLink() }, { subtitleProperty: 'site' }).subtitle
+    ).toBe('[Obsidian](<https://obsidian.md>)');
+  });
+
+  it('points the URL button at the drawn address', () => {
+    const card = cardOf({ site: webLink() }, { urlProperty: 'site' });
+
+    expect(card.urlValue).toBe('https://obsidian.md');
+    expect(card.hasValidUrl).toBe(true);
+  });
+
+  it('points the URL button at the first raw address of a list as drawn', () => {
+    const list = placeholderList([
+      { url: 'https://obsidian.md/help', caption: 'Help' },
+    ]);
+
+    expect(cardOf({ site: list }, { urlProperty: 'site' }).urlValue).toBe(
+      'https://obsidian.md/help'
+    );
+  });
+
+  // A row reading the list first turns its raw items into URL values in place, and Bases hands the same list to the URL button
+  it('points the URL button at the first address of a list a row has already read', () => {
+    const list = new ListValue([
+      new UrlValue('https://obsidian.md/help'),
+      'https://obsidian.md',
+    ]);
+
+    expect(cardOf({ site: list }, { urlProperty: 'site' }).urlValue).toBe(
+      'https://obsidian.md/help'
+    );
+  });
+
+  it('skips a list item that names no address for the URL button', () => {
+    const list = new ListValue([null, 'https://obsidian.md']);
+
+    expect(cardOf({ site: list }, { urlProperty: 'site' }).urlValue).toBe(
+      'https://obsidian.md'
+    );
+  });
+
+  // A formula's list holds its text items as values, which a note's list holds as raw text
+  it('points the URL button at a text value in a formula list', () => {
+    const list = new ListValue([new StringValue('https://obsidian.md')]);
+
+    expect(cardOf({ site: list }, { urlProperty: 'site' }).urlValue).toBe(
+      'https://obsidian.md'
+    );
+  });
+
+  it('titles the card with the drawn address', () => {
+    expect(cardOf({ site: webLink() }, { titleProperty: 'site' }).title).toBe(
+      'https://obsidian.md'
+    );
   });
 });

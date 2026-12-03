@@ -15,6 +15,7 @@ import {
 import type { App, BasesEntry, BasesPropertyId } from 'obsidian';
 import { readWikilinkPath } from './image';
 import { stripNotePrefix } from './property-display';
+import { readListItemLink, readUrlValueLink } from './url-value';
 import {
   extractTimestamp,
   formatTimestamp,
@@ -143,12 +144,13 @@ function readValueType(value: unknown): PropertyValueItem['type'] {
   return null;
 }
 
-/** A value's text and Bases function. A wikilink value's `data` is its link text before any alias as written, so `[[x.png\|100]]` holds `x.png\` and `[[x.png#h]]` holds `x.png#h` (measured); it is read to the file path Obsidian's metadata cache links, as `stripWikilinkSyntax` reads a wikilink in a list, so both forms of one link name the same file. */
+/** A value's text and Bases function. A wikilink value's `data` is its link text before any alias as written, so `[[x.png\|100]]` holds `x.png\` and `[[x.png#h]]` holds `x.png#h` (measured); it is read to the file path Obsidian's metadata cache links, as `stripWikilinkSyntax` reads a wikilink in a list, so both forms of one link name the same file. A URL value's text is the address it draws, which can differ from its `data` (url-value.ts). */
 function readValueItem(
+  app: App,
   value: unknown,
   data: string | number
 ): PropertyValueItem {
-  const text = String(data);
+  const text = readUrlValueLink(app, value)?.url ?? String(data);
   return value instanceof LinkValue
     ? { text: readWikilinkPath(text), type: 'link' }
     : { text, type: readValueType(value) };
@@ -171,20 +173,24 @@ function readDateItem(
   };
 }
 
-/** One list item, or null when it holds nothing to read. A note's list holds raw strings; a formula's list holds Value objects, each carrying its text on `data`. */
+/** One list item, or null when it holds nothing to read. A note's list holds raw strings until something reads its items through `get()`; a formula's list holds Value objects, each carrying its text on `data`. A raw URL is read as the address its value draws (url-value.ts). */
 function readListItem(
+  app: App,
+  list: unknown,
+  index: number,
   item: unknown,
   dateFormat: TimestampFormatSettings
 ): PropertyValueItem | null {
   if (typeof item === 'string' || typeof item === 'number') {
-    return { text: String(item), type: null };
+    const text = readListItemLink(app, list, index, item)?.url ?? String(item);
+    return { text, type: null };
   }
   const date = readDateItem(item, dateFormat);
   if (date) return date;
   if (item && typeof item === 'object' && 'data' in item) {
     const data = item.data;
     if (typeof data === 'string' || typeof data === 'number') {
-      return readValueItem(item, data);
+      return readValueItem(app, item, data);
     }
   }
   return null;
@@ -236,12 +242,12 @@ export function getAllPropertyValues(
 
   // Process data (array or single value)
   if (Array.isArray(data)) {
-    for (const item of data) {
-      const read = readListItem(item, dateFormat);
+    data.forEach((item: unknown, index) => {
+      const read = readListItem(app, value, index, item, dateFormat);
       if (read && read.text.trim()) values.push(read);
-    }
+    });
   } else if (typeof data === 'string' || typeof data === 'number') {
-    const item = readValueItem(value, data);
+    const item = readValueItem(app, value, data);
     if (item.text.trim()) values.push(item);
   }
 

@@ -5,6 +5,7 @@
 
 import {
   HTMLValue,
+  StringValue,
   TFile,
   getLinkpath,
   type App,
@@ -21,6 +22,12 @@ import {
 } from './property-extraction';
 import { getFirstImageCandidate } from './content-loader';
 import { readHtmlValueText, toInlineValueMarker } from './inline-value-marker';
+import {
+  formatUrlValueLink,
+  readListItemLink,
+  readPlainTextData,
+  readUrlValueLink,
+} from './url-value';
 import { MARKER_SENTINEL } from './constants';
 import { isCssColor } from './css-color';
 import { resolveVisualValue } from './visual-value';
@@ -399,7 +406,7 @@ export function resolveCardTitle(
       );
     }
 
-    const titleData = (titleValue as { data?: unknown } | null)?.data;
+    const titleData = readPlainTextData(app, titleValue);
     if (Array.isArray(titleData) && titleData.length > 0) {
       return titleData.map(String).join(resolveListSeparator(settings));
     }
@@ -727,9 +734,22 @@ export function basesEntryToCardData(
     );
 
     if (urlValue && typeof urlValue === 'object' && 'data' in urlValue) {
-      let urlData = urlValue.data;
-      if (Array.isArray(urlData)) {
-        urlData = urlData.find((v): v is string => typeof v === 'string');
+      // A URL value's address is the one it draws, which can differ from its data (url-value.ts)
+      const { data } = urlValue;
+      let urlData: unknown = readUrlValueLink(app, urlValue)?.url ?? data;
+      if (Array.isArray(data)) {
+        // A note's list item is raw text until the list's get() turns it into a URL value in place, which a row reading the same list does first (measured), so the first item is taken in either form
+        urlData = undefined;
+        for (const [index, item] of (data as unknown[]).entries()) {
+          urlData =
+            readListItemLink(app, urlValue, index, item)?.url ??
+            (typeof item === 'string'
+              ? item
+              : item instanceof StringValue
+                ? item.toString()
+                : undefined);
+          if (urlData !== undefined) break;
+        }
       }
 
       if (typeof urlData === 'string') {
@@ -922,6 +942,9 @@ export function resolveBasesProperty(
 
   // Convert to string
   if (typeof data === 'string' || typeof data === 'number') {
+    // Ahead of the internal link test below, which would read a URL value's null `display` as a wikilink's
+    const urlLink = readUrlValueLink(app, value);
+    if (urlLink) return stripMarkerSentinel(formatUrlValueLink(urlLink));
     const result =
       typeof data === 'string' ? stripMarkerSentinel(data) : String(data);
     // Treat whitespace-only strings as empty
@@ -951,19 +974,26 @@ export function resolveBasesProperty(
   // Handle arrays - join elements
   if (Array.isArray(data)) {
     // A list nested in the list, such as a list property inside a formula's list, adds its items to the outer list, so the row's List separator reaches every item
-    const listItemTexts = (item: unknown): (string | null)[] => {
-      if (Array.isArray(item)) return item.flatMap(listItemTexts);
-      if (
-        item &&
-        typeof item === 'object' &&
-        'data' in item &&
-        Array.isArray(item.data)
-      ) {
-        return (item.data as unknown[]).flatMap(listItemTexts);
-      }
-      return [listItemText(item)];
-    };
-    const listItemText = (item: unknown): string | null => {
+    // Each list passes itself down, so an item it still holds as raw text can be read through the list's own get()
+    const listItemTexts =
+      (list: unknown) =>
+      (item: unknown, index: number): (string | null)[] => {
+        if (Array.isArray(item)) return item.flatMap(listItemTexts(item));
+        if (
+          item &&
+          typeof item === 'object' &&
+          'data' in item &&
+          Array.isArray(item.data)
+        ) {
+          return (item.data as unknown[]).flatMap(listItemTexts(item));
+        }
+        return [listItemText(item, list, index)];
+      };
+    const listItemText = (
+      item: unknown,
+      list: unknown,
+      index: number
+    ): string | null => {
       // Safe ahead of the null-item guard: the marker reads an item only once it is an image(), icon() or html() value. Null and '' drop in the filter below.
       const itemResult = resolveFunctionValue(item, htmlAsPlainText);
       if (itemResult !== undefined) return itemResult;
@@ -976,6 +1006,8 @@ export function resolveBasesProperty(
           itemTimestamp.isDateOnly
         );
       }
+      const itemLink = readListItemLink(app, list, index, item);
+      if (itemLink) return stripMarkerSentinel(formatUrlValueLink(itemLink));
       // Handle nested Bases objects with .data
       if (item && typeof item === 'object' && 'data' in item) {
         const nestedData = item.data;
@@ -1013,7 +1045,7 @@ export function resolveBasesProperty(
       return null; // Can't stringify complex objects
     };
     const stringElements = data
-      .flatMap(listItemTexts)
+      .flatMap(listItemTexts(value))
       // Whitespace-only items drop here, as resolveFileLinksProperty drops them, so an all-blank list takes the all-empty branch below instead of reaching the renderer as a marker with nothing to show
       .filter((s): s is string => s !== null && s.trim().length > 0);
 

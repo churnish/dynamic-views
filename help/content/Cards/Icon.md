@@ -24,11 +24,13 @@ A [formula](https://obsidian.md/help/formulas) can return any of these values.
 
 A link to a local [attachment](https://obsidian.md/help/attachments), such as `[[rocket.svg]]`, or its path, such as `Attachments/rocket.svg`, shows the image at icon size.
 
+A Markdown link to an image, such as `![Rocket](rocket.svg)` or `[Rocket](rocket.svg)`, shows the image at icon size only while [[Frontmatter Markdown Links]] is enabled.
+
 The following file types are supported: `.avif`, `.bmp`, `.gif`, `.jpeg`, `.jpg`, `.png`, `.svg`, `.webp`, and `.ico`.
 
 ### External images
 
-An external link (URL), such as `https://obsidian.md/favicon.ico`, shows the image at icon size.
+An external link (URL), such as `https://obsidian.md/favicon.ico`, shows the image at icon size. A Markdown link to an external image, such as `[Favicon](https://obsidian.md/favicon.ico)`, shows it only while [[Frontmatter Markdown Links]] is enabled.
 
 The same file types are supported as for [[#Attachments|attachments]].
 

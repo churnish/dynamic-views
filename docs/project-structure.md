@@ -145,6 +145,7 @@ dynamic-views/
 │   │   ├── text-preview.ts           # Markdown stripping for card previews
 │   │   ├── text-selection.ts         # Confines drag text selection to the card it started in
 │   │   ├── truncation-cut.ts         # Which link a truncated property value's ellipsis cuts, read from layout and written as the class the stylesheet colors the ellipsis by
+│   │   ├── url-value.ts              # The link a Bases URL value draws, read through its renderTo() rather than its data, which Frontmatter Markdown Links fills with a placeholder address; the same read for a list's raw items, plain-text data and the Markdown link a row parses
 │   │   ├── user-scroll-intent.ts     # Watches an element for the first genuine user scroll input (wheel, touch, pointer, unconsumed scroll key), once
 │   │   ├── view-colors.ts            # Per-view color settings: preset class swap + custom color write
 │   │   ├── view-context.ts           # Per-config record of whether a view last rendered in an embed, and which layout (Grid or Masonry) it last rendered as — the settings schema cannot see either for itself, and the latter lets a layout switch carry `minimumColumns` over
@@ -354,6 +355,7 @@ dynamic-views/
 │   │   ├── text-preview.test.ts
 │   │   ├── text-selection.test.ts
 │   │   ├── truncation-cut.test.ts
+│   │   ├── url-value.test.ts
 │   │   ├── user-scroll-intent.test.ts
 │   │   ├── viewer-dismissal.test.ts
 │   │   ├── viewer-gestures/
@@ -379,6 +381,7 @@ dynamic-views/
 │   │   ├── resize-observer.ts        # InertResizeObserver, RecordingResizeObserver, StubResizeObserver — the ResizeObserver stand-ins jsdom lacks: one that never delivers, one recording each instance with spies and its callback, one recording what it observes and delivering a content-box entry
 │   │   ├── scroll-port.ts            # rect, makeScrollPort, makeCard, matchFocusVisible — a jsdom scroll port keyboard navigation's findScrollPort accepts, stubbed-rect cards inside it, and the :focus-visible match jsdom never makes
 │   │   ├── thumbnail-urls.ts         # youtubeThumbnailUrl — the YouTube rung URL written out independently, so suites pin its format
+│   │   ├── url-values.ts             # placeholderAddress, PlaceholderUrlValue, placeholderList — URL values as Frontmatter Markdown Links leaves them: a placeholder address on data, the real link on the first drawing only
 │   │   ├── view-stub.ts              # createViewStub — a Grid or Masonry view off its prototype for driving processDataUpdate and onDataUpdated, its render state from CardViewShared's own initializer, and haltAtSort, which stops a full render at RENDER_HALT; createFastPathStub — the same view driven through onDataUpdated, its queued render a spy
 │   │   ├── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, a recording Element.animate stub (installAnimateRecorder) + completeRecordedAnimations, setup/teardown
 │   │   └── virtual-card-rects.ts     # makeGridRects, makeMasonryRects, buildCardsAndRects, pressArrow — mounted cards with the VirtualCardRects a view's getVirtualRects would hand over, and one arrow press through handleArrowNavigation

@@ -52,11 +52,13 @@ A color, icon, or text replaces the images [embedded](https://obsidian.md/help/e
 
 A link to a local [attachment](https://obsidian.md/help/attachments), such as `[[sunset.jpg]]`, or its path, such as `Attachments/sunset.jpg`, shows the image.
 
+A Markdown link to an image, such as `![Cover](cover.jpg)` or `[Cover](cover.jpg)`, shows the image only while [[Frontmatter Markdown Links]] is enabled.
+
 The following file types are supported: `.avif`, `.bmp`, `.gif`, `.jpeg`, `.jpg`, `.png`, `.svg`, `.webp`, and `.ico`.
 
 ### External images
 
-An external link (URL), such as `https://obsidian.md/images/banner.png`, shows the image.
+An external link (URL), such as `https://obsidian.md/images/banner.png`, shows the image. A Markdown link to an external image, such as `[Banner](https://obsidian.md/images/banner.png)`, shows it only while [[Frontmatter Markdown Links]] is enabled.
 
 The same file types are supported as for [[#Attachments|attachments]].
 

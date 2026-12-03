@@ -14,6 +14,11 @@ import {
   TFile,
   UrlValue,
 } from 'obsidian';
+import {
+  PlaceholderUrlValue,
+  placeholderAddress,
+  placeholderList,
+} from '../helpers/url-values';
 
 describe('property-extraction', () => {
   describe('getBasesPropertyValue', () => {
@@ -367,6 +372,36 @@ describe('property-extraction', () => {
         { text: 'a.png', type: 'link' },
         { text: 'https://a.b/c.png#f', type: 'link' },
       ]);
+    });
+
+    // Frontmatter Markdown Links leaves a placeholder on data and puts the real address on the value's drawing
+    it('reads a URL value as the address it draws', () => {
+      mockEntry.getValue = vi
+        .fn()
+        .mockReturnValue(
+          new PlaceholderUrlValue(
+            placeholderAddress(1),
+            'https://obsidian.md/images/banner.png',
+            'Banner'
+          )
+        );
+
+      expect(read('note.cover')).toEqual([
+        { text: 'https://obsidian.md/images/banner.png', type: 'link' },
+      ]);
+    });
+
+    it('reads each raw placeholder in a note list as the address its value draws', () => {
+      mockEntry.getValue = vi.fn().mockReturnValue(
+        placeholderList([
+          { url: 'https://a.b/1.png', caption: 'One' },
+          { url: 'https://a.b/2.png', caption: 'Two' },
+        ])
+      );
+
+      expect(read('note.covers')).toEqual(
+        plain('https://a.b/1.png', 'https://a.b/2.png')
+      );
     });
 
     it('reads a date in the date settings', () => {

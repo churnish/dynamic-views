@@ -12,6 +12,7 @@ export class App {
   fileManager = new FileManager();
   // Undocumented: what an `html()` value's renderTo calls on the element it drew into
   fixFileLinks = vi.fn();
+  renderContext = new RenderContext();
 }
 
 export class Vault {
@@ -479,7 +480,37 @@ export class HTMLValue extends StringValue {}
 
 export class LinkValue extends StringValue {}
 
-export class UrlValue extends StringValue {}
+export class UrlValue extends StringValue {
+  // Draws as Obsidian draws a URL value without a display: an external link captioned with its address
+  renderTo(el: HTMLElement, _ctx: RenderContext): void {
+    el.createEl('a', {
+      cls: 'external-link',
+      href: this.data,
+      text: this.data,
+    });
+  }
+}
+
+// Mock list value — `get()` returns the item at the index, as the real one returns the value it converts a raw item to
+export class ListValue {
+  data: unknown[];
+
+  constructor(data: unknown[]) {
+    this.data = data;
+  }
+
+  length(): number {
+    return this.data.length;
+  }
+
+  get(index: number): unknown {
+    return this.data[index];
+  }
+}
+
+export class RenderContext {
+  hoverPopover = null;
+}
 
 // Stand-in for Obsidian's sanitizer: parses into a fragment owned by the main document, as the real one imports into it, and drops `script` and `on*` attributes — enough for a suite to tell sanitized output from raw markup
 export function sanitizeHTMLToDom(html: string): DocumentFragment {

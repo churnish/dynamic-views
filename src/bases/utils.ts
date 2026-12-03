@@ -25,6 +25,7 @@ import {
   loadImagesForEntries,
 } from '../core/content-loader';
 import { hasTextPreviewValue } from '../core/text-preview';
+import { readPlainTextData } from '../core/url-value';
 import {
   extractTimestamp,
   formatTimestamp,
@@ -690,7 +691,7 @@ export async function loadContentForEntries(
               );
               break;
             }
-            const data = textPreviewValue?.data;
+            const data = readPlainTextData(app, textPreviewValue);
             // A list joins with the separator property rows print. The cache needs no key for it: a List separator change drops every view's cached previews (bindPluginSettingsListener)
             const candidate = Array.isArray(data)
               ? data.map(String).join(resolveListSeparator(settings))
