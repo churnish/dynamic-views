@@ -1,6 +1,6 @@
 # dynamic-views
 
-- **Help coverage**: A change that adds, renames, removes or changes a plugin or view setting updates the help page that documents it in `help/content/`, so every setting stays documented (see [help/AGENTS.md](help/AGENTS.md)).
+- **Help page text needs the user's approval**: Never change the text of a page in `help/content/` until the user has approved that exact wording: propose it in chat and wait, and forbid `help/content/` edits in every subagent brief. A change that adds, renames, removes or changes a plugin or view setting still gets its help page update proposed with it, so every setting stays documented (see [help/AGENTS.md](help/AGENTS.md)).
 - **Obsidian style guide for all user-facing text**: Setting names and descriptions, option labels, notices, menu items, command names, the README and Dynamic Views Help all follow Obsidian's style guide, `official/obsidian-help/en/Contributing to Obsidian/Style guide.md` in the /ob-ref tree.
 - **Error surfacing**: `new Notice()` ONLY for user-initiated action failures and confirmations. Internal and background failures MUST use `console.error`/`console.warn` — NEVER surface notices for operations the user did NOT trigger.
 - **`--size-*` over `px`**: Use Obsidian's `--size-*` CSS variables (e.g., `var(--size-2-2)`) instead of hardcoded pixel values whenever a matching token exists.
