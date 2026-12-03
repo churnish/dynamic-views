@@ -1290,6 +1290,132 @@ describe('Grid full render — fill check', () => {
   });
 });
 
+// Native Bases views keep a pane at the top there with the new note in view, as a feed does; away from the top the card views hold the cards on screen in place
+describe.each(VIEWS)(
+  '%s note created at the front of the sort',
+  (_name, proto, viewKind) => {
+    const CARD_HEIGHT = 300;
+
+    /** A view drawn over a.md and b.md in one column of CARD_HEIGHT cards, its pane connected and scrolled to `scrollTop`. */
+    async function drawnAt(scrollTop: number): Promise<RenderPathStub> {
+      const view = renderPathStub(proto, viewKind);
+      // Grid measures its rows, and Masonry lays out its cards through updateLayoutRef, each before the scroll restore reads where the anchor card went
+      const layOut = (): void => {
+        view.virtualItems.forEach((item, index) =>
+          Object.assign(item, { y: index * CARD_HEIGHT, height: CARD_HEIGHT })
+        );
+      };
+      const { renderCard } = view as unknown as {
+        renderCard: (
+          slot: HTMLElement,
+          card: { path: string }
+        ) => { el: HTMLElement };
+      };
+      Object.assign(view, {
+        measureAllCardPositions: vi.fn(layOut),
+        updateLayoutRef: { current: layOut },
+        // The focus restore finds the item at its index, which the real index rebuild keeps equal to its array position
+        rebuildGroupIndex: vi.fn(() => {
+          view.virtualItems.forEach((item, index) =>
+            Object.assign(item, { index })
+          );
+        }),
+        // Focusable, as the renderer's cards are
+        renderCard: vi.fn((slot: HTMLElement, card: { path: string }) => {
+          const handle = renderCard(slot, card);
+          handle.el.tabIndex = -1;
+          return handle;
+        }),
+      });
+      document.body.appendChild(view.scrollEl);
+      Object.defineProperty(view.scrollEl, 'clientHeight', { value: 600 });
+      Object.defineProperty(view.scrollEl, 'scrollHeight', { value: 5000 });
+      await update(view);
+      view.scrollEl.scrollTop = scrollTop;
+      return view;
+    }
+
+    /** A note created now under a sort by created time, newest first: it heads the result. */
+    function createAtFront(view: RenderPathStub): void {
+      const entries = [makeEntry('new.md'), ...view.data.data];
+      view.data = {
+        groupedData: [{ hasKey: () => false, entries }],
+        data: entries,
+      };
+    }
+
+    function cardOf(view: RenderPathStub, path: string): HTMLElement {
+      const card = view.containerEl.querySelector<HTMLElement>(
+        `.card[data-path="${path}"]`
+      );
+      if (!card) throw new Error(`no card for ${path}`);
+      return card;
+    }
+
+    afterEach(() => {
+      contentLoads.hold = false;
+      contentLoads.waiting.length = 0;
+      document.body.empty();
+    });
+
+    it('keeps a pane at the top there, with the new note in view', async () => {
+      const view = await drawnAt(0);
+      createAtFront(view);
+
+      await update(view);
+
+      expect(view.virtualItems[0].cardData.path).toBe('new.md');
+      expect(view.scrollEl.scrollTop).toBe(0);
+      cancelLateConfigRechecks(view);
+    });
+
+    // The control: proves the harness reaches the anchor restore, so the case above is not passing vacuously
+    it('holds the card on screen in place in a pane scrolled away from the top', async () => {
+      const view = await drawnAt(150);
+      createAtFront(view);
+
+      await update(view);
+
+      // a.md spanned the pane top 150px above it, and the new note above it moved it down one card
+      expect(view.scrollEl.scrollTop).toBe(CARD_HEIGHT + 150);
+      cancelLateConfigRechecks(view);
+    });
+
+    // The focus restore never scrolls, so dropping the anchor would leave the focused card wherever the new notes pushed it
+    it('anchors at the top while a card holds focus, and gives the focus back', async () => {
+      const view = await drawnAt(0);
+      const focused = cardOf(view, 'a.md');
+      focused.tabIndex = -1;
+      focused.focus();
+      createAtFront(view);
+
+      await update(view);
+
+      expect(view.scrollEl.scrollTop).toBe(CARD_HEIGHT);
+      expect(document.activeElement).toBe(cardOf(view, 'a.md'));
+      cancelLateConfigRechecks(view);
+    });
+
+    // The anchoring decision precedes the content load, so a card focused during it leaves the render unanchored, and the rebuild must still give its focus back
+    it('stays at the top, and gives back the focus a card took during the content load', async () => {
+      const view = await drawnAt(0);
+      contentLoads.hold = true;
+      createAtFront(view);
+      await update(view);
+      expect(view.renderState.fullRenderPending).toBe(true);
+      const focused = cardOf(view, 'a.md');
+      focused.focus();
+
+      await releaseLoad();
+
+      expect(focused.isConnected).toBe(false);
+      expect(view.scrollEl.scrollTop).toBe(0);
+      expect(document.activeElement).toBe(cardOf(view, 'a.md'));
+      cancelLateConfigRechecks(view);
+    });
+  }
+);
+
 // The rebuild drops the old line, and a restore at the bottom edge against content short by its height clamps scrollTop a line up for good
 describe('Masonry full render — end-of-view line', () => {
   /** renderPathStub run through to the restore with no cards to draw. One card already displayed stands in for the rebuilt window — resetVirtualState is a spy that leaves it, so it survives the rebuild — and its one entry is the whole result. */

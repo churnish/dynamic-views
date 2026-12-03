@@ -283,7 +283,7 @@ The plugin's Full screen setting mounts or unmounts every controller when it cha
    - **Android**: reads the top margin (and with it the gap), locks the list's height and writes scroll-past-end from the native layout (`relockHeight()`), and pre-promotes the navbar (`dynamic-views-navbar-animated`).
    - **iOS**: adds `dynamic-views-full-screen-mounted` on the leaf (`.view-content` `position: relative` for the whole mount: switching it on every show killed the fling's momentum), writes scroll-past-end from the native layout ahead of the lift, adopts or creates the cover and shield, activates the lift, and observes `.view-content` (see [Activation](#activation)).
 4. **Reset**: shown, no resize settling, not the hider; `rules.syncTop(scrollTop)` and a fresh run.
-5. **Listeners**: `scroll` (passive) and `touchstart` (passive) on the list; `mousedown` (capture) on `leafContent`; `resize` on the window; `touchend` (non-passive) and `drop` on the header; a `ResizeObserver` on the search row; `active-leaf-change` on the workspace.
+5. **Listeners**: `scroll` (passive) and `touchstart` (passive) on the list; `mousedown` (capture) on `leafContent`; while the system bars hold the navigation, `mousedown` on the document for the image viewer's presses; `resize` on the window; `touchend` (non-passive) and `drop` on the header; a `ResizeObserver` on the search row; `active-leaf-change` on the workspace.
 
 ### Unmount
 
@@ -463,7 +463,9 @@ Settle (2000ms still):
 
 ## Press reveal
 
-While hidden, any `mousedown` in the leaf brings the bars back: one capture-phase listener on `leafContent` calls `requestShow()`. Capture, so a press still reveals where a child stops its propagation. The press goes on to do whatever it does — open the card, open the image viewer, reveal a poster, fold a group — since nothing is prevented.
+While hidden, any `mousedown` in the leaf brings the bars back: one capture-phase listener on `leafContent` calls `requestShow()`. Capture, so a press still reveals where a child stops its propagation. The press goes on to do whatever it does — open the card, reveal a poster, fold a group — since nothing is prevented.
+
+- **The image viewer is the exception**: a press that opens it leaves the bars hidden, since the image viewer covers them at once, and its close returns to the hidden view. `isImageViewerOpenPress()` (`src/core/image-viewer.ts`) reads the opening press from the DOM: a primary press on a card's `.dynamic-views-image-embed`, with the Disable image viewer body class absent and the card not `no-valid-images`. `isImageViewerPress()` reads a press on the open image viewer, which sits outside the leaf on `body`. While the system bars hold the navigation, a bubble-phase `mousedown` listener on the document stops both kinds of press there, so Obsidian's own restore on the window never sees them; every element and document listener still gets the press. Without the stop, the native bars came back for the frames before the image viewer took them away, and a press that closed the image viewer brought every bar back (measured on Android). With Native interface off nothing outside the leaf reveals, so the close already returned to the hidden view.
 
 - **Measured, Obsidian's own**: any `mousedown` dispatched on the window or the scroller brings the bars back; a `touchstart`, a touch `pointerdown` or a `click` alone does not.
 - **A tap that stops a fling**: measured on Android, it fires no `mousedown`, so it leaves the bars hidden, in Obsidian's own Full screen and in Dynamic Views alike. Unmeasured on iOS.
@@ -921,3 +923,4 @@ Android WebView uses a single-threaded (synchronous) compositor — the impl thr
 26. **Mask captured before the system bars hide**: The controller's hide calls `mask.capture()` ahead of `systemBars.hide()`, since the navigation hide redefines the variable the split's mask reads.
 27. **System bars given back once, by what took them**: `systemBars.show()` releases exactly what the last hide took — the navigation or the status bar — and holds nothing after, so a second show, or a show with nothing held, calls neither restore.
 28. **No native bars over hidden bars**: While the system bars hold Obsidian's navigation, the `navigationObserver` turns Obsidian's own removal of `is-hidden-nav` into a full show; a show, a leave without layout and unmount disconnect it.
+29. **The image viewer reveals nothing**: A press `isImageViewerOpenPress()` accepts never calls `requestShow()`. While the system bars hold the navigation, it and every press on the open image viewer stop at the document, short of Obsidian's window restore; the document listener comes and goes with the `navigationObserver`.

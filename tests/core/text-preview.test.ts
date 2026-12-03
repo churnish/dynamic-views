@@ -3,7 +3,9 @@ import {
   sanitizeForTextPreview,
   loadNoteContentPreview,
 } from '../../src/core/text-preview';
+import { LOAD_SLICE_MS } from '../../src/utils/load-slice';
 import { App, TFile } from 'obsidian';
+import { flushMicrotasks } from '../helpers/async';
 
 describe('preview', () => {
   describe('sanitizeForTextPreview', () => {
@@ -285,10 +287,10 @@ Content here`;
       expect(result).toBe('Image: shown');
     });
 
-    it('should keep wikilink text with heading reference', () => {
+    it('should show a wikilink heading reference as Reading view does', () => {
       const input = 'See [[Note#Heading]] for details';
       const result = sanitizeForTextPreview(input);
-      expect(result).toBe('See Note#Heading for details');
+      expect(result).toBe('See Note > Heading for details');
     });
 
     it('should keep wikilink alias with heading reference', () => {
@@ -419,15 +421,28 @@ More content`;
       expect(result).toBe('Cancelled');
     });
 
-    it('should strip checklist items with no trailing text', () => {
-      expect(sanitizeForTextPreview('- [ ]')).toBe('');
-      expect(sanitizeForTextPreview('- [x]')).toBe('');
-      expect(sanitizeForTextPreview('- [-]')).toBe('');
-      expect(sanitizeForTextPreview('  - [ ]')).toBe('');
-      expect(sanitizeForTextPreview('1. [ ]')).toBe('1.');
-      expect(sanitizeForTextPreview('2) [x]')).toBe('2)');
+    // A checkbox with nothing after it, not even a space, is text, as Reading view shows it
+    it('should keep a checkbox with nothing after it', () => {
+      expect(sanitizeForTextPreview('- [ ]')).toBe('[ ]');
+      expect(sanitizeForTextPreview('- [x]')).toBe('[x]');
+      expect(sanitizeForTextPreview('- [-]')).toBe('[-]');
+      expect(sanitizeForTextPreview('  - [ ]')).toBe('[ ]');
+      expect(sanitizeForTextPreview('* [ ]')).toBe('[ ]');
+      expect(sanitizeForTextPreview('1. [ ]')).toBe('1. [ ]');
+      expect(sanitizeForTextPreview('2) [x]')).toBe('2) [x]');
+      expect(sanitizeForTextPreview('- [ ]\n- b')).toBe('[ ] b');
+      expect(sanitizeForTextPreview('- [ ]\n  text')).toBe('[ ] text');
       expect(sanitizeForTextPreview('[ ]')).toBe('');
       expect(sanitizeForTextPreview('[x]')).toBe('');
+    });
+
+    // The note's last line keeps its trailing space or tab, so the task stays empty
+    it('should strip empty tasks', () => {
+      expect(sanitizeForTextPreview('- [ ] ')).toBe('');
+      expect(sanitizeForTextPreview('- [ ]\t')).toBe('');
+      expect(sanitizeForTextPreview('- [x] \n\n')).toBe('');
+      expect(sanitizeForTextPreview('- [ ] \r\n')).toBe('');
+      expect(sanitizeForTextPreview('1. [ ] ')).toBe('1.');
     });
 
     it('should not strip single-char bracket expressions in prose', () => {
@@ -450,10 +465,12 @@ More content`;
     });
 
     it('should strip checklist items with no text followed by other content', () => {
-      const input = `- [ ]
-Some other content`;
-      const result = sanitizeForTextPreview(input);
-      expect(result).toBe('Some other content');
+      expect(sanitizeForTextPreview('- [ ] \nSome other content')).toBe(
+        'Some other content'
+      );
+      expect(sanitizeForTextPreview('- [ ]\nSome other content')).toBe(
+        '[ ] Some other content'
+      );
     });
 
     it('should treat [x](url) as link, not checkbox', () => {
@@ -480,14 +497,45 @@ Some other content`;
 
     it('should strip blockquote markers with varied indentation in lists', () => {
       const input = `-   >indented
--     > more indented
+-    > more indented
 - [ ]   >checkbox indented`;
       const result = sanitizeForTextPreview(input);
       expect(result).toBe('indented more indented checkbox indented');
     });
 
+    // A run of `=` or `-` under a paragraph of one line makes it a heading, dropped as a `#` heading is
+    it.each<[string, string]>([
+      ['Title\n===\nbody', 'body'],
+      ['Title\n---\nbody', 'body'],
+      ['a\n=\nb', 'b'],
+      ['a\n-\nb', 'b'],
+      ['*a*\n===\nb', 'b'],
+      ['> a\n===\nc', 'c'],
+      ['> a\n> ---\nb', 'b'],
+      ['- a\n===\nc', 'c'],
+      ['- a\n  --\nb', 'b'],
+      ['1. a\n   ==\nb', '1. b'],
+      ['1. a\n  ==\nb', '1. b'],
+      ['a\n===\n===\nb', '=== b'],
+      ['a\n===\nb\n---\nc', 'c'],
+      // Not under a paragraph of one line, past its text's column, followed by a space, or a lazy `---` or `-`
+      ['a\nb\n===\nc', 'a b === c'],
+      ['a\nb\n--\nc', 'a b -- c'],
+      ['a\n\n===\nb', 'a === b'],
+      ['a\n   ==\nb', 'a == b'],
+      ['a\n\t==\nb', 'a == b'],
+      ['- a\n   ==\nb', 'a == b'],
+      ['a\n== \nb', 'a == b'],
+      ['a\n== x\nb', 'a == x b'],
+      ['> a\n---\nc', 'a c'],
+      ['> a\n-\nc', 'a c'],
+    ])('should drop the setext heading in %j', (input, expected) => {
+      expect(sanitizeForTextPreview(input, 'never')).toBe(expected);
+    });
+
     it('should strip horizontal rules', () => {
       const input = `Text before
+
 ---
 Text after`;
       const result = sanitizeForTextPreview(input);
@@ -506,7 +554,9 @@ Text after`;
     });
 
     it('should strip tables', () => {
+      // A table does not interrupt a paragraph, so a blank line comes before it
       const input = `Before table
+
 | Col1 | Col2 |
 | ---- | ---- |
 | A | B |
@@ -772,12 +822,12 @@ More content`;
       );
     });
 
-    it('should treat degenerate empty HTML comments as closed', () => {
+    it('should show degenerate inline HTML comments as text, cutting only the empty comment', () => {
       expect(sanitizeForTextPreview('Alpha <!--> Beta gamma')).toBe(
-        'Alpha Beta gamma'
+        'Alpha <!--> Beta gamma'
       );
       expect(sanitizeForTextPreview('Alpha <!---> Beta gamma')).toBe(
-        'Alpha Beta gamma'
+        'Alpha <!---> Beta gamma'
       );
       expect(sanitizeForTextPreview('Alpha <!----> Beta gamma')).toBe(
         'Alpha Beta gamma'
@@ -1015,6 +1065,17 @@ Third line`;
       expect(result).toBe('Second line Third line');
     });
 
+    // The dropped heading is the first line, so the line under it stays
+    it.each(['# Title\nbody\nmore', 'Title\n===\nbody\nmore'])(
+      'should count the heading opening %j as its first line',
+      (input) => {
+        expect(sanitizeForTextPreview(input, 'always')).toBe('body more');
+        expect(sanitizeForTextPreview(input, 'ifMatchesTitle', 'body')).toBe(
+          'body more'
+        );
+      }
+    );
+
     it('should omit first line when it matches filename (ifMatchesTitle)', () => {
       const input = `My File
 Content here`;
@@ -1077,12 +1138,79 @@ Content here`;
       ['![[img.png]]\nline2\nline3', 'line2 line3'],
       ['> [!note] T\n> body\n\nnext', 'body next'],
       ['- ![[img.png]]\nTitle\nbody', 'Title body'],
+      ['a | b\n- | -\nTitle\nbody', 'Title body'],
     ])(
       'should count a first line that strips to nothing in %j',
       (input, expected) => {
         expect(sanitizeForTextPreview(input, 'always')).toBe(expected);
       }
     );
+
+    it.each([
+      ['<div>\nTitle\n</div>\n\nbody', 'body'],
+      ['<div align="center">\n\nTitle\n\n</div>\n\nbody', 'body'],
+      ['<span>\nTitle\n</span>\n\nbody', 'body'],
+      ['<div><span>\nTitle\n</span></div>\n\nbody', 'body'],
+      ['<br>\nTitle\nbody', 'body'],
+      ['> <div>\n> Title\n> </div>\n\nbody', 'body'],
+      [
+        '<details>\n<summary>Title</summary>\nhidden\n</details>\n\nbody',
+        'body',
+      ],
+      ['<audio>\n\nTitle\nbody', 'body'],
+      ['<audio src="a.mp3"></audio>\nTitle\nbody', 'body'],
+      ['<audio data-controls>\n\nTitle\nbody', 'body'],
+      ['<audio title="no controls">\n\nTitle\nbody', 'body'],
+      ['<noscript>\nTitle\n</noscript>\n\nbody', 'body'],
+    ])(
+      'should not count a line of tags that draw nothing, opening %j, as the first line',
+      (input, expected) => {
+        expect(sanitizeForTextPreview(input, 'always')).toBe(expected);
+      }
+    );
+
+    it.each([
+      ['<img src="banner.png">\nTitle\nbody', 'Title body'],
+      ['<hr>\nTitle\nbody', 'Title body'],
+      ['<video src="clip.mp4"></video>\nTitle\nbody', 'Title body'],
+      [
+        '<iframe src="https://example.com"></iframe>\nTitle\nbody',
+        'Title body',
+      ],
+      ['<div>\n<img src="banner.png">\nTitle\n</div>\n\nbody', 'Title body'],
+      ['<canvas>\n\nTitle\nbody', 'Title body'],
+      ['<canvas></canvas>\nTitle\nbody', 'Title body'],
+    ])(
+      'should count a line of tags that draws something, opening %j, as the first line',
+      (input, expected) => {
+        expect(sanitizeForTextPreview(input, 'always')).toBe(expected);
+      }
+    );
+
+    it('should count an `<audio>` line as the first line only when it has `controls`, which draw a player', () => {
+      expect(sanitizeForTextPreview('<audio>\n\nTitle\nbody', 'always')).toBe(
+        'body'
+      );
+      expect(
+        sanitizeForTextPreview('<audio controls>\n\nTitle\nbody', 'always')
+      ).toBe('Title body');
+      expect(
+        sanitizeForTextPreview(
+          '<audio controls="" src="a.mp3"></audio>\nTitle\nbody',
+          'always'
+        )
+      ).toBe('Title body');
+    });
+
+    it('should compare the first text after a line of tags with the title', () => {
+      expect(
+        sanitizeForTextPreview(
+          '<div>\nMy Note\n</div>\n\nbody',
+          'ifMatchesTitle',
+          'My Note'
+        )
+      ).toBe('body');
+    });
 
     it('should compare the first line after a stripped heading with the title', () => {
       expect(
@@ -1257,6 +1385,17 @@ Tail text.`;
           '1. item 2. next',
         ],
         ['- item\n  > quote\n\n    continuation', 'item quote continuation'],
+        // A quote opened up to 3 columns past the item's text offset, a tab included
+        ['- item\n\t> quote', 'item quote'],
+        ['- a\n    > q', 'a q'],
+        ['- a\n\n    > q', 'a q'],
+        ['1. a\n    > q', '1. a q'],
+        ['- a\n     > q', 'a q'],
+        ['10. a\n       > q', '10. a q'],
+        ['- a\n    > q\n    > r', 'a q r'],
+        ['- a\n  - b\n      > q', 'a b q'],
+        // Past that, the `>` is paragraph text
+        ['- a\n      > q', 'a > q'],
         ['- item\n> q\n\n    X\nAFTER', 'item q X AFTER'],
         ['- item\n> ```\n> code\n> ```\nAFTER', 'item AFTER'],
         ['- item\n> %%\n> hidden\n> %%\nAFTER', 'item AFTER'],
@@ -1373,7 +1512,8 @@ Tail text.`;
         ['%%\n\n    indented %%\n\nAFTER', 'AFTER'],
         ['> %%\n> ```\n> %%\n> AFTER', 'AFTER'],
         ['$$\n%%\n$$\nAFTER', 'AFTER'],
-        ['<!-- a --> <!--\nhidden\n-->\nAFTER', 'AFTER'],
+        // The text after a comment's closer is raw HTML, where an unclosed `<!--` runs only to the end of that line
+        ['<!-- a --> <!--\nhidden\n-->\nAFTER', 'hidden --> AFTER'],
         // Inline comments; the heading pattern drops the heading line `H <!-- x`
         ['# H <!-- x\ny --> b', 'y --> b'],
         ['para <!-- x\nhidden\n--> tail\nAFTER', 'para tail AFTER'],
@@ -1405,8 +1545,27 @@ Tail text.`;
         ['a $x\n> q y$ b', 'a $x q y$ b'],
         ['> a $x\n>\n> y$ b', 'a $x y$ b'],
         ['- a $x\n\t- b y$ c', 'a $x b y$ c'],
-        // No pattern strips a setext underline, which Obsidian renders as a heading rule
-        ['a $x\n=====\ny$ b', 'a $x ===== y$ b'],
+        // The setext heading `a $x` is dropped as a `#` heading is
+        ['a $x\n=====\ny$ b', 'y$ b'],
+        // Under a paragraph of two lines a run of `=` or `-` is text, which math, a comment, a block ID or a hard break reads past
+        ['a $x\nb\n===\nc$ d', 'a d'],
+        ['a $x\nb\n--\nc$ d', 'a d'],
+        ['a\nb $x\n===\nc$ d', 'a b d'],
+        ['> a $x\n> b\n> ===\n> c$ d', 'a d'],
+        ['- a $x\n  b\n  ===\n  c$ d', 'a d'],
+        ['x\n===\na $b\n===\nc$ d', 'c$ d'],
+        ['a <!-- x\nb\n===\n--> c', 'a c'],
+        ['a <!-- x\n===\n--> c', '--> c'],
+        // A fence, math block, block comment or indented code block directly above is no line of the paragraph
+        ['```\nc\n```\na <!-- x\n===\n-->\nb', '--> b'],
+        ['$$\nm\n$$\na <!-- x\n===\n-->\nb', '--> b'],
+        ['%%\nc\n%%\na <!-- x\n===\n-->\nb', '--> b'],
+        ['<!--\nc\n-->\na <!-- x\n===\n-->\nb', '--> b'],
+        ['    code\na <!-- x\n===\n-->\nb', '--> b'],
+        ['```\nc\n```\na <video>x\n===\n</video>\nb', 'b'],
+        ['a\nb ^abc\n===', 'a b ^abc ==='],
+        ['a\nb\\\n===', 'a b ==='],
+        ['a ^abc\nb', 'a ^abc b'],
         ['a $x\n<span>y</span>$ b', 'a b'],
         // The callout title pattern drops the title line
         [
@@ -1447,6 +1606,16 @@ Tail text.`;
         ['a \\\\%%b%% c', 'a \\ c'],
         ['a %% x \\%% y %% b', 'a y %% b'],
         ['a <!-- x \\--> y --> b', 'a y --> b'],
+        // An inline comment closes at its first `--`, and only when a `>` follows; `<!-->` and `<!--->` are text
+        ['a <!-- x -- y --> b', 'a <!-- x -- y --> b'],
+        ['a <!--> b', 'a <!--> b'],
+        ['a <!---> b', 'a <!---> b'],
+        ['a <!----> b', 'a b'],
+        ['a <!--x---> b', 'a <!--x---> b'],
+        ['- a <!-- x -- y --> b', 'a <!-- x -- y --> b'],
+        // A comment opening a line is an HTML block, which reads the browser's comment rules instead
+        ['<!-- x -- y --> b\nc', 'b c'],
+        ['<!--> x\nb', 'x b'],
         ['a \\`%%b%% c`', 'a ` c`'],
         // Inline code spans
         ['``a`b`` **c**', 'a`b c'],
@@ -1535,12 +1704,901 @@ Tail text.`;
         // A tab-only line where no paragraph is open
         ['para\n\n\t\n    X\n\nAFTER', 'para AFTER'],
         ['\t\n    X\nAFTER', 'AFTER'],
+        // HTML elements whose content Reading view hides: a closed `<details>` shows only its first `<summary>`, and an element with no end tag ends with its block
+        ['a <details><summary>S</summary>x</details> b', 'a S b'],
+        ['a <details>x</details> b', 'a b'],
+        ['a <DETAILS>x</DETAILS> b', 'a b'],
+        [
+          '<details>\n<summary>S</summary>\nbody\n</details>\n\nAFTER',
+          'S AFTER',
+        ],
+        [
+          '<details>\n<summary>S</summary>\n\nbody\n\n</details>\n\nAFTER',
+          'S body AFTER',
+        ],
+        ['<details open>\n<summary>S</summary>\nbody\n</details>', 'S body'],
+        ['<details>\nbody\n</details>', ''],
+        [
+          '<details><summary>A</summary><details open><summary>B</summary>c</details>after</details> z',
+          'A z',
+        ],
+        ['<details>x<summary>S</summary>y</details> z', 'S z'],
+        [
+          '<details><summary>S1</summary><summary>S2</summary>y</details> z',
+          'S1 z',
+        ],
+        [
+          '<details>\n<summary>S</summary>\n- one\n- two\n</details>\n\nAFTER',
+          'S AFTER',
+        ],
+        ['<details>\n<summary>S</summary>\n%% c %%\nbody\n</details>', 'S'],
+        ['a <details data-x="open">x</details> b', 'a b'],
+        ['a <details class=" open">x</details> b', 'a b'],
+        ['a <details/> b', 'a'],
+        ['a <detailsx>x</detailsx> b', 'a x b'],
+        ['a `<details>` b', 'a <details> b'],
+        ['a \\<details>x</details> b', 'a <details>x b'],
+        ['a <details>x \\</details> y</details> z', 'a z'],
+        ['a <details>`</details>` c</details> d', 'a d'],
+        [
+          '- item <details><summary>S</summary>x</details> tail\n- next',
+          'item S tail next',
+        ],
+        [
+          '> <details>\n> <summary>S</summary>\n> body\n> </details>\n\nAFTER',
+          'S AFTER',
+        ],
+        ['a <details>x b\nline2\n\nNEXT', 'a NEXT'],
+        ['<details>\nx\n# H\nmore\n\nNEXT', 'NEXT'],
+        ['- a <details>x\n- b\n\nNEXT', 'a b NEXT'],
+        ['> a <details>x\n> b\n\nNEXT', 'a NEXT'],
+        ['a <details>x\n```\ncode\n```\nb', 'a b'],
+        ['a <details>x\n<div>\ny\n\nNEXT', 'a y NEXT'],
+        ['a <dialog>x</dialog> b', 'a b'],
+        ['a <dialog open>x</dialog> b', 'a x b'],
+        ['a <dialog data-open>x</dialog> b', 'a b'],
+        ['<dialog>\nbody\n</dialog>\n\nAFTER', 'AFTER'],
+        ['a <dialog>x b\n\nNEXT', 'a NEXT'],
+        ['a <title><b>x</b></title> b', 'a b'],
+        ['<title>\nbody\n</title>\n\nAFTER', 'AFTER'],
+        ['a <title>x</TITLE> y', 'a y'],
+        ['a <title>x</title y> z', 'a'],
+        ['a <title>x <!-- c --> y</title> b', 'a b'],
+        ['<title>\nx\n\nbody\n\n</title>', 'body'],
+        ['a <iframe>x <b>y</b></iframe> b', 'a b'],
+        ['a <iframe>x</iframe > z', 'a z'],
+        ['a <iframe src="https://example.com"> b\n\nNEXT', 'a NEXT'],
+        ['<iframe>\nbody\n</iframe>\n\nAFTER', 'AFTER'],
+        ['a <noframes>x</noframes> b', 'a b'],
+        ['<noframes>\nbody\n</noframes>\n\nAFTER', 'AFTER'],
+        // Reading view renders each top-level block on its own, so an element never runs past its block: the blocks after it show
+        [
+          'Before\n\n<details><summary>Sum</summary>\n\nHidden body\n\n</details>\n\nAfter',
+          'Before Sum Hidden body After',
+        ],
+        [
+          '<details><summary>S</summary>\n\n- item1\n- item2\n\n</details>\n\nAFTER',
+          'S item1 item2 AFTER',
+        ],
+        // The heading pattern drops the heading line `Heading`
+        [
+          '<details><summary>S</summary>\n\n# Heading\n\n</details>\n\nAFTER',
+          'S AFTER',
+        ],
+        [
+          '<details><summary>S</summary>\n\n```\ncode\n```\n\nP2\n\n</details>\n\nAFTER',
+          'S P2 AFTER',
+        ],
+        [
+          '<details><summary>S</summary>\n\n$$\nm\n$$\n\nP2\n\n</details>\n\nAFTER',
+          'S P2 AFTER',
+        ],
+        [
+          '<details><summary>S</summary>\n\nP1 </details>\n\nAFTER',
+          'S P1 AFTER',
+        ],
+        [
+          '<details><summary>S</summary>\n\nP1\nP2</details>\n\nAFTER',
+          'S P1 P2 AFTER',
+        ],
+        [
+          '<details><summary>S</summary>\n\nP1\n</details>\nP2\n\nAFTER',
+          'S P1 P2 AFTER',
+        ],
+        ['<details><summary>S</summary>\n\nP1\n\nP2', 'S P1 P2'],
+        [
+          '<details><summary>S</summary>\n\n<details><summary>T</summary>\n\nP1\n\n</details>\n\nP2\n\n</details>\n\nAFTER',
+          'S T P1 P2 AFTER',
+        ],
+        [
+          '<details open><summary>S</summary>\n\nP1\n\n</details>\n\nAFTER',
+          'S P1 AFTER',
+        ],
+        [
+          '<details open><summary>S</summary>\n\n<details><summary>T</summary>\n\nP1\n\n</details>\n\nP2\n\n</details>\n\nAFTER',
+          'S T P1 P2 AFTER',
+        ],
+        [
+          'a <details><summary>S</summary>x\n\nP1\n\n</details> c\n\nAFTER',
+          'a S P1 c AFTER',
+        ],
+        ['<dialog>\n\nP1\n\n</dialog>\n\nAFTER', 'P1 AFTER'],
+        ['<dialog open>\n\nP1\n\n</dialog>\n\nAFTER', 'P1 AFTER'],
+        ['<title>\n\nP1\n\n</title>\n\nAFTER', 'P1 AFTER'],
+        ['a <title>x\n\nP1\n\n</title> c\n\nAFTER', 'a P1 c AFTER'],
+        ['<iframe>\n\nP1\n\n</iframe>\n\nAFTER', 'P1 AFTER'],
+        ['<noframes>\n\nP1\n\n</noframes>\n\nAFTER', 'P1 AFTER'],
+        ['- a <dialog>x\n- b\n\nNEXT', 'a b NEXT'],
+        // Emphasis that leaves a list marker character at the start of a line
+        ['*-*', '-'],
+        ['*-* x', '- x'],
+        ['a\n*-*\nb', 'a - b'],
+        ['*+*', '+'],
+        ['_-_', '-'],
+        ['*- x*', '- x'],
+        ['**-**', '-'],
+        ['* a *b*', 'a b'],
+        // Two or more list markers on one line open nested items, each with any task checkbox
+        ['- - [ ] x', 'x'],
+        ['- - x', 'x'],
+        ['- - - x', 'x'],
+        ['* - + x', 'x'],
+        ['- - [x] done', 'done'],
+        ['  - - [ ] nested', 'nested'],
+        ['> - - [ ] x', 'x'],
+        ['-  -  [ ]  x', 'x'],
+        ['- -[ ] x', '-[ ] x'],
+        ['- - [ ]x', '[ ]x'],
+        ['- - [] x', '[] x'],
+        ['- [ ]x', '[ ]x'],
+        ['-[ ] x', '-[ ] x'],
+        ['- [ ] [x] y', '[x] y'],
+        ['- [ ] - [ ] x', 'x'],
+        ['- -', ''],
+        ['- * x', 'x'],
+        ['+ + x', 'x'],
+        ['- - ```\n    CODE\n    ```\n- next', 'next'],
+        ['- - $$\n    m\n    $$\n- next', 'next'],
+        ['- - %%\n    c\n    %%\n- next', 'next'],
+        ['- - <pre>\n    c\n    </pre>\n- next', 'next'],
+        ['- -\n    ```\n    code\n    ```\nAFTER', 'AFTER'],
+        ['- - x\n    cont $a\n    b$ end', 'x cont end'],
+        ['- - > q', 'q'],
+        ['- - [ ] > q', 'q'],
+        // No pattern strips ordered list markers
+        ['1. - [ ] x', '1. x'],
+        ['- 1. [ ] x', '1. x'],
+        ['1. 2. x', '1. 2. x'],
+        ['1. > q', '1. q'],
+        ['1) - x', '1) x'],
+        // A link label runs across the lines of its paragraph
+        ['x [a\nb](https://example.com) y', 'x a b y'],
+        ['x [a\nb][r] y\n\n[r]: https://example.com', 'x a b y'],
+        ['x [a\nb] y\n\n[a b]: https://example.com', 'x a b y'],
+        ['x [a\nb][] y\n\n[a b]: https://example.com', 'x a b y'],
+        ['x [a\n\nb](https://example.com) y', 'x [a b](https://example.com) y'],
+        ['> x [a\n> b](https://example.com) y', 'x a b y'],
+        [
+          '> x [a\n>\n> b](https://example.com) y',
+          'x [a b](https://example.com) y',
+        ],
+        ['x [a\n- b](https://example.com) y', 'x [a b](https://example.com) y'],
+        ['x ![a\nb](https://example.com/i.png) y', 'x y'],
+        ['x ![a\nb][r] y\n\n[r]: https://example.com/i.png', 'x y'],
+        ['x [a [b\nc] d](https://example.com) y', 'x a [b c] d y'],
+        ['- x [a\n  b](https://example.com) y', 'x a b y'],
+        ['x [a\r\nb](https://example.com) y', 'x a b y'],
+        ['x [a\nb\nc](https://example.com) y', 'x a b c y'],
+        // A raw HTML block takes its own line, so an unclosed `<!--` in it hides only to the end of the block
+        ['<pre>\n<!--\n</pre>\n\nAFTER', 'AFTER'],
+        ['<!-- a --> <!-- b\nhidden\n\nAFTER', 'hidden AFTER'],
+        ['<pre>x</pre> <!-- b\nhidden\n\nAFTER', 'hidden AFTER'],
+        ['<div>\n<!-- x\n\nAFTER\n\nMORE', 'AFTER MORE'],
+        ['%%\nx\n%% **b**\nAFTER', 'b AFTER'],
+        // A list or quote renders as one piece of HTML: an unclosed `<!--` or raw text element in it runs to the first later closer, in code included, else to the end of the whole list or quote, while a `<pre>` ends with its item
+        ['- item\n  <!--\n  hidden\n- next\n\nAFTER', 'item AFTER'],
+        [
+          '- a\n  - item\n    <!--\n    hidden\n  - next\n- outer\n\nAFTER',
+          'a item AFTER',
+        ],
+        ['> <!--\n> hidden\n\nAFTER', 'AFTER'],
+        ['> > <!--\n> > hidden\n>\n> more\n\nAFTER', 'AFTER'],
+        ['> a\n> > <!--\n> > x\n>\n> b\n\nAFTER', 'a AFTER'],
+        ['- a\n  <!--\n- b -->\n- c\n\nAFTER', 'a c AFTER'],
+        [
+          '- a\n  <!--\n  x\n- b\n\n  ```\n  -->\n  ```\n- d\n\nAFTER',
+          'a d AFTER',
+        ],
+        ['- a\n  <!--\n  x\n- b\n\n      -->\n- d\n\nAFTER', 'a d AFTER'],
+        ['- <!-- a --> <!-- b\n  hidden\n  -->\n- AFTER', 'AFTER'],
+        ['- <!-- a --> <!-- b\n  hidden\n\n  P\n- next\n\nAFTER', 'AFTER'],
+        ['- <!-- a --> <!-- b\n  ```\n  -->\n  ```\n- c\n\nAFTER', 'c AFTER'],
+        ['> <!-- a --> <!-- b\n> hidden\n> -->\n\nAFTER', 'AFTER'],
+        ['- a\n\n  <div>\n  <!-- x\n\n  P1\n- next\n\nAFTER', 'a AFTER'],
+        ['- <div>\n  <!-- x\n\n  P1 --> P2\n- next\n\nAFTER', 'P2 next AFTER'],
+        ['- a\n  <script>\n  x\n- b\n- c\n\nAFTER', 'a AFTER'],
+        ['- a\n  <script>\n  x\n- b </script> c\n- d\n\nAFTER', 'a c d AFTER'],
+        ['- a\n  <style>\n  x\n- b\n\nAFTER', 'a AFTER'],
+        ['- a\n  <textarea>\n  x\n- b\n\nAFTER', 'a AFTER'],
+        ['- a\n  <pre>\n  x\n- b\n\nAFTER', 'a b AFTER'],
+        ['- a\n  <?php\n  x\n- b\n\nAFTER', 'a b AFTER'],
+        // Inside a list or quote, a `<details>` or `<dialog>` runs across blank lines and code to its end tag or the end of its item or quote, and a raw text element to its end tag or the end of the whole list or quote
+        ['- a <title>x\n- b\n\nNEXT', 'a NEXT'],
+        ['- a <iframe>x\n- b\n\nNEXT', 'a NEXT'],
+        ['- a <noframes>x\n- b\n\nNEXT', 'a NEXT'],
+        ['- a <title>x\n\n  P1\n\nAFTER', 'a AFTER'],
+        ['- a <title>x\n- b </title> c\n- d\n\nAFTER', 'a c d AFTER'],
+        ['- a <title>x\n  ```\n  code\n  ```\n  P2\n- b\n\nAFTER', 'a AFTER'],
+        ['- a <title>x\n> q\n\nAFTER', 'a AFTER'],
+        ['- > a <title>x\n  > b\n\n  c\n- d\n\nAFTER', 'a AFTER'],
+        ['> > a <title>x\n>\n> b\n\nAFTER', 'a AFTER'],
+        ['> a <title>x\n>\n> P1\n\nAFTER', 'a AFTER'],
+        [
+          '- <details><summary>S</summary>\n\n  P1\n\n  </details>\n- next\n\nAFTER',
+          'S next AFTER',
+        ],
+        [
+          '- <details><summary>S</summary>\n\n  P1\n- next\n\nAFTER',
+          'S next AFTER',
+        ],
+        ['- a <details>x\n\n  P1\n- next\n\nAFTER', 'a next AFTER'],
+        [
+          '- <details><summary>S</summary>\n\n  P1\n\n  </details>\n\n  P2\n- next',
+          'S P2 next',
+        ],
+        ['- a <details>x\n\n  P1\n\n  </details> P2\n- next', 'a P2 next'],
+        ['- a <details>x\n  ```\n  code\n  ```\n  P2\n- b', 'a b'],
+        ['- a <details>x\n> q\n\nAFTER', 'a AFTER'],
+        [
+          '- a\n  - b <details>x\n\n    P1\n  - c\n- d\n\nAFTER',
+          'a b c d AFTER',
+        ],
+        ['- a\n  - b <details>x\n- d\n\nAFTER', 'a b d AFTER'],
+        ['- a <details>x\n  - b\n  - c\n- d\n\nAFTER', 'a d AFTER'],
+        ['> - a <details>x\n> - b\n\nAFTER', 'a b AFTER'],
+        ['- > a <details>x\n  > b\n\n  c\n- d\n\nAFTER', 'a c d AFTER'],
+        ['> > a <details>x\n>\n> b\n\nAFTER', 'a b AFTER'],
+        [
+          '> <details><summary>S</summary>\n>\n> P1\n>\n> </details>\n\nAFTER',
+          'S AFTER',
+        ],
+        ['> <details><summary>S</summary>\n>\n> P1\n\nAFTER', 'S AFTER'],
+        ['> a <details>x\n>\n> P1\n\nAFTER', 'a AFTER'],
+        ['> a <details>x\nlazy\n\nAFTER', 'a AFTER'],
+        ['- a <dialog>x\n\n  P1\n- next\n\nAFTER', 'a next AFTER'],
+        ['- a <textarea>x\n- b\n\nNEXT', 'a NEXT'],
+        ['- a <xmp>x\n- b\n\nNEXT', 'a NEXT'],
+        ['- a <noembed>x\n- b\n\nNEXT', 'a NEXT'],
+        ['- a <plaintext>x\n- b\n\nNEXT', 'a NEXT'],
+        ['- a <template>x\n- b\n\nNEXT', 'a NEXT'],
+        ['> a <textarea>x\n>\n> P1\n\nAFTER', 'a AFTER'],
+        // Script, style and the other raw text elements hide their text to their end tag or the end of their block
+        ['a <script>x</script> b', 'a b'],
+        ['a <style>x</style> b', 'a b'],
+        ['a <script>x\ny</script> b', 'a b'],
+        ['a <script>x\n\ny</script> b', 'a y b'],
+        ['a <style>x\n\ny</style> b', 'a y b'],
+        ['a <script>x b\n\nNEXT', 'a NEXT'],
+        ['a <style>x b\n\nNEXT', 'a NEXT'],
+        ['- a <script>x\n- b\n\nNEXT', 'a NEXT'],
+        ['- a <style>x\n\n  P1\n\nAFTER', 'a AFTER'],
+        ['> a <script>x\n>\n> P1\n\nAFTER', 'a AFTER'],
+        ['a <script>x</script y> z', 'a'],
+        ['a <script>`</script>` c</script> d', 'a d'],
+        ['a <SCRIPT>x</Script> b', 'a b'],
+        ['a <script src="x">x</script> b', 'a b'],
+        ['a <textarea>x</textarea> b', 'a b'],
+        ['a <textarea>x b\n\nNEXT', 'a NEXT'],
+        ['a <xmp>x</xmp> b', 'a b'],
+        ['a <noembed>x</noembed> b', 'a b'],
+        ['a <noscript>x</noscript> b', 'a b'],
+        ['a <template>x</template> b', 'a b'],
+        ['a <template>x\n\nNEXT', 'a NEXT'],
+        ['a <template><template>x</template>y</template> b', 'a b'],
+        ['a <plaintext>x b\n\nNEXT', 'a NEXT'],
+        ['a <plaintext>x</plaintext> b', 'a'],
+        ['a <select><option>x</option></select> b', 'a x b'],
+        ['a <object>x</object> b', 'a x b'],
+        // A `<video>`, `<audio>`, `<canvas>`, `<meter>`, `<progress>`, `<datalist>` or `<noscript>` hides its content, fallback text included, to its end tag, the end of its paragraph or block, or a tag that closes the paragraph
+        ['a <video>x</video> b', 'a b'],
+        [
+          'a <video src="a.mp4">Your browser does not support it</video> b',
+          'a b',
+        ],
+        [
+          'a <audio src="a.mp4" controls>Your browser does not support it.</audio> b',
+          'a b',
+        ],
+        ['a <canvas>x</canvas> b', 'a b'],
+        ['a <meter>x</meter> b', 'a b'],
+        ['a <progress>x</progress> b', 'a b'],
+        ['a <datalist>x</datalist> b', 'a b'],
+        ['a <video>x\ny</video> b\n\nNEXT', 'a b NEXT'],
+        ['a <audio>x b\nline2\n\nNEXT', 'a NEXT'],
+        ['a <canvas>x\n\nP1\n\n</canvas> c\n\nAFTER', 'a P1 c AFTER'],
+        ['a <video><source src="a.mp4"><track src="a.vtt">x</video> b', 'a b'],
+        [
+          'a <video>\n<source src="a.mp4">\nx\n</video> b\n\nNEXT',
+          'a x b NEXT',
+        ],
+        [
+          'a <audio>\n<source src="a.mp4">\nx\n</audio> b\n\nNEXT',
+          'a x b NEXT',
+        ],
+        ['a <video><video>x</video>y</video> b', 'a b'],
+        ['a <canvas>x</canvas y> z', 'a'],
+        ['a <video/> b', 'a'],
+        ['a <video>x\n```\ncode\n```\nb', 'a b'],
+        ['a <audio>`</audio>` c</audio> d', 'a d'],
+        ['a \\<canvas>x</canvas> b', 'a <canvas>x b'],
+        ['<video>\nx\n</video>\n\nAFTER', 'AFTER'],
+        [
+          '<video controls>\n  <source src="a.mp4" type="video/mp4">\n  Your browser does not support it.\n</video>\n\nAFTER',
+          'AFTER',
+        ],
+        [
+          '<audio src="a.mp4">\n<source src="a.mp4">\n<track src="a.vtt">\nx\n</audio>\n\nAFTER',
+          'AFTER',
+        ],
+        ['<canvas>x</canvas>\n\nAFTER', 'AFTER'],
+        ['<canvas>\nx\n\nAFTER', 'AFTER'],
+        ['<video>\nx\n\nP1\n\n</video>\n\nAFTER', 'P1 AFTER'],
+        ['<video>\nx\n# H\n- more\n\nNEXT', 'NEXT'],
+        ['<meter>\nx\n</meter>\n\nAFTER', 'AFTER'],
+        ['<div>\na <video>x</video> b\n</div>\n\nAFTER', 'a b AFTER'],
+        ['<span>\na <video>x\nb\n\nAFTER', 'a AFTER'],
+        ['<video>\na <noscript>x</noscript> b\n</video>\n\nAFTER', 'AFTER'],
+        // A `<noscript>` that is the first node of a top-level raw HTML block, after nothing but end tags, comments and whitespace, shows its content, a nested `<noscript>` included
+        ['<noscript>\nx\n</noscript>', 'x'],
+        ['<noscript>\nx\n</noscript> tail\nmore\n\nAFTER', 'x tail more AFTER'],
+        ['<NOSCRIPT class="c">\nx\n</noscript>\n\nAFTER', 'x AFTER'],
+        ['  <noscript>\nx\n</noscript>\n\nAFTER', 'x AFTER'],
+        ['<noscript/>\nx\n</noscript>\n\nAFTER', 'x AFTER'],
+        ['<noscript>   \nx\n</noscript>\n\nAFTER', 'x AFTER'],
+        ['<noscript>\nx\n\nAFTER', 'x AFTER'],
+        ['<noscript>\nx\n\ny\n\n</noscript>\n\nAFTER', 'x y AFTER'],
+        ['para\n\n<noscript>\nx\n</noscript>\n\nAFTER', 'para x AFTER'],
+        ['- item\n\n<noscript>\nx\n</noscript>\n\nAFTER', 'item x AFTER'],
+        ['</span>\n<noscript>\nx\n</noscript>\n\nAFTER', 'x AFTER'],
+        ['</div>\n<noscript>\nx\n</noscript>\n\nAFTER', 'x AFTER'],
+        ['</span>\n</b>\n<noscript>\nx\n</noscript>\n\nAFTER', 'x AFTER'],
+        ['</noscript>\n<noscript>\nx\n</noscript>\n\nAFTER', 'x AFTER'],
+        ['</span>\n<noscript>x</noscript> y\n\nAFTER', 'x y AFTER'],
+        ['</span>\n<!-- c -->\n<noscript>\nx\n</noscript>\n\nAFTER', 'x AFTER'],
+        ['<!-- c --> <noscript>y\nz\n\nAFTER', 'y z AFTER'],
+        ['<noscript>\n<noscript>\nx\n\nAFTER', 'x AFTER'],
+        [
+          '<noscript>\n<noscript>\nx\n</noscript>\ny\n</noscript>\n<noscript>\nz\n</noscript>\n\nAFTER',
+          'x y AFTER',
+        ],
+        [
+          '<noscript>\nx\n</noscript>\n<noscript>\ny\n</noscript>\n\nAFTER',
+          'x AFTER',
+        ],
+        [
+          '<noscript>\nx\n</noscript>\n<span>\n<noscript>\ny\n</noscript>\n\nAFTER',
+          'x AFTER',
+        ],
+        [
+          '<noscript>\nx\n</noscript>\na <noscript>z</noscript> b\n\nAFTER',
+          'x a b AFTER',
+        ],
+        [
+          '<noscript>\nx\n</noscript>\n\n</span>\ntext\n<noscript>\ny\n</noscript>\n\nAFTER',
+          'x text AFTER',
+        ],
+        [
+          '<noscript>\nx\n</noscript>\n\n- <noscript>\n  y\n  </noscript>\n\nAFTER',
+          'x AFTER',
+        ],
+        ['<noscript>\nx <video>v</video> y\n</noscript>\n\nAFTER', 'x y AFTER'],
+        [
+          '<noscript>\nx <details>d</details> y\n</noscript>\n\nAFTER',
+          'x y AFTER',
+        ],
+        ['<noscript>\n<details>\nd\n</noscript>\nz\n\nAFTER', 'AFTER'],
+        ['<noscript>\n<div>x</div>\n</noscript>\n\nAFTER', 'x AFTER'],
+        [
+          '<noscript>\nx\n<div>\ny\n</div>\nz\n</noscript>\n\nAFTER',
+          'x y z AFTER',
+        ],
+        ['<noscript>\nx <!-- c --> y\n</noscript>\n\nAFTER', 'x y AFTER'],
+        ['```\nc\n```\n<noscript>\nx\n</noscript>\n\nAFTER', 'x AFTER'],
+        // The heading pattern drops the heading line `H`
+        ['# H\n<noscript>\nx\n</noscript>\n\nAFTER', 'x AFTER'],
+        // An element in a table cell ends with its cell, so the blocks after the table show; the table pattern drops the table's rows, which Reading view shows
+        ['| a <details>x | b |\n| - | - |\n| c | d |\n\nAFTER', 'AFTER'],
+        ['| h | h2 |\n| - | - |\n| a <video>x | b |\n\nAFTER', 'AFTER'],
+        ['| a <noscript>x | b |\n| - | - |\n\nAFTER', 'AFTER'],
+        ['| a <dialog>x | b |\n| - | - |\n\nAFTER', 'AFTER'],
+        [
+          '| a <details><summary>S</summary>x | b |\n| - | - |\n\nAFTER',
+          'AFTER',
+        ],
+        ['| a <details>x \\| y | b |\n| - | - |\n\nAFTER', 'AFTER'],
+        ['| a <details>x `|` y | b |\n| - | - |\n\nAFTER', 'AFTER'],
+        ['| a <details>x | b |\n| - |\n\nAFTER', 'AFTER'],
+        ['| a <details>x | b |\n| - | - |\nAFTER', 'AFTER'],
+        [
+          '| a | b |\n| - | - |\n| c <details>x | d |\nmore\n\nNEXT',
+          'more NEXT',
+        ],
+        [
+          '| a | b |\n| - | - |\n  | c <details>x | d |\nmore\n\nNEXT',
+          'more NEXT',
+        ],
+        ['| a | b |\n|---|---|\n| c <details>x | d\nmore\n\nNEXT', 'more NEXT'],
+        ['> | a <details>x | b |\n> | - | - |\n\nAFTER', 'AFTER'],
+        ['- | a <details>x | b |\n  | - | - |\n\nAFTER', 'AFTER'],
+        ['- a\n\n| c <details>x | d |\n| - | - |\nmore\n\nNEXT', 'a more NEXT'],
+        // The heading pattern drops the heading lines `H`
+        ['# H\n| a <details>x | b |\n| - | - |\n\nAFTER', 'AFTER'],
+        ['| a <details>x | b |\n| - | - |\n# H\nmore\n\nAFTER', 'more AFTER'],
+        // Reading view shows `a`, hiding the rest of the table, and the table pattern drops its rows
+        ['| a <script>x | b |\n| - | - |\n\nAFTER', 'AFTER'],
+        // A tag that closes the paragraph closes the element inside it, while a `<table>` or an inline element does not
+        ['a <video>x <div>y</div> z</video> w', 'a y z w'],
+        ['a <audio>x </p> y</audio> z', 'a y z'],
+        ['a <canvas>x <p>y</p> z</canvas> w', 'a y z w'],
+        ['a <video>x <hr> y</video> z', 'a y z'],
+        ['a <video>x <h1>h</h1> y</video> z', 'a h y z'],
+        ['a <video>x <ul><li>l</li></ul> y</video> z', 'a l y z'],
+        ['a <video>x <blockquote>y</blockquote> z</video> w', 'a y z w'],
+        ['a <video>x <section>y</section> z</video> w', 'a y z w'],
+        ['a <video>x <details>d</details> y</video> z', 'a y z'],
+        ['a <video>x <dialog>y</dialog> z</video> w', 'a z w'],
+        ['a <video>x <xmp>y</xmp> z</video> w', 'a z w'],
+        ['a <video>x <plaintext>y</plaintext> z</video> w', 'a'],
+        ['a <video>x <div class="c">y</div> z</video> w', 'a y z w'],
+        ['a <video>x <DIV>y</DIV> z</video> w', 'a y z w'],
+        ['a <video>x <div/> z</video> w', 'a z w'],
+        ['a <video>x <div\nclass="c">y</div> z</video> w', 'a y z w'],
+        ['a <video>x <video>y <div>z</div> u</video> v</video> w', 'a z u v w'],
+        ['a <meter>x <div>y</div> z</meter> w', 'a y z w'],
+        ['a <noscript>x <div>y</div> z</noscript> w', 'a y z w'],
+        ['a <noscript>x </p> y</noscript> z', 'a y z'],
+        ['a <video>x <table><tr><td>t</td></tr></table> y</video> z', 'a z'],
+        ['a <video>x <span>s</span> y</video> z', 'a z'],
+        ['a <video>x <br> y</video> z', 'a z'],
+        ['a <video>x </div> y</video> z', 'a z'],
+        ['a <video>x <divx>y</divx> z</video> w', 'a w'],
+        ['a <video>x \\<div>y</div> z</video> w', 'a w'],
+        ['a <video>x `<div>` z</video> w', 'a w'],
+        ['a <video>x <!-- <div> --> z</video> w', 'a w'],
+        ['a <video>x %%<div>%% z</video> w', 'a w'],
+        // In a quote or a loose list's item the paragraph's end closes the element, and in a tight list's item only the item's end
+        ['- a <video>x</video> b\n- c', 'a b c'],
+        ['- a <video>x\n- b\n\nNEXT', 'a b NEXT'],
+        ['- a <audio>x\n  - b\n  - c\n- d\n\nAFTER', 'a d AFTER'],
+        ['- a <canvas>x\n- b </canvas> c\n- d', 'a b c d'],
+        ['- a <video>x\n  ```\n  code\n  ```\n  P2\n- b', 'a b'],
+        ['- a\n  - b <video>x\n- d\n\nAFTER', 'a b d AFTER'],
+        ['- <video>\n  x\n  </video>\n- next', 'next'],
+        ['- a <video>x <div>y</div> z</video> w\n- c', 'a w c'],
+        ['- a <video>x <div>y</div> z</video> w\n\nAFTER', 'a w AFTER'],
+        ['- a\n  - b <video>x <div>y</div> z</video> w\n\n- c', 'a b w c'],
+        ['- a <progress>x\n- b\n\nNEXT', 'a b NEXT'],
+        ['- a <datalist>x\n  - b\n- c\n\nAFTER', 'a c AFTER'],
+        ['- a <noscript>x\n- b\n\nNEXT', 'a b NEXT'],
+        ['- a <video>x\n\n  P1\n- next\n\nAFTER', 'a P1 next AFTER'],
+        ['- a <audio>x\n\n  P1\n\n  </audio> P2\n- next', 'a P1 P2 next'],
+        ['- a <canvas>x\n\n- b\n\nAFTER', 'a b AFTER'],
+        ['- a <video>x\n\n  P1\n\n- b\n\nAFTER', 'a P1 b AFTER'],
+        [
+          '- a <video>x\n\n  P1\n- next <video>y\n\n  P2\n\nAFTER',
+          'a P1 next P2 AFTER',
+        ],
+        ['- a <video>x <div>y</div> z</video> w\n\n- c', 'a y z w c'],
+        ['- a <meter>x\n\n  P1\n- next\n\nAFTER', 'a P1 next AFTER'],
+        ['- a <noscript>x\n\n  P1\n- next\n\nAFTER', 'a P1 next AFTER'],
+        ['> - a <video>x\n>\n> - b\n\nAFTER', 'a b AFTER'],
+        ['> - a <video>x\n> - b\n\nAFTER', 'a b AFTER'],
+        ['> a <video>x</video> b', 'a b'],
+        ['> a <video>x\n> b\n\nNEXT', 'a NEXT'],
+        ['> a <audio>x\n>\n> P1\n\nAFTER', 'a P1 AFTER'],
+        ['> a <canvas>x\nlazy\n\nAFTER', 'a AFTER'],
+        ['> > a <video>x\n>\n> b\n\nAFTER', 'a b AFTER'],
+        ['- > a <video>x\n  > b\n\n  c\n- d\n\nAFTER', 'a c d AFTER'],
+        ['> a <video>x\n> - b\n\nAFTER', 'a b AFTER'],
+        ['> a <video>x <div>y</div> z</video> w', 'a y z w'],
+        ['> a <noscript>x\n>\n> P1\n\nAFTER', 'a P1 AFTER'],
+        ['> a <datalist>x\n> b\n\nNEXT', 'a NEXT'],
+        // An `<rp>` hides its text as an element that sits inside a paragraph does, and inside a `<ruby>` ends at the next annotation's open tag or the ruby's end too
+        ['a <ruby>漢<rp>(</rp><rt>kan</rt><rp>)</rp></ruby> b', 'a 漢kan b'],
+        [
+          'a <ruby>漢<rp>(</rp><rt>kan</rt><rp>)</rp>字<rp>(</rp><rt>ji</rt><rp>)</rp></ruby> b',
+          'a 漢kan字ji b',
+        ],
+        ['a <ruby>漢<rp>(<rt>kan<rp>)</ruby> b', 'a 漢kan b'],
+        ['a <ruby>b<rp>x <rt>y</rt> z</ruby> w', 'a by z w'],
+        ['a <ruby>b<rp>x <rp>y</rp> z</ruby> w', 'a b z w'],
+        ['a <ruby>b<rp>x <rb>y</rb> z</ruby> w', 'a by z w'],
+        ['a <ruby>b<rp>x <rtc>y</rtc> z</ruby> w', 'a by z w'],
+        ['a <ruby>b<rp>x</ruby> c</rp> d', 'a b c d'],
+        ['a <rp>x</rp> b', 'a b'],
+        ['a <rp>x <rt>y</rt> z</rp> w', 'a w'],
+        ['a <rp>x <rp>y</rp> z</rp> w', 'a w'],
+        ['a <rp>x</ruby> y</rp> z', 'a z'],
+        ['a <ruby>b</ruby> <rp>x <rt>y</rt> z</rp> w', 'a b w'],
+        ['a <rp>x <span>s</span> y</rp> z', 'a z'],
+        ['a <rp>x\nb\n\nNEXT', 'a NEXT'],
+        ['a <rp>x <div>y</div> z</rp> w', 'a y z w'],
+        ['<rp>\nx\n</rp>\n\nAFTER', 'AFTER'],
+        ['- a <rp>x\n- b\n\nNEXT', 'a b NEXT'],
+        // Tags of elements laid out on lines of their own keep the text on either side apart
+        ['<div>a</div><div>b</div>', 'a b'],
+        ['x <div>a</div><div>b</div> y', 'x a b y'],
+        ['<div>a</div>b', 'a b'],
+        ['a<div></div>b', 'a b'],
+        ['a<div/>b', 'a b'],
+        ['x<div>a', 'x a'],
+        ['x <DIV>a</DIV> y', 'x a y'],
+        ['x <div\nclass="c">a</div> y', 'x a y'],
+        ['a<span><div>b</div></span>c', 'a b c'],
+        ['a<br>b', 'a b'],
+        ['a</br>b', 'a b'],
+        ['<p>a</p><p>b</p>', 'a b'],
+        ['a</p>b', 'a b'],
+        ['a<p/>b', 'a b'],
+        ['x <h1>a</h1>b', 'x a b'],
+        ['x <hr>b', 'x b'],
+        ['a<hr/>b', 'a b'],
+        ['a</hr>b', 'ab'],
+        ['x <li>a</li><li>b</li> y', 'x a b y'],
+        ['x<ul><li>a</li><li>b</li></ul>y', 'x a b y'],
+        ['<table><tr><td>a</td><td>b</td></tr></table>', 'a b'],
+        ['x<table><tr><td>a</td></tr><tr><td>b</td></tr></table>y', 'x a b y'],
+        ['x<details open>a</details>y', 'x a y'],
+        ['x<details open><summary>s</summary>a</details>y', 'x s a y'],
+        ['a<dialog open>b</dialog>c', 'a b c'],
+        ['a<span>b</span>c', 'abc'],
+        ['x <b>a</b><i>b</i> y', 'x ab y'],
+        ['a<img src="x.png">b', 'ab'],
+        // Inline math in a link's text or in brackets holding no bracket closes only before their `]`
+        ['x [a $m$](https://example.com) y', 'x a y'],
+        ['x [a $m](https://example.com) y$ z', 'x a $m y$ z'],
+        ['x [a $b$ c](https://example.com) y', 'x a c y'],
+        ['x [a $b](https://example.com) $c$ y', 'x a $b y'],
+        ['x [a\n$b$](https://example.com) y', 'x a y'],
+        ['x [a [n $b$] c](https://example.com) y', 'x a [n ] c y'],
+        ['x [a [c] $b$](https://example.com) f', 'x a [c] f'],
+        ['x [a $b [c] d](https://example.com) e$ y', 'x a $b [c] d e$ y'],
+        ['x [a [n $b] c](https://example.com) d$ y', 'x a [n $b] c d$ y'],
+        ['x [a [c] $b](https://example.com) e$ f', 'x a [c] $b e$ f'],
+        ['x [a `$b` c](https://example.com) d$ y', 'x a $b c d$ y'],
+        ['x [a $b$][r] y\n\n[r]: https://example.com', 'x a y'],
+        ['x [a $b][r] c$ y\n\n[r]: https://example.com', 'x a $b c$ y'],
+        ['x ![a $b$](https://example.com/i.png) y', 'x y'],
+        ['x [[n|a $m$]] y', 'x a $m$ y'],
+        ['x [[a $b]] c$ y', 'x a $b c$ y'],
+        ['x $a [b$](https://example.com) y', 'x ](https://example.com) y'],
+        ['x $a [b](https://example.com) c$ y', 'x y'],
+        ['x [a $b c$ y', 'x [a y'],
+        ['x [a $b] c$ y', 'x [a $b] c$ y'],
+        ['x [a $b c] d$ y', 'x [a $b c] d$ y'],
+        ['x [a $b\nc] d$ y', 'x [a $b c] d$ y'],
+        ['x [a $b$ c] d$ y', 'x [a c] d$ y'],
+        ['x [a $b]$ y', 'x [a $b]$ y'],
+        ['x [$b] c$ y', 'x [$b] c$ y'],
+        ['x [a $b] [c] d$ y', 'x [a $b] [c] d$ y'],
+        ['x [a $b](u v) c$ y', 'x [a $b](u v) c$ y'],
+        ['x [a $b$](u v) y', 'x [a ](u v) y'],
+        ['x $a] b$ y', 'x y'],
+        ['x [a] $b] c$ y', 'x [a] y'],
+        ['x [] $b] c$ y', 'x [] y'],
+        ['x [a $b [c] d] e$ f', 'x [a f'],
+        ['x [a $b [c] d$ e] f', 'x [a e] f'],
+        ['x [a [c] $b] e$ f', 'x [a [c] f'],
+        ['x [^a $b] c$ y', 'x [^a y'],
+        ['x \\[a $b] c$ y', 'x [a y'],
+        ['x [a \\$b] c$ y', 'x [a $b] c$ y'],
+        ['x [a\\] $b] c$ y', 'x [a] $b] c$ y'],
+        // A tag in a link's text or a wikilink's alias shows as written; a wikilink's heading path shows its parts joined by `>`
+        ['x [a #tag](https://example.com) y', 'x a #tag y'],
+        ['x [#tag](https://example.com) y', 'x #tag y'],
+        ['x [a\n#tag](https://example.com) y', 'x a #tag y'],
+        ['x [a [#t] b](https://example.com) y', 'x a [#t] b y'],
+        ['x [a ==b== #t **c**](https://example.com) y', 'x a b #t c y'],
+        ['x ![a #tag](https://example.com/i.png) y', 'x y'],
+        ['x [[n|a #tag]] y', 'x a #tag y'],
+        ['x [[n|#tag]] y', 'x #tag y'],
+        ['x [a #tag][r] y\n\n[r]: https://example.com', 'x a #tag y'],
+        ['x [a #tag] y\n\n[a #tag]: https://example.com', 'x a #tag y'],
+        ['x [[a #tag]] y', 'x a > tag y'],
+        ['x [[note#heading]] y', 'x note > heading y'],
+        ['x [[#heading]] y', 'x heading y'],
+        ['x [[note#^id]] y', 'x note > ^id y'],
+        ['x [[a#b#c]] y', 'x a > b > c y'],
+        ['x [[a#b|c]] y', 'x c y'],
+        // An escaped pipe that is a wikilink's first separates its alias as a plain one does, in a table cell or out of one
+        ['x [[note\\|alias]] y', 'x alias y'],
+        ['x [[note#h\\|alias]] y', 'x alias y'],
+        ['x [[a\\|b|c]] y', 'x b|c y'],
+        ['x [[a\\\\|b]] y', 'x b y'],
+        ['x ![[a.png\\|100]] y', 'x y'],
+        ['x `[[a\\|b]]` y', 'x [[a\\|b]] y'],
+        ['x [[ a # b ]] y', 'x a > b y'],
+        ['x [[a#]] y', 'x a y'],
+        // A wikilink's text shows as written: no escape, emphasis, code, math, tag or character reference in it is read
+        ['[[a*b*]]', 'a*b*'],
+        ['[[a|*b* `c` \\x]]', '*b* `c` \\x'],
+        ['[[a|b\\|c]]', 'b\\|c'],
+        ['[[a|b\\|c\\|d]]', 'b\\|c\\|d'],
+        ['[[a\\|b\\|c]]', 'b\\|c'],
+        ['[[a|\\*x\\*]]', '\\*x\\*'],
+        ['[[a_b_ ~~c~~ ==d==]]', 'a_b_ ~~c~~ ==d=='],
+        ['[[a|x &amp; y <b>z</b> [l](u)]]', 'x &amp; y <b>z</b> [l](u)'],
+        ['[[a|<span>x</span>]] end', '<span>x</span> end'],
+        ['[[a&amp;b]] end', 'a&amp;b end'],
+        ['[[a#b*c*]]', 'a > b*c*'],
+        ['x [[a|b $y$ c]] z', 'x b $y$ c z'],
+        ['[[a|]] end', 'end'],
+        // Of a wikilink and a code span, the one that opens first wins
+        ['x [[a`b]] c` d', 'x a`b c` d'],
+        ['x `c [[a` b]]', 'x c [[a b]]'],
+        // Emphasis that opens before a wikilink or code span and closes inside it wins too, its text then shown as written
+        ['*x [[b|c*]] y*', 'x [[b|c]] y*'],
+        ['*x [[b|c*]] y', 'x [[b|c]] y'],
+        ['*x [[b*]] y*', 'x [[b]] y*'],
+        ['*x [[b*|c]] y*', 'x [[b|c]] y*'],
+        ['*x [[b#h*]] y*', 'x [[b#h]] y*'],
+        ['*x [[b|c*d]] y*', 'x [[b|cd]] y*'],
+        ['*x [[b| *c]] y*', 'x [[b| c]] y*'],
+        ['*x [[b|c*]]d y*', 'x [[b|c]]d y*'],
+        ['*x [[b|c*]]* y', 'x [[b|c]]* y'],
+        ['*[[b|c*]]', '[[b|c]]'],
+        ['x* [[b|c*]] y', 'x [[b|c]] y'],
+        ['a * x [[b|c*]] y', 'a x [[b|c]] y'],
+        ['_x [[b|c_]] y_', 'x [[b|c]] y_'],
+        ['_x [[b|c_]]', 'x [[b|c]]'],
+        ['a_x [[b|c_]] y', 'ax [[b|c]] y'],
+        ['**x [[b|c**]] y**', 'x [[b|c]] y**'],
+        ['__x [[b|c__]] y__', 'x [[b|c]] y__'],
+        ['***x [[b|c***]] y***', 'x [[b|c]] y***'],
+        ['~~x [[b|c~~]] y', 'x [[b|c]] y'],
+        ['==x [[b|c==]] y', 'x [[b|c]] y'],
+        ['*x ![[b|c*]] y*', 'x ![[b|c]] y*'],
+        ['*x [[b|c]] [[d|e*]] y', 'x c [[d|e]] y'],
+        ['*x [[b|c*]] [[d|e*]]', 'x [[b|c]] e*'],
+        ['*x [[b|c*]] y *z*', 'x [[b|c]] y z'],
+        ['- *x [[b|c*]] y', 'x [[b|c]] y'],
+        ['> *x [[b|c*]] y', 'x [[b|c]] y'],
+        ['*x `a*` y', 'x `a` y'],
+        ['*x `a*b` c*', 'x `ab` c*'],
+        ['**x `a**` y**', 'x `a` y**'],
+        ['_x `a_` y_', 'x `a` y_'],
+        ['*x `[[b|c*]]` y*', 'x `[[b|c]]` y*'],
+        // A Markdown link or autolink breaks the same way, in its text or destination, its text then shown as written
+        ['*x [a*](u) y*', 'x [a](u) y*'],
+        ['*x [a](u*) y*', 'x [a](u) y*'],
+        ['**x [a**](u) y**', 'x [a](u) y**'],
+        ['*x ![a*](u) y*', 'x ![a](u) y*'],
+        ['*x <http://a.b/c*> y*', 'x <http://a.b/c> y*'],
+        ['*x <a*@b.co> y*', 'x <a@b.co> y*'],
+        ['*x [[b|c]] [a*](u) y*', 'x c [a](u) y*'],
+        // A code span the emphasis holds whole stays one; one holding the closer breaks with the link, and emphasis inside a link's text breaks a code span there
+        ['*x [a `c` b*](u) y*', 'x [a c b](u) y*'],
+        ['*x [a `b*` c](u) y*', 'x [a `b` c](u) y*'],
+        ['[a *b `c*` d](u) e*', 'a b `c` d e*'],
+        // A run of another length, an escaped one, an underscore before a letter, a highlight closer after a space, an emphasis closed before the wikilink and one opened inside it leave the wikilink or code span whole
+        ['*x [[b|c**]] y*', 'x c** y'],
+        ['**x [[b|c*]] y**', 'x c* y'],
+        ['__x [[b|c_]] y__', 'x c_ y'],
+        ['_x [[b|c_d]] y_', 'x c_d y'],
+        ['_x [[b| _c]] y_', 'x _c y'],
+        ['*x [[b|c\\*]] y*', 'x c\\* y'],
+        ['*x `a\\*` y*', 'x a\\* y'],
+        ['==x [[b|c ==]] y==', 'x c == y'],
+        ['*a *x [[b|c*]] y*', 'a x c* y*'],
+        ['*x* [[b|c*]] y*', 'x c* y*'],
+        ['*x [[b|c]] y*', 'x c y'],
+        ['*a **b** c*', 'a b c'],
+        ['[[b|*c]] x* y', '*c x* y'],
+        ['[[b|c*]] x* y', 'c* x* y'],
+        ['[[b|**c]] x** y', '**c x** y'],
+        ['[[b|_c]] x_ y', '_c x_ y'],
+        ['[[b|`c]] x` y', '`c x` y'],
+        ['`a *b` c*', 'a *b c*'],
+        // An escaped `[` opens no wikilink, and an escaped `!` opens no embed
+        ['x \\[[a]] y', 'x [[a]] y'],
+        ['x \\![[a]] y', 'x !a y'],
+        // A link destination holds no unencoded space, and it and its title may sit on the next line of the paragraph, not past a blank line
+        ['x [a](u v) y', 'x [a](u v) y'],
+        ['x [a](my file.md) y', 'x [a](my file.md) y'],
+        ['x [a](<u v>) y', 'x a y'],
+        ['x [a](u "t") y', 'x a y'],
+        ['x [a](u\n"t") y', 'x a y'],
+        ['x [a](\nb) y', 'x a y'],
+        ['x [a](\nu\n"t"\n) y', 'x a y'],
+        ['x [a](u "t\nt2") y', 'x a y'],
+        ['x [a](u (t)) y', 'x a y'],
+        ['x [a](u(v)) y', 'x a y'],
+        ['x [a](u\n\n"t") y', 'x [a](u "t") y'],
+        ['x [a](\n\nu) y', 'x [a]( u) y'],
+        ['x [a](u\nv) y', 'x [a](u v) y'],
+        ['x [a](u\n- "t") y', 'x [a](u "t") y'],
+        ['> x [a](u\n> "t") y', 'x a y'],
+        ['- x [a](u\n  "t") y', 'x a y'],
+        [
+          'x ![a\n\nb](https://example.com/i.png) y',
+          'x ![a b](https://example.com/i.png) y',
+        ],
+        ['x ![a](\nhttps://example.com/i.png) y', 'x y'],
+        ['x ![a](https://example.com/i.png\n"t") y', 'x y'],
+        // A link reference definition's label runs across the lines of its quote or list item, and the space before its destination and title across blank lines
+        ['[a\nb]: https://example.com\n\nAFTER', 'AFTER'],
+        ['[a\nb\nc]: https://example.com\nAFTER', 'AFTER'],
+        ['[a\n\nb]: https://example.com\n\nAFTER', 'AFTER'],
+        ['[a\n# H\nb]: https://example.com\n\nAFTER', 'AFTER'],
+        ['[a\n- b]: https://example.com\n\nAFTER', 'AFTER'],
+        ['[a\nb]:\nhttps://example.com\n"t"\nAFTER', 'AFTER'],
+        ['[a\nb]: <https://example.com>\nAFTER', 'AFTER'],
+        ['x [a b] y\n\n[a\nb]: https://example.com', 'x a b y'],
+        ['x [a b] y\n\n[a\n\nb]: https://example.com', 'x a b y'],
+        ['> [a\n> b]: https://example.com\n\nAFTER', 'AFTER'],
+        ['> [a\n>\n> b]: https://example.com\n\nAFTER', 'AFTER'],
+        ['> [a\nb]: https://example.com\n\nAFTER', 'AFTER'],
+        [
+          '> [a\n\nb]: https://example.com\n\nAFTER',
+          '[a b]: https://example.com AFTER',
+        ],
+        ['- [a\n  b]: https://example.com\n\nAFTER', 'AFTER'],
+        ['- [a\nb]: https://example.com\n\nAFTER', 'AFTER'],
+        ['- [a\n\n  b]: https://example.com\n\nAFTER', 'AFTER'],
+        ['- [a\n  - b]: https://example.com\n\nAFTER', 'AFTER'],
+        [
+          '- [a\n- b]: https://example.com\n\nAFTER',
+          '[a b]: https://example.com AFTER',
+        ],
+        [
+          '- [a\n\nb]: https://example.com\n\nAFTER',
+          '[a b]: https://example.com AFTER',
+        ],
+        ['- x\n\n  [a\n  b]: https://example.com\n\nAFTER', 'x AFTER'],
+        [
+          'para\n[a\nb]: https://example.com\n\nAFTER',
+          'para [a b]: https://example.com AFTER',
+        ],
+        ['[a\nb] x\n\nAFTER', '[a b] x AFTER'],
+        [
+          '[a\nb]: https://example.com junk\n\nAFTER',
+          '[a b]: https://example.com junk AFTER',
+        ],
+        [
+          '[a\nb]: https://example.com\n"t" junk\nAFTER',
+          '[a b]: https://example.com "t" junk AFTER',
+        ],
+        [
+          '[a [x] b]: https://example.com\n\nAFTER',
+          '[a [x] b]: https://example.com AFTER',
+        ],
+        [
+          '[a\nb\\]: https://example.com\n\nAFTER',
+          '[a b]: https://example.com AFTER',
+        ],
+        ['[bc]:\n\nx', ''],
+        ['[ab]:\n\n\n\nAFTER\n\nMORE', 'MORE'],
+        ['[ab]: \n\nAFTER "t"\n\nMORE', 'MORE'],
+        ['[ab]: \n\nAFTER\n\n"t"\n\nMORE', 'MORE'],
+        ['[ab]: https://example.com\n\n(t)\n\nAFTER', 'AFTER'],
+        ['[ab]: https://example.com\n"t"\nAFTER', 'AFTER'],
+        [
+          '[ab]: https://example.com\n"t" junk\nAFTER',
+          '[ab]: https://example.com "t" junk AFTER',
+        ],
+        [
+          '[ab]: https://example.com\n\n"t" junk\n\nAFTER',
+          '[ab]: https://example.com "t" junk AFTER',
+        ],
+        [
+          '[ab]: https://example.com\n"t\n\nAFTER',
+          '[ab]: https://example.com "t AFTER',
+        ],
+        ['[ab]: https://example.com\nx\nAFTER', 'x AFTER'],
+        ['[ab]: https://example.com\n\nx y\n\nAFTER', 'x y AFTER'],
+        ['[bc]: <>\n\nAFTER', '[bc]: <> AFTER'],
+        ['- [ab]: https://example.com\n\nAFTER', 'AFTER'],
+        ['- [ab]: https://example.com\n  more\n\nAFTER', 'more AFTER'],
+        ['- - [ab]: https://example.com\n\nAFTER', 'AFTER'],
+        ['- [ ] [ab]: https://example.com\n\nAFTER', 'AFTER'],
+        ['> - [ab]: https://example.com\n\nAFTER', 'AFTER'],
+        ['- x\n- [ab]: https://example.com\n- y', 'x y'],
+        ['- [^1]: note\n\nAFTER', 'AFTER'],
+        // Text 5 or more columns past a list marker is indented code
+        ['-     code\n\nAFTER', 'AFTER'],
+        ['- a\n  -     code\n\nAFTER', 'a AFTER'],
+        ['- -     code\n\nAFTER', 'AFTER'],
+        ['- a\n  -      code\n  more\n\nAFTER', 'a more AFTER'],
+        ['- a\n  -     code\n        more code\n\nAFTER', 'a AFTER'],
+        ['- -     code\n      more\n\nAFTER', 'more AFTER'],
+        ['- a\n  -     code\n  - b\n\nAFTER', 'a b AFTER'],
+        ['- a\n\t-     code\n\nAFTER', 'a AFTER'],
+        ['- a\n  -  \t  code\n\nAFTER', 'a AFTER'],
+        ['-    x\n\nAFTER', 'x AFTER'],
+        ['- a\n  -    x\n\nAFTER', 'a x AFTER'],
+        ['- a\n  -\tcode\n\nAFTER', 'a code AFTER'],
+        // No pattern strips ordered list markers
+        ['1.     code\n\nAFTER', '1. AFTER'],
+        ['- a\n  1.      code\n\nAFTER', 'a 1. AFTER'],
+        // A table is a header row and a delimiter row, with or without leading pipes, and its rows run to the first line that is no row; the preview drops it whole
+        ['a | b\n- | -\nc | d\n\nAFTER', 'AFTER'],
+        ['a |\n- |\nb |\n\nAFTER', 'AFTER'],
+        ['a | b | c\n- | -\nd | e | f\n\nAFTER', 'AFTER'],
+        ['a | b\n:|:\n\nAFTER', 'AFTER'],
+        ['a|b\n- |-\n\nAFTER', 'AFTER'],
+        ['a \\| b\n- | -\n\nAFTER', 'AFTER'],
+        ['\\| a | b\n- | -\n\nAFTER', 'AFTER'],
+        ['`a|b`\n- | -\n\nAFTER', 'AFTER'],
+        ['a | b\n- | -\nx \\| y\n\nAFTER', 'AFTER'],
+        [
+          'a | b\n- | -\n# c | d\n- e | f\n> g | h\n1. i | j\n    k | l\n\nAFTER',
+          'AFTER',
+        ],
+        ['a | b\n- | -\n$$ c | d\n\nAFTER', 'AFTER'],
+        ['| a | b |\n| - | - |\nx | y\n- | -\nz | w\n\nAFTER', 'AFTER'],
+        ['```\ncode\n```\na | b\n- | -\n\nAFTER', 'AFTER'],
+        ['- a | b\n  - | -\n  c | d\n\nAFTER', 'AFTER'],
+        ['- a | b\n  - | -\n  - c | d\n\nAFTER', 'AFTER'],
+        ['- a | b\n  - | -\n- c | d\n\nAFTER', 'c | d AFTER'],
+        ['> a | b\n> - | -\n> c | d\n> more\n\nAFTER', 'more AFTER'],
+        ['> a | b\n> - | -\n> > c | d\n\nAFTER', 'AFTER'],
+        ['text\n> a | b\n> - | -\n\nAFTER', 'text AFTER'],
+        // The callout title pattern drops the title line `T`
+        ['> [!note] T\n> a | b\n> - | -\n\nAFTER', 'AFTER'],
+        // A quote 4 or more spaces deep in a list item holds a table, a list marker row goes on with a table outside any list item, and an empty list item above a header holds no paragraph text
+        [
+          '- a\n    - > | h | i |\n      > | - | - |\n      > | c | d |\n\nAFTER',
+          'a AFTER',
+        ],
+        [' a | b\n - | -\n- x | y\n\nAFTER', 'AFTER'],
+        ['-\n| a | b |\n| - | - |\n\nAFTER', 'AFTER'],
+        // A line that opens a raw HTML block heads no table
+        ['<div>a | b</div>\n:-|:-\nc | d\n\nAFTER', 'a | b :-|:- c | d AFTER'],
+        // Lines with pipes that form no table show as text: a table does not interrupt a paragraph, `|-` and a cell of spaces or other characters make no delimiter row, and a delimiter row's leading pipe matches the header's
+        ['| a | b\nplain text\n\nAFTER', '| a | b plain text AFTER'],
+        ['| a | b |\n\nAFTER', '| a | b | AFTER'],
+        ['|x| + |y| = 2\n\nAFTER', '|x| + |y| = 2 AFTER'],
+        [
+          'para\n| a | b |\n| - | - |\n| c | d |\n\nAFTER',
+          'para | a | b | | - | - | | c | d | AFTER',
+        ],
+        [
+          '- item\n  | a | b |\n  | - | - |\n- next',
+          'item | a | b | | - | - | next',
+        ],
+        [
+          '> text\n> | a | b |\n> | - | - |\n\nAFTER',
+          'text | a | b | | - | - | AFTER',
+        ],
+        [
+          '> > text\n> | a | b |\n> | - | - |\n\nAFTER',
+          'text | a | b | | - | - | AFTER',
+        ],
+        ['| a |\n|-\n\nAFTER', '| a | |- AFTER'],
+        ['| a | b |\n| - || - |\n\nAFTER', '| a | b | | - || - | AFTER'],
+        ['| a | b |\n|   | - |\n\nAFTER', '| a | b | | | - | AFTER'],
+        ['| a | b |\n| - | x |\n\nAFTER', '| a | b | | - | x | AFTER'],
+        ['| a | b |\n- | -\n\nAFTER', '| a | b | | - AFTER'],
+        ['a | b\n| - | - |\n\nAFTER', 'a | b | - | - | AFTER'],
+        // A row that opens a quote or list item, or sits in a deeper quote, ends a table with leading pipes
+        ['| a | b |\n| - | - |\n> | c | d |\n\nAFTER', '| c | d | AFTER'],
+        ['| a | b |\n| - | - |\n- | c | d |\n\nAFTER', '| c | d | AFTER'],
+        ['> | a | b |\n> | - | - |\n> > | c | d |\n\nAFTER', '| c | d | AFTER'],
+        // An element in a table cell ends with its cell in a table after a hidden block or a callout title too
+        [
+          '```\nc\n```\n| a <details>x | b |\n| - | - |\nmore\n\nNEXT',
+          'more NEXT',
+        ],
+        [
+          '> [!note] T\n> | a <details>x | b |\n> | - | - |\n> more\n\nNEXT',
+          'more NEXT',
+        ],
       ])('should render %j as %j', (input, expected) => {
         expect(sanitizeForTextPreview(input, 'never')).toBe(expected);
       });
     });
 
-    // Each row shows its code, math, comment or raw HTML block differently from Obsidian 1.16.0 Reading view; the comment says what Obsidian shows
+    // Each row previews differently from Obsidian 1.16.0 Reading view; the comment says what Obsidian shows
     describe('Accepted differences from Obsidian', () => {
       it.each<[string, string]>([
         // Obsidian shows `X` as code
@@ -1562,18 +2620,17 @@ Tail text.`;
         ['para\n2. item\n\n    code\n\nAFTER', 'para 2. item code AFTER'],
         // Obsidian shows `code` as code after a table
         ['| a | b |\n| - | - |\n    code\n\nAFTER', 'code AFTER'],
-        // Obsidian hides `CODE`: two markers on one line
-        ['- - ```\n    CODE\n    ```\n- next', '- ``` CODE next'],
+        // Obsidian `next`: a list marker after a task checkbox opens a nested item, whose fence hides the code
+        ['- [ ] - ```\n      code\n      ```\n- next', '``` code next'],
         // Obsidian reads the fence past the content offset as paragraph text, where the ``` pair shows `code` as an inline code span
         ['- a\n      ```\n      code\n      ```\n- b', 'a b'],
-        // Obsidian `item`: an unclosed `<!--` hides the rest of the note
-        ['- item\n  <!--\n  hidden\n- next\n\nAFTER', 'item next AFTER'],
         // Obsidian `AFTER`: a `%%` after a block comment's closer opens a comment that runs to the next `%%`
         ['%%\nhidden\n%% %%\nmore\n%%\nAFTER', '%% more'],
         // Obsidian shows `X` as code
         ['<!-- c --> t\n    X\nAFTER', 't X AFTER'],
-        // Obsidian shows `<!-->` as text
-        ['a <!--> b', 'a b'],
+        // Obsidian shows nothing: the sanitizer drops a paragraph whose text and HTML both hold markup such as `<!`, so a comment it shows as text takes its paragraph with it
+        ['a <!-- x -- y --> b <!-- z --> c', 'a <!-- x -- y --> b c'],
+        ['a <!-- x <!-- y --> b', 'a <!-- x b'],
         // Obsidian `a $x y$ b`: emphasis around an unbalanced `$` shields it
         ['a **$x** y$ b', 'a ** b'],
         // Obsidian `a %% y$ b`: the math opens before the comment
@@ -1590,14 +2647,49 @@ Tail text.`;
         ['- a $x\n\t\n  y$ b', 'a b'],
         // Obsidian renders math: the item's indentation is not whitespace before the closer
         ['- a\n\n  b $x\n  $ c', 'a b $x $ c'],
-        // Obsidian `item quote`: a quote after a tab keeps its `>`
-        ['- item\n\t> quote', 'item > quote'],
         // Obsidian `**bold** text AFTER`: no Markdown inside a shown raw HTML block is parsed, while the preview's patterns still strip it
         ['<div>\n**bold** text\n</div>\n\nAFTER', 'bold text AFTER'],
-        // Obsidian `x a y`: a link destination may open on the next line, while the preview reads no link across a line break
-        ['x [a](\nb) y', 'x [a]( b) y'],
-        // Obsidian ``: an unclosed `<!--` inside a raw HTML block hides the rest of the note
-        ['<pre>\n<!--\n</pre>\n\nAFTER', 'AFTER'],
+        // Obsidian `z`: a `<summary>` inside another element is not the summary of its `<details>`
+        ['<details><div><summary>S</summary></div>x</details> z', 'S z'],
+        // Obsidian `a b c AFTER`: the blank line before `- c` makes the list loose, so the end of the paragraph `a` closes the `<video>`
+        ['- a <video>x\n  - b\n\n- c\n\nAFTER', 'a c AFTER'],
+        // Obsidian `a y z w b c`: the blank line before `- c` makes the list loose, so the `<div>` closes the paragraph and the `<video>` inside it
+        ['- a <video>x <div>y</div> z</video> w\n- b\n\n- c', 'a w b c'],
+        // Obsidian `a more NEXT`: the `</div>` closes the element open inside the `<div>`
+        ['<div>\na <video>x\n</div>\nmore\n\nNEXT', 'a NEXT'],
+        ['<div>\na <details>x\n</div>\nmore\n\nNEXT', 'a NEXT'],
+        // Obsidian `ab`: a stray end tag of an element laid out on its own line breaks nothing, while `</p>` and `</br>` do
+        ['a</div>b', 'a b'],
+        ['a</li>b', 'a b'],
+        // Obsidian `**b** %%c%% d AFTER`: the rest of a raw HTML block's closing line is raw HTML too, while the preview's patterns still strip it
+        ['<!-- a --> **b** %%c%% d\nAFTER', 'b %%c%% d AFTER'],
+        ['<pre>\nx\n</pre> **b** %%c%%\nAFTER', 'b %%c%% AFTER'],
+        // Obsidian `![[i.png]] t AFTER`, for the same reason
+        ['<!-- a --> ![[i.png]] t\nAFTER', 't AFTER'],
+        // Obsidian `x a y`: the label matches the definition with its math, which the preview cuts before matching labels
+        ['x [a $b$] y\n\n[a $b$]: https://example.com', 'x [a ] y'],
+        // Obsidian `x [a](https://example.com ) y`: math in a link's parentheses is no title, so the link is text, while the preview cuts the math before reading links
+        ['x [a](https://example.com $m$) y', 'x a y'],
+        // Obsidian `AFTER`: a definition's label runs past a fence opener, which opens a fence here, since the block scan runs before definitions are read
+        ['[a\n```\nb]: https://example.com\n\nAFTER', '[a'],
+        // Obsidian `a c d AFTER`: a `-->` in a code span closes the comment, leaving the span's closing backtick, which the preview shows as text
+        ['- a\n  <!--\n  x\n- b `-->` c\n- d\n\nAFTER', 'a ` c d AFTER'],
+        // Obsidian `AFTER`: a line opening a block comment is a row of a table with no leading pipe, while the block scan opens the comment there
+        ['a | b\n- | -\n%% c | d\n\nAFTER', ''],
+        // Obsidian `a**b`: a leftmost-first scan pairs the `*` with the last `*`, while the preview's patterns pair the `**` run first
+        ['*a**b*', 'ab'],
+        // Obsidian `*x c*** y*`: the `***` run closes no `*` opener, while the preview's emphasis scan reads only runs of one length
+        ['*x [[b|c***]] y*', 'x c*** y'],
+        // Obsidian `x [[b|c*]] y**`: a `**` opener closes inside a `***` run, which the preview's emphasis scan does not read
+        ['**x [[b|c***]] y**', 'x c*** y'],
+        // Obsidian `x [[b|c]] y`: a `***` opener pairs with a `*` and then a `**` run
+        ['***x [[b|c*]] y**', '*x c* y'],
+        // Obsidian `x\n[[b|c]] y*`: emphasis runs across the lines of its paragraph, while the preview's patterns pair on one line
+        ['*x\n[[b|c*]] y*', '*x c* y*'],
+        // Obsidian `a *b c*`: the link opens first, so the emphasis cannot close past it, while the preview's patterns pair after the link is stripped
+        ['[a *b](u) c*', 'a b c'],
+        // Obsidian ``a `b` c``: the link opens first and holds the backtick, while the preview's code span opens first
+        ['[a `b](u)` c', '[a b](u) c'],
       ])('should render %j as %j', (input, expected) => {
         expect(sanitizeForTextPreview(input, 'never')).toBe(expected);
       });
@@ -1695,6 +2787,39 @@ title: Test
       const result = await loadNoteContentPreview(mockFile, mockApp, 'never');
 
       expect(result).toBe('Line one Line two Line three');
+    });
+
+    // Warm reads resolve together without leaving the microtask queue, so parsing each as it resolves ran a view's whole pass as one long task
+    it('parses reads that resolve together only as far as the load slice, leaving the rest to a later task', async () => {
+      // Ends the run earlier tests started, so this one starts its own
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      let clock = 0;
+      // Each clock read lands half a slice later, as if a parse ran since the one before
+      const nowSpy = vi
+        .spyOn(performance, 'now')
+        .mockImplementation(() => (clock += LOAD_SLICE_MS / 2));
+      mockApp.vault.cachedRead = vi.fn().mockResolvedValue('Warm note');
+      const settled: string[] = [];
+
+      try {
+        const loads = Array.from({ length: 4 }, (_, i) => {
+          const file = new TFile();
+          file.path = `slice/${i}.md`;
+          return loadNoteContentPreview(file, mockApp, 'never').then(
+            (preview) => {
+              settled.push(preview);
+              return preview;
+            }
+          );
+        });
+        await flushMicrotasks();
+        expect(mockApp.vault.cachedRead).toHaveBeenCalledTimes(4);
+        expect(settled).toHaveLength(2);
+
+        expect(await Promise.all(loads)).toEqual(Array(4).fill('Warm note'));
+      } finally {
+        nowSpy.mockRestore();
+      }
     });
   });
 });

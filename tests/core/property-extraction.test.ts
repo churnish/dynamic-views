@@ -346,6 +346,29 @@ describe('property-extraction', () => {
       }
     );
 
+    // A wikilink value holds its link text before any alias as written; the path is what the metadata cache links
+    it.each([
+      ['x.png\\', 'x.png'],
+      ['x.png#h', 'x.png'],
+      ['x.png\\#h', 'x.png\\'],
+      ['x.png\\\\', 'x.png\\'],
+    ])('reads a wikilink value holding %s as the path %s', (data, text) => {
+      mockEntry.getValue = vi.fn().mockReturnValue(new LinkValue(data));
+
+      expect(read('note.cover')).toEqual([{ text, type: 'link' }]);
+    });
+
+    it('reads a wikilink value in a formula list as its path', () => {
+      mockEntry.getValue = vi.fn().mockReturnValue({
+        data: [new LinkValue('a.png\\'), new UrlValue('https://a.b/c.png#f')],
+      });
+
+      expect(read('formula.list')).toEqual([
+        { text: 'a.png', type: 'link' },
+        { text: 'https://a.b/c.png#f', type: 'link' },
+      ]);
+    });
+
     it('reads a date in the date settings', () => {
       const date = new Date(2026, 10, 27);
       mockEntry.getValue = vi.fn().mockReturnValue({ date, time: false });

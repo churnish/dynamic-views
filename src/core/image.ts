@@ -1,5 +1,6 @@
 import { App } from 'obsidian';
 import { VALID_IMAGE_EXTENSIONS } from '../constants';
+import { readWikilinkTarget } from '../utils/link-parser';
 import { isYouTubePageUrl } from './youtube-preview';
 
 /**
@@ -96,8 +97,17 @@ const WIKILINK_PATH_PATTERN = new RegExp(
 );
 
 /**
+ * A wikilink's file path from its link text between the brackets: the text before any `|` alias, read by `readWikilinkTarget`, then before any `#` fragment, trimmed. So `x.png\|100` names `x.png`, while `x.png\#h` names `x.png\`, which resolves to no file, as in Reading view.
+ *
+ * Native Cards keeps the backslash in an image property's `[[x.png\|100]]` and draws no cover; the card follows Obsidian's metadata cache, Properties panel and Reading view, which all link `x.png`, so its image agrees with its own property row.
+ */
+export function readWikilinkPath(linkText: string): string {
+  return readWikilinkTarget(linkText.split('|')[0]).split('#')[0].trim();
+}
+
+/**
  * Strip wikilink syntax from image path
- * Handles: [[path]], ![[path]], [[path|caption]], [[path#heading]], [[path#^block]]
+ * Handles: [[path]], ![[path]], [[path|caption]], [[path\|caption]], [[path#heading]], [[path#^block]]
  * @param path - Path that may contain wikilink syntax
  * @returns Clean path without wikilink markers, fragments, or captions; empty string if null/undefined
  */
@@ -105,9 +115,8 @@ export function stripWikilinkSyntax(path: string | null | undefined): string {
   if (!path) return '';
   // Trim before matching - wikilinks may have surrounding whitespace
   const trimmed = path.trim();
-  // Capture path before any | (caption) or # (fragment/heading/block)
-  const wikilinkMatch = trimmed.match(WIKILINK_PATH_PATTERN);
-  return wikilinkMatch ? wikilinkMatch[1].trim() : trimmed;
+  if (!WIKILINK_PATH_PATTERN.test(trimmed)) return trimmed;
+  return readWikilinkPath(trimmed.slice(trimmed.startsWith('!') ? 3 : 2, -2));
 }
 
 /**

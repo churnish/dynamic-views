@@ -97,7 +97,6 @@ import {
   isEdgeJumpScroll,
   isEdgeKey,
   isMountEstimateProfile,
-  type ScrollAnchor,
   type VirtualItem,
 } from '../core/virtual-scroll';
 import {
@@ -1004,7 +1003,7 @@ export abstract class CardViewShared extends BasesView {
   /**
    * Put focus back where captureCardFocus found it, on the same note's element, when the redraw in between dropped it to body. The ring and the control's own focus indicator come back exactly as they were.
    *
-   * Never scrolls, so no revealIfClipped: the callers restore only on renders whose scroll anchor holds the cards that were on screen, and a ring card the user scrolled away from must stay where it is.
+   * Never scrolls, so no revealIfClipped: the callers restore only on renders that keep the pane, by a scroll anchor holding the cards that were on screen or by staying at the top edge, and a ring card the user scrolled away from must stay where it is.
    */
   protected restoreCardFocus(snapshot: CardFocusSnapshot | null): void {
     if (!snapshot) return;
@@ -1039,12 +1038,20 @@ export abstract class CardViewShared extends BasesView {
     if (isKeyboardNavActive(container)) setKeyboardNavActive(container, false);
   }
 
-  /** What a full render captures for restoreRenderFocus, read before its rebuild drops focus to body. Nothing for a delete render, which keeps its own successor restore, nor for a render with no `redrawAnchor` (an ordering change, a query the user changed, a shuffle), which moves the pane itself, so a restored ring could land off screen. */
+  /** What a full render captures for restoreRenderFocus, read before its rebuild drops focus to body. Nothing for a delete render, which keeps its own successor restore, nor for one that moves the pane itself (an ordering change, a query the user changed, a shuffle), so a restored ring could land off screen. `keepsPane`: the render anchors, or is a note-driven one left at the top edge, whose pane stays at the top. */
   protected captureRedrawFocus(
     deleteRender: PendingDeleteFocus | null,
-    redrawAnchor: ScrollAnchor | null
+    keepsPane: boolean
   ): CardFocusSnapshot | null {
-    return deleteRender || !redrawAnchor ? null : this.captureCardFocus();
+    return deleteRender || !keepsPane ? null : this.captureCardFocus();
+  }
+
+  /** Whether a full render the notes alone caused anchors on the topmost card it left in place. Not at the top edge, where the pane stays at the top and notes sorted to the front show, as in native Bases views and a feed (measured: 70 notes created at once moved a Grid at the top 1139px down, while native Cards and Table stayed at 0 with the new notes in view). A card holding focus keeps the anchor there too: the focus restore never scrolls, so without the anchor the card would sit wherever the new notes pushed it, off screen included. Read before the content load, so a card focused during it misses the anchor, and the render's focus restore still gives that focus back. */
+  protected anchorsNoteDrivenRedraw(): boolean {
+    return (
+      this.edgeAt(this.scrollEl.scrollTop) !== 'top' ||
+      this.captureCardFocus() !== null
+    );
   }
 
   /** Put focus back at a full render's tail, after the scroll restore and the deferred mount, so the note's new card is in place: a delete render moves the ring to the deleted card's successor, any other restores what captureRedrawFocus captured. `deleteRender` is the gate's record, never re-read here: by now the field can hold a later delete's record, whose own render has not happened yet, and consuming it would move focus and pin the scroll on a render that removed nothing. */

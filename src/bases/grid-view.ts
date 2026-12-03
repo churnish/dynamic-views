@@ -803,9 +803,12 @@ export class DynamicViewsGridView extends CardViewShared {
       // A change the notes alone made — a note created, deleted or edited into or out of the filters, or edited so the sort moves it — anchors too, on the topmost card the change left in place (not one whose content changed: a `this` formula changes every card), so the cards on screen stay put even when a note lands above them or leaves for the front. Native views keep only the pixel position, and a full render rebuilds the rows above at new heights, so the pixel position alone can land rows away. A keyboard delete keeps its own successor-focus restore.
       const cardSetChangedByNotes =
         !orderUnchanged && !userChangedQuery && !deleteRender;
+      // At the top edge such a change anchors nothing, so the pane stays at the top with notes sorted to the front in view, as native views do
+      const anchorsOnNotes =
+        cardSetChangedByNotes && this.anchorsNoteDrivenRedraw();
       // The cards this update moved or removed, which the scroll anchor must skip — computed only when an anchor will read it. Read before commitMtimes, which forgets the previous order.
       const anchorExcludedPaths =
-        cardSetChangedByNotes &&
+        anchorsOnNotes &&
         this.virtualItems.length > 0 &&
         !this.pendingShuffleScroll
           ? findMovedPaths(this.renderState.lastMtimes.keys(), allEntries)
@@ -916,7 +919,7 @@ export class DynamicViewsGridView extends CardViewShared {
       const redrawAnchorColumns = this.lastColumnCount;
       if (
         this.virtualItems.length > 0 &&
-        (orderUnchanged || cardSetChangedByNotes) &&
+        (orderUnchanged || anchorsOnNotes) &&
         !orderingChanged &&
         !shuffleScroll
       ) {
@@ -929,6 +932,12 @@ export class DynamicViewsGridView extends CardViewShared {
           { excludePaths: anchorExcludedPaths }
         );
       }
+      // A note-driven render that anchors nothing leaves the pane at the top edge, so the focus restore runs there too: a card can take focus during the load, after anchorsOnNotes was decided
+      const staysAtTop =
+        cardSetChangedByNotes &&
+        !anchorsOnNotes &&
+        !orderingChanged &&
+        !shuffleScroll;
 
       // Read from the DOM before this render clears it. An ordering change keeps the plain reset to the top.
       const searchGroupTarget =
@@ -1200,7 +1209,7 @@ export class DynamicViewsGridView extends CardViewShared {
         this.renderState.lastDrawnFolds = new Set(this.collapsedGroups);
         const focusBeforeRedraw = this.captureRedrawFocus(
           deleteRender,
-          redrawAnchor
+          redrawAnchor !== null || staysAtTop
         );
 
         // Preserve height during clear to prevent parent scroll reset

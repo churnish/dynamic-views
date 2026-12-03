@@ -125,6 +125,19 @@ describe('image', () => {
       expect(stripWikilinkSyntax(undefined)).toBe('');
     });
 
+    // As Obsidian's metadata cache, Properties panel and Reading view read it (Obsidian 1.16.0), though native Cards keeps the backslash and draws no cover
+    it('should read an escaped pipe as the alias separator, its backslash left out of the path', () => {
+      expect(stripWikilinkSyntax('[[image.png\\|100]]')).toBe('image.png');
+      expect(stripWikilinkSyntax('![[image.png\\|100]]')).toBe('image.png');
+      expect(stripWikilinkSyntax('[[image.png#h\\|cap]]')).toBe('image.png');
+      expect(stripWikilinkSyntax('[[image.png\\]]')).toBe('image.png');
+    });
+
+    it('should keep a backslash before a fragment, or the second of two before the pipe, which name no image', () => {
+      expect(stripWikilinkSyntax('[[image.png\\#h]]')).toBe('image.png\\');
+      expect(stripWikilinkSyntax('[[image.png\\\\|100]]')).toBe('image.png\\');
+    });
+
     it('should keep square brackets in the file name', () => {
       expect(stripWikilinkSyntax('![[Image[1355x762].png]]')).toBe(
         'Image[1355x762].png'
@@ -153,6 +166,12 @@ describe('image', () => {
 
       expect(result.internalPaths).toContain('image.png');
       expect(result.internalPaths).toContain('photo.jpg');
+    });
+
+    it('should take the path of a wikilink whose alias follows an escaped pipe', () => {
+      expect(processImagePaths(['[[cover.png\\|100]]']).internalPaths).toEqual([
+        'cover.png',
+      ]);
     });
 
     it('should validate image extensions for internal paths only', () => {
@@ -283,6 +302,7 @@ describe('image', () => {
       ['a bare path', 'icons/x.png'],
       ['a wikilink', '[[icons/x.png]]'],
       ['an embed with a caption', '![[icons/x.png|cap]]'],
+      ['a wikilink with an escaped pipe', '[[icons/x.png\\|100]]'],
     ])('gives the path of %s', (_label, value) => {
       expect(toInlineImageReference(value)).toBe('icons/x.png');
     });

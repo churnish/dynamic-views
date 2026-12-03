@@ -10,6 +10,7 @@ import {
   invalidateContentCacheForFile,
   invalidateImageResultsForFile,
   invalidateImageResultsReferencing,
+  type TextPreviewEntry,
 } from '../../src/core/content-loader';
 import type { ImageOutcome } from '../../src/types';
 import type { PropertyValueItem } from '../../src/core/property-extraction';
@@ -1410,6 +1411,8 @@ describe('content-loader', () => {
     });
 
     it('gives the event loop a turn once loads that never leave the microtask queue run past the slice', async () => {
+      // Ends the run earlier tests started, so this one starts its own
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
       let clock = 0;
       const nowSpy = vi
         .spyOn(performance, 'now')
@@ -1445,6 +1448,50 @@ describe('content-loader', () => {
         for (const { file } of entries) {
           expect(textPreviewCache.get(file)).toBe('warm');
         }
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    // Every open view reloads on a plugin setting change, and their pools share the main thread, so one view's spent slice holds the other's loads too
+    it('holds a second pool started in the same task once the first spent the slice', async () => {
+      // Ends the run earlier tests started, so this one starts its own
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      let clock = 0;
+      const nowSpy = vi
+        .spyOn(performance, 'now')
+        .mockImplementation(() => (clock += 3));
+      mockPreviewUtils.loadNoteContentPreview.mockResolvedValue('warm');
+      const pool = (name: string) =>
+        Array.from({ length: 20 }, (_, i) => {
+          const file = new TFile();
+          file.path = `${name}/${i}.md`;
+          file.extension = 'md';
+          return { file, textPreviewData: null };
+        });
+      const first = pool('first');
+      const second = pool('second');
+      const options = {
+        showNoteContentIfPropertyUnavailable: true,
+        omitFirstLineInTextPreview: 'never',
+      } as const;
+      const loadedFrom = (entries: TextPreviewEntry[]) =>
+        mockPreviewUtils.loadNoteContentPreview.mock.calls.filter(([file]) =>
+          entries.some((entry) => entry.file === file)
+        ).length;
+
+      try {
+        const done = Promise.all([
+          loadTextPreviewsForEntries(first, mockApp, options, new WeakMap()),
+          loadTextPreviewsForEntries(second, mockApp, options, new WeakMap()),
+        ]);
+        await flushMicrotasks();
+        expect(loadedFrom(first)).toBeGreaterThan(0);
+        expect(loadedFrom(second)).toBe(0);
+
+        await done;
+        expect(loadedFrom(first)).toBe(20);
+        expect(loadedFrom(second)).toBe(20);
       } finally {
         nowSpy.mockRestore();
       }

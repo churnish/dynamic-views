@@ -15,6 +15,7 @@ import {
   youtubeRungKey,
 } from './youtube-preview';
 import {
+  readWikilinkPath,
   stripWikilinkSyntax,
   isExternalUrl,
   toSerializedUrl,
@@ -23,12 +24,20 @@ import {
   INVERTED_IMAGE_URL_FRAGMENT,
   stripInvertMarker,
 } from './image';
+import {
+  LINK_DESTINATION_BODY,
+  LINK_LABEL,
+} from './markdown-parsing/inline-syntax';
 import { scanOpaque } from './markdown-parsing/opaque-scan';
 import {
   stripFrontmatter,
   truncateAtLineBoundary,
 } from '../utils/note-content';
-import { splitMarkdownDestination } from '../utils/link-parser';
+import {
+  readWikilinkTarget,
+  splitMarkdownDestination,
+} from '../utils/link-parser';
+import { runInLoadSlice } from '../utils/load-slice';
 
 /**
  * Maximum content size to parse for image extraction (100KB)
@@ -44,8 +53,11 @@ const WIKILINK_EMBED_REGEX = new RegExp(
   'g'
 );
 
-// Markdown image: ![...](url) - alt text and URL each allow one level of nesting
-const MD_IMAGE_REGEX = /!\[(?:[^[\]]|\[[^[\]]*])*]\(((?:[^)(]|\([^)(]*\))+)\)/g;
+// Markdown image: ![...](url), read as the text preview reads one, so alt text crosses a line break but not a blank line, and a destination holds no unencoded space
+const MD_IMAGE_REGEX = new RegExp(
+  String.raw`!\[${LINK_LABEL}\]\((${LINK_DESTINATION_BODY})\)`,
+  'g'
+);
 
 // Auto Card Link image field (inside cardlink code blocks); `[ \t]` and not `\s`, so an empty field cannot take the next line as its value
 const CARDLINK_IMAGE_REGEX = /^image:[ \t]*(.+?)[ \t]*$/im;
@@ -133,12 +145,9 @@ function resolveEmbedCandidate(
   return targetFile ? null : { unresolvedLinkPath: path };
 }
 
-/** Whether a `![[…]]` embed asks for inversion: its link text before `|`, trimmed, ends in `#invert`. `![[x.png|100#invert]]` does not, as native does not invert it; in a table the pipe is written `\|`, whose backslash is dropped first. */
+/** Whether a `![[…]]` embed asks for inversion: its link text before `|`, read by `readWikilinkTarget` and trimmed, ends in `#invert`. `![[x.png|100#invert]]` does not, as native does not invert it; in a table the pipe is written `\|`, whose backslash `readWikilinkTarget` drops. */
 function isInvertedWikilinkEmbed(embed: string): boolean {
-  return embed
-    .slice(3, -2)
-    .split('|')[0]
-    .replace(/\\$/, '')
+  return readWikilinkTarget(embed.slice(3, -2).split('|')[0])
     .trim()
     .endsWith(INVERT_EMBED_SUFFIX);
 }
@@ -172,112 +181,122 @@ export async function extractImageEmbeds(
   if (!canHoldImageEmbeds(file))
     return { urls: [], reserve: [], unresolvedLinkPaths: [] };
 
-  // Frontmatter stripped before the cap, as the text preview does, so the cap counts body only and a long frontmatter block is still closed; truncated at a line boundary to avoid splitting wikilinks
-  const content = truncateAtLineBoundary(
-    stripFrontmatter(await readNote(app, file)),
-    MAX_IMAGE_EXTRACTION_CONTENT_SIZE
-  );
-
-  // Code, block math, raw HTML block and comment regions: an embed inside any of them never renders, so it is not a card image
-  const scan = scanOpaque(content);
-
-  // Collect all embeds with positions
-  const embeds: EmbedMatch[] = [];
-
-  // Extract cardlink images first
-  if (includeCardLink) {
-    for (const block of scan.cardlinkBlocks) {
-      const match = CARDLINK_IMAGE_REGEX.exec(block.content);
-      if (match) {
-        let imagePath = match[1].trim();
-        // Remove surrounding quotes if present
-        if (
-          (imagePath.startsWith('"') && imagePath.endsWith('"')) ||
-          (imagePath.startsWith("'") && imagePath.endsWith("'"))
-        ) {
-          imagePath = imagePath.slice(1, -1);
-        }
-        // Strip wikilink syntax if present
-        imagePath = stripWikilinkSyntax(imagePath);
-        if (imagePath) {
-          embeds.push({
-            path: imagePath,
-            invert: false,
-            position: block.start,
-          });
-        }
-      }
-    }
-  }
-
-  // Extract wikilink embeds
-  for (const match of content.matchAll(WIKILINK_EMBED_REGEX)) {
-    const position = match.index;
-    if (!scan.isOpaque(position)) {
-      embeds.push({
-        // In a table the pipe is written `\|`, and `![[a.png\|100]]` keeps the backslash in the target, which resolves to no file (measured)
-        path: match[1].replace(/\\$/, '').trim(),
-        invert: isInvertedWikilinkEmbed(match[0]),
-        position,
-      });
-    }
-  }
-
-  // Extract Markdown image embeds
-  for (const match of content.matchAll(MD_IMAGE_REGEX)) {
-    const position = match.index;
-    if (!scan.isOpaque(position)) {
-      // The fragment is split off before resolution, since getFirstLinkpathDest does not strip one and `![](x.png#invert)` would resolve to nothing
-      const { path, subpath } = splitMarkdownDestination(match[1]);
-      embeds.push({
-        path,
-        invert: subpath.endsWith(INVERT_EMBED_SUFFIX),
-        position,
-      });
-    }
-  }
-
-  // Sort by position (document order)
-  embeds.sort((a, b) => a.position - b.position);
-
-  // Deduplicate by path, so a path written twice is resolved once
-  const seenPaths = new Set<string>();
-  const uniqueEmbeds = embeds.filter((e) => {
-    if (seenPaths.has(e.path)) return false;
-    seenPaths.add(e.path);
-    return true;
-  });
-
-  // Deduplicated by resolved URL too, ignoring the invert marker, against the caller's own images as well: `youtu.be/X` beside `watch?v=X`, `![[a.png]]` beside `![](a.png)`, or `![[a.png]]` beside `![[Attachments/a.png#invert]]`, are two paths to one picture, which would otherwise take two slots and leave the renderer's own dedup showing fewer pictures; the first in document order wins, as the path dedup's does
-  const seen = new Set([...seenUrls].map(stripInvertMarker));
-  const urls: string[] = [];
-  const reserve: string[] = [];
-  const unresolvedLinkPaths: string[] = [];
-
-  // Every embed is resolved, past the cap too, so a slot whose picture fails can be refilled with the next one; a 100KB link dump of 8,000 embeds resolves in 42ms (desktop, measured)
-  for (const embed of uniqueEmbeds) {
-    const candidate = resolveEmbedCandidate(
-      embed.path,
-      embed.invert,
-      file.path,
-      app,
-      includeYoutube,
-      youtubeTargetWidth
+  const note = await readNote(app, file);
+  // Parsed through the load slice, as the text preview is: the reads a setting change starts resolve together, and their parses would otherwise run as one long task
+  return runInLoadSlice(() => {
+    // Frontmatter stripped before the cap, as the text preview does, so the cap counts body only and a long frontmatter block is still closed; truncated at a line boundary to avoid splitting wikilinks
+    const content = truncateAtLineBoundary(
+      stripFrontmatter(note),
+      MAX_IMAGE_EXTRACTION_CONTENT_SIZE
     );
-    if (!candidate) continue;
-    // Recorded only ahead of the last slot, so only an embed an arriving image could put on the card is reported
-    if ('unresolvedLinkPath' in candidate) {
-      if (urls.length < maxImages) {
-        unresolvedLinkPaths.push(candidate.unresolvedLinkPath);
-      }
-      continue;
-    }
-    const key = stripInvertMarker(candidate.url);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (urls.length < maxImages) urls.push(candidate.url);
-    else reserve.push(candidate.url);
-  }
 
-  return { urls, reserve, unresolvedLinkPaths };
+    // Code, block math, raw HTML block and comment regions: an embed inside any of them never renders, and neither does one a table cell's end splits or one in a cell Reading view drops, so none is a card image
+    const scan = scanOpaque(content);
+    const renders = (start: number, end: number) =>
+      !scan.isOpaque(start) &&
+      !scan.crossesTableCell(start, end) &&
+      !scan.isInDroppedTableCell(start);
+
+    // Collect all embeds with positions
+    const embeds: EmbedMatch[] = [];
+
+    // Extract cardlink images first
+    if (includeCardLink) {
+      for (const block of scan.cardlinkBlocks) {
+        const match = CARDLINK_IMAGE_REGEX.exec(block.content);
+        if (match) {
+          let imagePath = match[1].trim();
+          // Remove surrounding quotes if present
+          if (
+            (imagePath.startsWith('"') && imagePath.endsWith('"')) ||
+            (imagePath.startsWith("'") && imagePath.endsWith("'"))
+          ) {
+            imagePath = imagePath.slice(1, -1);
+          }
+          // Strip wikilink syntax if present
+          imagePath = stripWikilinkSyntax(imagePath);
+          if (imagePath) {
+            embeds.push({
+              path: imagePath,
+              invert: false,
+              position: block.start,
+            });
+          }
+        }
+      }
+    }
+
+    // Extract wikilink embeds
+    for (const match of content.matchAll(WIKILINK_EMBED_REGEX)) {
+      const position = match.index;
+      if (renders(position, position + match[0].length)) {
+        embeds.push({
+          // An escaped pipe, which a table needs, is the alias separator in a table and outside one alike (measured), so `![[a.png\|100]]` names `a.png`, while `![[a.png\#h]]` names `a.png\` and shows nothing
+          path: readWikilinkPath(match[0].slice(3, -2)),
+          invert: isInvertedWikilinkEmbed(match[0]),
+          position,
+        });
+      }
+    }
+
+    // Extract Markdown image embeds
+    for (const match of content.matchAll(MD_IMAGE_REGEX)) {
+      const position = match.index;
+      if (renders(position, position + match[0].length)) {
+        // The fragment is split off before resolution, since getFirstLinkpathDest does not strip one and `![](x.png#invert)` would resolve to nothing
+        const { path, subpath } = splitMarkdownDestination(match[1]);
+        // `![](<>)` and `![]()` name nothing
+        if (!path) continue;
+        embeds.push({
+          path,
+          invert: subpath.endsWith(INVERT_EMBED_SUFFIX),
+          position,
+        });
+      }
+    }
+
+    // Sort by position (document order)
+    embeds.sort((a, b) => a.position - b.position);
+
+    // Deduplicate by path, so a path written twice is resolved once
+    const seenPaths = new Set<string>();
+    const uniqueEmbeds = embeds.filter((e) => {
+      if (seenPaths.has(e.path)) return false;
+      seenPaths.add(e.path);
+      return true;
+    });
+
+    // Deduplicated by resolved URL too, ignoring the invert marker, against the caller's own images as well: `youtu.be/X` beside `watch?v=X`, `![[a.png]]` beside `![](a.png)`, or `![[a.png]]` beside `![[Attachments/a.png#invert]]`, are two paths to one picture, which would otherwise take two slots and leave the renderer's own dedup showing fewer pictures; the first in document order wins, as the path dedup's does
+    const seen = new Set([...seenUrls].map(stripInvertMarker));
+    const urls: string[] = [];
+    const reserve: string[] = [];
+    const unresolvedLinkPaths: string[] = [];
+
+    // Every embed is resolved, past the cap too, so a slot whose picture fails can be refilled with the next one; a 100KB link dump of 8,000 embeds resolves in 42ms (desktop, measured)
+    for (const embed of uniqueEmbeds) {
+      const candidate = resolveEmbedCandidate(
+        embed.path,
+        embed.invert,
+        file.path,
+        app,
+        includeYoutube,
+        youtubeTargetWidth
+      );
+      if (!candidate) continue;
+      // Recorded only ahead of the last slot, so only an embed an arriving image could put on the card is reported
+      if ('unresolvedLinkPath' in candidate) {
+        if (urls.length < maxImages) {
+          unresolvedLinkPaths.push(candidate.unresolvedLinkPath);
+        }
+        continue;
+      }
+      const key = stripInvertMarker(candidate.url);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (urls.length < maxImages) urls.push(candidate.url);
+      else reserve.push(candidate.url);
+    }
+
+    return { urls, reserve, unresolvedLinkPaths };
+  });
 }

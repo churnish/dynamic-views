@@ -1,9 +1,20 @@
 import {
   confinesInlineSpanToLine,
   findHiddenBlocks,
+  findInlineSearchEnd,
+  holdsParagraphText,
+  innermostMarker,
   isInlineSpanStopLine,
   isParagraphContinued,
+  isSetextUnderline,
+  isSetextUnderlineShaped,
+  lineEndAt,
+  lineStartAt,
+  meetOpenParagraph,
+  opensRawHtmlBlock,
+  readListMarker,
   type HiddenBlocks,
+  type TextRange,
 } from '../../../src/core/markdown-parsing/blocks';
 
 type RangeKind = keyof HiddenBlocks;
@@ -264,6 +275,24 @@ describe('findHiddenBlocks', () => {
         hidden('- a\n\t- ```\n\t  CODE\n\t  ```\n\t- sib\n- next', 'fenced')
       ).toEqual(['```\n\t  CODE\n\t  ```\n']);
     });
+
+    it('should read the opener after two markers on one line, inside the inner item', () => {
+      expect(hidden('- - ```\n    CODE\n    ```\n- next', 'fenced')).toEqual([
+        '```\n    CODE\n    ```\n',
+      ]);
+      expect(hidden('- 1. $$\n     m\n     $$\n- next', 'math')).toEqual([
+        '$$\n     m\n     $$\n',
+      ]);
+      expect(hidden('* + %%\n    c\n    %%\n- next', 'comments')).toEqual([
+        '%%\n    c\n    %%',
+      ]);
+    });
+
+    it('should end a block opened in the inner item at a line below its content offset after a blank line', () => {
+      expect(hidden('- - ```\n    code\n\n  AFTER', 'fenced')).toEqual([
+        '```\n    code\n\n',
+      ]);
+    });
   });
 
   describe('cut-off math opener', () => {
@@ -454,10 +483,34 @@ describe('findHiddenBlocks', () => {
       ]);
     });
 
-    it('should end an unclosed comment with its list item', () => {
+    it('should run an unclosed comment in a list item to the end of the list', () => {
       expect(
         hidden('- item\n  <!--\n  hidden\n- next\n\nAFTER', 'comments')
-      ).toEqual(['  <!--\n  hidden\n']);
+      ).toEqual(['  <!--\n  hidden\n- next\n\n']);
+      expect(
+        hidden('> a\n> > <!--\n> > x\n>\n> b\n\nAFTER', 'comments')
+      ).toEqual(['> > <!--\n> > x\n>\n> b\n']);
+    });
+
+    // Reading view writes a `-->` as typed, so one anywhere later in the list or quote closes the comment, in code included
+    it('should close a comment past its list item at the first later closer', () => {
+      expect(hidden('- a\n  <!--\n- b -->\n- c\n\nAFTER', 'comments')).toEqual([
+        '  <!--\n- b -->',
+      ]);
+      expect(
+        hidden('- a\n  <!--\n  x\n- b\n\n  ```\n  -->\n  ```\n- d', 'comments')
+      ).toEqual(['  <!--\n  x\n- b\n\n  ```\n  -->']);
+    });
+
+    it('should show the rest of a closing line as raw HTML', () => {
+      expect(hidden('<!-- a --> **b**\nAFTER', 'shownHtml')).toEqual([
+        ' **b**\n',
+      ]);
+      expect(hidden('<!--\nx\n--> ![[i.png]]\nAFTER', 'shownHtml')).toEqual([
+        ' ![[i.png]]\n',
+      ]);
+      expect(hidden('<!-- a -->  \nAFTER', 'shownHtml')).toEqual([]);
+      expect(hidden('%% a %% **b**\nAFTER', 'shownHtml')).toEqual([]);
     });
 
     it('should open a comment at 4 spaces or a tab inside a list item', () => {
@@ -559,6 +612,127 @@ describe('findHiddenBlocks', () => {
 
     it('should not open a declaration without a letter after `<!`', () => {
       expect(hidden('a\n<!1>\nb', 'html')).toEqual([]);
+    });
+
+    it('should show the rest of a closing line as raw HTML', () => {
+      expect(hidden('<pre>\nx\n</pre> **b**\nAFTER', 'shownHtml')).toEqual([
+        ' **b**\n',
+      ]);
+      expect(hidden('para\n<?php x ?> **b**\nmore', 'shownHtml')).toEqual([
+        ' **b**\n',
+      ]);
+    });
+
+    // The browser reads a raw text element to its end tag, past the end of its list item, while the item's end closes a `<pre>`
+    it('should run an unclosed raw text block in a list item to the end of the list', () => {
+      expect(hidden('- a\n  <script>\n  x\n- b\n- c\n\nAFTER', 'html')).toEqual(
+        ['  <script>\n  x\n- b\n- c\n\n']
+      );
+      expect(
+        hidden('- a\n  <script>\n  x\n- b </script> c\n- d', 'html')
+      ).toEqual(['  <script>\n  x\n- b </script>']);
+      expect(hidden('- a\n  <pre>\n  x\n- b\n\nAFTER', 'html')).toEqual([
+        '  <pre>\n  x\n',
+      ]);
+      expect(hidden('- a\n  <?php\n  x\n- b\n\nAFTER', 'html')).toEqual([
+        '  <?php\n  x\n',
+      ]);
+    });
+  });
+
+  // Text 5 or more columns past a list marker is indented code, which goes on while lines sit 4 columns past the item's content offset
+  describe('indented code on a marker line', () => {
+    it.each<[string, string[]]>([
+      ['-     code\n\nAFTER', ['code\n']],
+      ['1.     code\n\nAFTER', ['code\n']],
+      ['- -     code\n\nAFTER', ['code\n']],
+      [
+        '- a\n  -     code\n        more code\n\nAFTER',
+        ['code\n        more code\n'],
+      ],
+      ['- a\n  -      code\n  more\n\nAFTER', ['code\n']],
+      ['- a\n  -  \t  code\n\nAFTER', ['code\n']],
+      ['-     <!--\n\nAFTER', ['<!--\n']],
+    ])('should find the code in %j', (input, code) => {
+      expect(hidden(input, 'indented')).toEqual(code);
+    });
+
+    it('should leave text 4 columns past the marker as the item text', () => {
+      expect(hidden('-    x\n\nAFTER', 'indented')).toEqual([]);
+      expect(hidden('- a\n  -\tcode\n\nAFTER', 'indented')).toEqual([]);
+    });
+
+    it('should open no block inside the code', () => {
+      expect(hidden('-     <!--\n\nAFTER', 'comments')).toEqual([]);
+    });
+  });
+
+  // Each list item runs from its marker and each quote from its `>`, to the start of the line that ends it, without trailing blank lines
+  describe('list items and quotes', () => {
+    it('should record each item and the list', () => {
+      const input = '- a\n  - b\n- c\n\nAFTER';
+      expect(hidden(input, 'containers')).toEqual([
+        '- a\n  - b\n',
+        '- b\n',
+        '- c\n',
+      ]);
+      expect(hidden(input, 'sections')).toEqual(['- a\n  - b\n- c\n']);
+    });
+
+    it('should keep an item open across a blank line it continues past', () => {
+      const input = '- a\n\n  P1\n- b';
+      expect(hidden(input, 'containers')).toEqual(['- a\n\n  P1\n', '- b']);
+      expect(hidden(input, 'sections')).toEqual([input]);
+    });
+
+    it('should record each quote, a lazy line included', () => {
+      const input = '> a\n> > b\nlazy\n>\n> c\n\nAFTER';
+      expect(hidden(input, 'containers')).toEqual([
+        '> a\n> > b\nlazy\n>\n> c\n',
+        '> b\nlazy\n',
+      ]);
+      expect(hidden(input, 'sections')).toEqual(['> a\n> > b\nlazy\n>\n> c\n']);
+    });
+
+    it('should hold a quote opened in a list item inside the list', () => {
+      const input = '- > a\n  > b\n- c\n\nAFTER';
+      expect(hidden(input, 'containers')).toEqual([
+        '- > a\n  > b\n',
+        '> a\n  > b\n',
+        '- c\n',
+      ]);
+      expect(hidden(input, 'sections')).toEqual(['- > a\n  > b\n- c\n']);
+    });
+
+    it('should hold a list inside a quote in the quote', () => {
+      const input = '> - a\n> - b\n\nAFTER';
+      expect(hidden(input, 'containers')).toEqual([
+        '> - a\n> - b\n',
+        '- a\n',
+        '- b\n',
+      ]);
+      expect(hidden(input, 'sections')).toEqual(['> - a\n> - b\n']);
+    });
+
+    it('should record nothing for a note without a list or quote', () => {
+      expect(findHiddenBlocks('a\n\nb').containers).toEqual([]);
+      expect(findHiddenBlocks('a\n\nb').sections).toEqual([]);
+    });
+
+    it('should record each list item with its content offset and the quote depth of its list', () => {
+      const input = '- a\n  1.  b\n\n> * c\n\nAFTER';
+      const items = findHiddenBlocks(input).listItems;
+      expect(
+        items.map(({ start, end, contentOffset, depth }) => [
+          input.slice(start, end),
+          contentOffset,
+          depth,
+        ])
+      ).toEqual([
+        ['- a\n  1.  b\n', 2, 0],
+        ['1.  b\n', 6, 0],
+        ['* c\n', 2, 1],
+      ]);
     });
   });
 
@@ -690,8 +864,7 @@ describe('inline span line tests', () => {
     ['2. item', 0],
     ['```', 0],
     ['***', 0],
-    ['=====', 0],
-    ['--', 0],
+    ['---', 0],
     ['<div>', 0],
     ['</details>', 0],
     ['<meta>', 0],
@@ -700,7 +873,7 @@ describe('inline span line tests', () => {
     ['<!DOCTYPE html>', 0],
     ['<![CDATA[', 0],
   ] as const)('should stop a search at %j from depth %i', (line, depth) => {
-    expect(isInlineSpanStopLine(line, depth)).toBe(true);
+    expect(isInlineSpanStopLine(line, depth, null)).toBe(true);
   });
 
   it.each([
@@ -715,12 +888,105 @@ describe('inline span line tests', () => {
     ['```js`', 0],
     ['    # not a heading', 0],
     ['> q', 1],
+    ['=====', 0],
+    ['--', 0],
   ] as const)(
     'should continue a search through %j at depth %i',
     (line, depth) => {
-      expect(isInlineSpanStopLine(line, depth)).toBe(false);
+      expect(isInlineSpanStopLine(line, depth, null)).toBe(false);
     }
   );
+
+  it("should stop at a run of `=` or `-` only where it underlines the paragraph's one line", () => {
+    expect(isInlineSpanStopLine('=====', 0, 'a $x')).toBe(true);
+    expect(isInlineSpanStopLine('--', 0, 'a $x')).toBe(true);
+    expect(isInlineSpanStopLine('> ===', 1, '> a $x')).toBe(true);
+    // Under a paragraph of two or more lines, or indented past the text, the run is text
+    expect(isInlineSpanStopLine('=====', 0, null)).toBe(false);
+    expect(isInlineSpanStopLine(' ==', 0, 'a $x')).toBe(false);
+    // `---` is a thematic break wherever it does not underline
+    expect(isInlineSpanStopLine('---', 0, null)).toBe(true);
+  });
+
+  describe('findInlineSearchEnd', () => {
+    /** Where a search for a span opened on the first line of `text` stops, with no closer limiting it. */
+    function searchEndFromFirstLine(text: string): number {
+      return findInlineSearchEnd(text, 0, lineEndAt(text, 0), text.length);
+    }
+
+    it.each([
+      // Under a paragraph of two lines Reading view shows the run as text, and math or a comment spans it (Obsidian 1.16.0)
+      'a $x\nb\n===\nc$',
+      'a $x\nb\n--\nc$',
+      '> a $x\n> b\n> ===\n> c$',
+      'z\na $x\n===\nc$',
+    ])('should search %j through its run of `=` or `-`', (text) => {
+      expect(searchEndFromFirstLine(text)).toBe(text.length);
+    });
+
+    it.each([
+      ['a $x\n===\nc$', 5],
+      ['- a $x\n  ===\n  c$', 7],
+    ])(
+      'should stop the search in %j at the underline of a one-line paragraph',
+      (text, end) => {
+        expect(searchEndFromFirstLine(text)).toBe(end);
+      }
+    );
+
+    // Reading view shows `a <!-- x` as a heading under each block (Obsidian 1.16.0): the block ends any paragraph above it, so `a` is its paragraph's only line, which `===` underlines
+    it.each([
+      '```\nc\n```\na <!-- x\n===\n-->',
+      '```\nx\n\ny\n```\na <!-- x\n===\n-->',
+      '$$\nm\n$$\na <!-- x\n===\n-->',
+      '%%\nc\n%%\na <!-- x\n===\n-->',
+      '<!--\nc\n-->\na <!-- x\n===\n-->',
+      '    code\na <!-- x\n===\n-->',
+      '> ```\n> c\n> ```\n> a <!-- x\n> ===\n> -->',
+    ])(
+      'should stop the search in %j at the underline, given the blocks raw text holds',
+      (text) => {
+        const openerStart = text.indexOf('a <!--');
+        const search = (blocks: readonly TextRange[]) =>
+          findInlineSearchEnd(
+            text,
+            openerStart,
+            lineEndAt(text, openerStart),
+            text.length,
+            blocks
+          );
+        expect(search(findHiddenBlocks(text).all)).toBe(
+          text.indexOf('===', openerStart) - (text.includes('> ===') ? 2 : 0)
+        );
+      }
+    );
+
+    it('should read a block’s lines as paragraph text when given no blocks, as for text with them cut', () => {
+      const text = '```\nc\n```\na <!-- x\n===\n-->';
+      const openerStart = text.indexOf('a <!--');
+      expect(
+        findInlineSearchEnd(
+          text,
+          openerStart,
+          lineEndAt(text, openerStart),
+          text.length
+        )
+      ).toBe(text.length);
+    });
+
+    it('should read a paragraph opened after a setext heading as one line', () => {
+      const text = 'x\n===\na $b\n===\nc$';
+      const openerStart = text.indexOf('a $b');
+      expect(
+        findInlineSearchEnd(
+          text,
+          openerStart,
+          lineEndAt(text, openerStart),
+          text.length
+        )
+      ).toBe(text.indexOf('===', openerStart));
+    });
+  });
 
   describe('isParagraphContinued', () => {
     /** Whether the paragraph holding the first line of `text` goes on past it. */
@@ -741,6 +1007,7 @@ describe('inline span line tests', () => {
       'a\n\tb',
       'a\n    b',
       'a\r\nb',
+      'a\n ==',
     ])('should continue the first line of %j', (text) => {
       expect(firstLineContinues(text)).toBe(true);
     });
@@ -756,8 +1023,16 @@ describe('inline span line tests', () => {
       '---\nb',
       '\nb',
       'a\n<div>',
+      'a\n===',
+      'a\n--',
     ])('should end the paragraph at the first line of %j', (text) => {
       expect(firstLineContinues(text)).toBe(false);
+    });
+
+    it('should continue a paragraph of two lines through a run of `=` or `-`, which is text there', () => {
+      const text = 'a\nb\n===';
+      expect(isParagraphContinued(text, 2, 3)).toBe(true);
+      expect(isParagraphContinued('a\nb\n--', 2, 3)).toBe(true);
     });
   });
 
@@ -766,5 +1041,133 @@ describe('inline span line tests', () => {
     expect(confinesInlineSpanToLine('> [!note] Budget: $500')).toBe(true);
     expect(confinesInlineSpanToLine('[!note] not in a quote')).toBe(false);
     expect(confinesInlineSpanToLine('para $x')).toBe(false);
+  });
+});
+
+describe('readListMarker', () => {
+  it('should chain the markers nested on one line, columns counted from the line', () => {
+    const marker = readListMarker('- 1. [ ] x', 0);
+    expect(marker).toMatchObject({ indent: 0, contentOffset: 2, type: '-' });
+    expect(marker?.nested).toMatchObject({
+      indent: 2,
+      contentOffset: 5,
+      type: '.',
+      textStart: 9,
+      nested: null,
+    });
+    expect(marker && innermostMarker(marker)).toBe(marker?.nested);
+  });
+
+  it('should read no nested marker after a task checkbox, past 4 spaces or in a thematic break', () => {
+    expect(readListMarker('- [ ] - x', 0)?.nested).toBeNull();
+    expect(readListMarker('-     - x', 0)?.nested).toBeNull();
+    expect(readListMarker('- * * *', 0)?.nested).toBeNull();
+    expect(readListMarker('- -[ ] x', 0)?.nested).toBeNull();
+  });
+});
+
+describe('isSetextUnderlineShaped', () => {
+  it('should match a run of `=` or `-` alone past a quote prefix and up to 3 columns', () => {
+    expect(isSetextUnderlineShaped('===')).toBe(true);
+    expect(isSetextUnderlineShaped('   --')).toBe(true);
+    expect(isSetextUnderlineShaped('> > =')).toBe(true);
+    expect(isSetextUnderlineShaped('    ===')).toBe(false);
+    expect(isSetextUnderlineShaped('= =')).toBe(false);
+    expect(isSetextUnderlineShaped('=-')).toBe(false);
+  });
+
+  it('should not match a run with a space or tab after it, which Reading view shows as text', () => {
+    expect(isSetextUnderlineShaped('== ')).toBe(false);
+    expect(isSetextUnderlineShaped('--\t')).toBe(false);
+  });
+});
+
+describe('holdsParagraphText', () => {
+  it('should read a list item with no text as none, a checkbox ending its line as text', () => {
+    expect(holdsParagraphText('-')).toBe(false);
+    expect(holdsParagraphText('> 1.')).toBe(false);
+    expect(holdsParagraphText('- -')).toBe(false);
+    expect(holdsParagraphText('- [ ]')).toBe(true);
+    expect(holdsParagraphText('--')).toBe(true);
+  });
+});
+
+describe('isSetextUnderline', () => {
+  it.each([
+    ['a', '==='],
+    ['a', '-'],
+    ['a', '--'],
+    ['> a', '> ---'],
+    ['- a', '  --'],
+    ['1. a', '   =='],
+    // Left of the item's text or in a shallower quote, the underline continues the text lazily
+    ['1. a', '  =='],
+    ['- a', '==='],
+    ['> a', '=='],
+    ['> a', '--'],
+  ])('should make %j over %j a heading', (text, underline) => {
+    expect(isSetextUnderline(text, underline)).toBe(true);
+  });
+
+  it.each([
+    ['a', ' =='],
+    ['a', '   =='],
+    ['a', '\t=='],
+    ['- a', '   =='],
+    ['a', '== '],
+    ['a', '- '],
+    ['a', '> ==='],
+    // Left of the item's text or in a shallower quote, `---` is a thematic break and `-` a list item
+    ['- a', '---'],
+    ['> a', '---'],
+    ['> a', '-'],
+    ['- a', ' -'],
+  ])('should leave %j over %j no heading', (text, underline) => {
+    expect(isSetextUnderline(text, underline)).toBe(false);
+  });
+});
+
+describe('meetOpenParagraph', () => {
+  it('should underline only a paragraph of one line, a longer one taking the run as text', () => {
+    expect(meetOpenParagraph('===', 0, 'a')).toBe('underlines');
+    expect(meetOpenParagraph('===', 0, null)).toBe('continues');
+    expect(meetOpenParagraph('--', 0, null)).toBe('continues');
+    expect(meetOpenParagraph(' ==', 0, 'a')).toBe('continues');
+    expect(meetOpenParagraph('---', 0, null)).toBe('ends');
+    expect(meetOpenParagraph('-', 0, null)).toBe('ends');
+    expect(meetOpenParagraph('b', 0, 'a')).toBe('continues');
+    expect(meetOpenParagraph('', 0, 'a')).toBe('ends');
+  });
+});
+
+describe('opensRawHtmlBlock', () => {
+  it('should match a block-level tag, a lone tag or a hidden raw HTML block start, not an inline tag with text after it', () => {
+    expect(opensRawHtmlBlock('<div>a | b</div>', 0)).toBe(true);
+    expect(opensRawHtmlBlock('</div> a', 0)).toBe(true);
+    expect(opensRawHtmlBlock('<span title="a|b">', 0)).toBe(true);
+    expect(opensRawHtmlBlock('<pre>x', 0)).toBe(true);
+    expect(opensRawHtmlBlock('- <div>x', 2)).toBe(true);
+    expect(opensRawHtmlBlock('<span>a</span>', 0)).toBe(false);
+    expect(opensRawHtmlBlock('a <div>', 0)).toBe(false);
+  });
+});
+
+describe('lineStartAt', () => {
+  it('should find the start of the line holding a position', () => {
+    expect(lineStartAt('ab\ncd', 0)).toBe(0);
+    expect(lineStartAt('ab\ncd', 2)).toBe(0);
+    expect(lineStartAt('ab\ncd', 3)).toBe(3);
+    expect(lineStartAt('ab\ncd', 5)).toBe(3);
+    expect(lineStartAt('\nab', 0)).toBe(0);
+    expect(lineStartAt('\nab', 1)).toBe(1);
+  });
+});
+
+describe('lineEndAt', () => {
+  it('should find the line break ending the line holding a position, or the content end', () => {
+    expect(lineEndAt('ab\ncd', 0)).toBe(2);
+    expect(lineEndAt('ab\ncd', 2)).toBe(2);
+    expect(lineEndAt('ab\ncd', 3)).toBe(5);
+    expect(lineEndAt('ab\n', 3)).toBe(3);
   });
 });

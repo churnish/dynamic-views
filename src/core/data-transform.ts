@@ -937,9 +937,9 @@ export function resolveBasesProperty(
         display?: { data?: string };
       };
       if (valueObj.sourcePath !== undefined || valueObj.display !== undefined) {
-        // Wrap internal link in wikilink syntax for renderTextWithLinks
+        // Wrap internal link in wikilink syntax for renderTextWithLinks. A display is shown as written whenever the link has one, as Bases Cards shows it (Obsidian 1.16.0): an empty one (`[[x|]]`, `link("x", "")`) as an empty link, and one equal to the target as the target unsplit, `x#h` rather than `x > h`. A link without one has a null display.
         const displayText = valueObj.display?.data;
-        if (displayText && displayText !== result) {
+        if (displayText != null) {
           return `[[${result}|${displayText}]]`;
         }
         return `[[${result}]]`;

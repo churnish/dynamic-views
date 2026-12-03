@@ -1450,6 +1450,46 @@ describe('data-transform', () => {
       });
     });
 
+    // A wikilink value carries its target on .data and its alias on .display, null when it has none (Obsidian 1.16.0)
+    describe('wikilink values (Bases)', () => {
+      it.each([
+        ['no display', null, '[[note#a]]'],
+        ['an empty display', { data: '' }, '[[note#a|]]'],
+        ['a whitespace display', { data: ' ' }, '[[note#a| ]]'],
+        [
+          'a display equal to the target',
+          { data: 'note#a' },
+          '[[note#a|note#a]]',
+        ],
+        ['an alias', { data: 'Alias' }, '[[note#a|Alias]]'],
+      ])('wraps a link with %s as %j', async (_label, display, expected) => {
+        const { getBasesPropertyValue } =
+          (await import('../../src/core/property-extraction')) as any;
+        getBasesPropertyValue.mockReturnValueOnce({
+          data: 'note#a',
+          sourcePath: 'test.md',
+          display,
+        });
+
+        const result = resolveBasesProperty(
+          mockApp,
+          'related',
+          { file: { path: 'test.md' }, getValue: vi.fn() } as any,
+          {
+            path: 'test.md',
+            folderPath: '',
+            tags: [],
+            yamlTags: [],
+            ctime: 0,
+            mtime: 0,
+          } as any,
+          mockSettings
+        );
+
+        expect(result).toBe(expected);
+      });
+    });
+
     describe('date-typed values (Bases)', () => {
       it('should use styled formatting for a property isTimestampProperty recognizes', async () => {
         const { getBasesPropertyValue } =

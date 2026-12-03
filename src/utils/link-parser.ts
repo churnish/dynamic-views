@@ -82,6 +82,20 @@ export function splitMarkdownDestination(destination: string): {
       };
 }
 
+/** A wikilink's target, its link text before any alias, as Obsidian links it (Obsidian 1.16.0): one backslash ending the target comes off. An escaped pipe is the alias separator, so `[[note\|alias]]` links `note` and shows `alias`, and `[[note\]]` links `note` while showing `note\`. A backslash before a `#` stays, so `[[x.png\#h]]` names `x.png\`, which resolves to no file. */
+export function readWikilinkTarget(target: string): string {
+  return target.endsWith('\\') ? target.slice(0, -1) : target;
+}
+
+/** A wikilink's target as Reading view shows it with no alias, in the text and in the Properties panel alike (Obsidian 1.16.0): the parts of a heading or block path trimmed and joined by ` > `, so `[[a#b#^c]]` shows `a > b > ^c`, and an empty part dropped, so `[[#h]]` shows `h`. */
+export function showWikilinkTarget(target: string): string {
+  return target
+    .split('#')
+    .map((part) => part.trim())
+    .filter((part) => part !== '')
+    .join(' > ');
+}
+
 /**
  * Segment of text that is either plain text or a link
  */
@@ -117,9 +131,9 @@ function stripTrailingPunctuation(url: string): [string, string] {
 export function findLinksInText(text: string): TextSegment[] {
   const segments: TextSegment[] = [];
 
-  // Combined pattern to match all link types (non-anchored)
+  // Combined pattern to match all link types (non-anchored). A wikilink's alias may be empty: `[[note|]]` is a link
   const linkPattern =
-    /!\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|!\[([^\]]*)\]\((?:<([^>]+)>|([^)]+))\)|\[([^\]]+)\]\((?:<([^>]+)>|([^)]+))\)|<([a-z][a-z0-9+.-]*:\/\/[^>]+)>|([a-z][a-z0-9+.-]*:\/\/[^\s<>[\]()]+)/gi;
+    /!\[\[([^\]|]+)(?:\|([^\]]*))?\]\]|\[\[([^\]|]+)(?:\|([^\]]*))?\]\]|!\[([^\]]*)\]\((?:<([^>]+)>|([^)]+))\)|\[([^\]]+)\]\((?:<([^>]+)>|([^)]+))\)|<([a-z][a-z0-9+.-]*:\/\/[^>]+)>|([a-z][a-z0-9+.-]*:\/\/[^\s<>[\]()]+)/gi;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -139,20 +153,22 @@ export function findLinksInText(text: string): TextSegment[] {
 
     // Construct ParsedLink directly from capture groups
     if (match[1] !== undefined) {
-      // Group 1-2: Embedded wikilink ![[path|alias]]
+      // Group 1-2: Embedded wikilink ![[path|alias]]. The Properties panel and Bases Cards show an embed in a property as the text written, alias, size and brackets included (Obsidian 1.16.0), so `![[x.jpg|100]]` shows `![[x.jpg|100]]`
+      const url = readWikilinkTarget(match[1]);
       parsed = {
         type: 'internal',
-        url: match[1],
-        caption: match[2] || match[1],
+        url,
+        caption: rawMatch,
         isEmbed: true,
         isWebUrl: false,
       };
     } else if (match[3] !== undefined) {
-      // Group 3-4: Wikilink [[path|alias]]
+      // Group 3-4: Wikilink [[path|alias]]. An empty alias shows an empty link to the target, as the Properties panel and Bases Cards show `[[note#h|]]` (Obsidian 1.16.0)
+      const url = readWikilinkTarget(match[3]);
       parsed = {
         type: 'internal',
-        url: match[3],
-        caption: match[4] || match[3],
+        url,
+        caption: match[4] ?? showWikilinkTarget(match[3]),
         isEmbed: false,
         isWebUrl: false,
       };

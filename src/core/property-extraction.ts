@@ -13,6 +13,7 @@ import {
   UrlValue,
 } from 'obsidian';
 import type { App, BasesEntry, BasesPropertyId } from 'obsidian';
+import { readWikilinkPath } from './image';
 import { stripNotePrefix } from './property-display';
 import {
   extractTimestamp,
@@ -127,6 +128,7 @@ export function getFirstPropertyName(propertyString: string): string {
 
 /** One value a property holds, with the Bases function that made it. */
 export interface PropertyValueItem {
+  /** The value as text; for a wikilink value, the file path it links. */
   text: string;
   /** `icon()`, `image()` or `html()`; `link` for a wikilink or URL value; else null (note text, a number, a date, a plain formula string). */
   type: 'icon' | 'image' | 'html' | 'link' | null;
@@ -139,6 +141,17 @@ function readValueType(value: unknown): PropertyValueItem['type'] {
   if (value instanceof HTMLValue) return 'html';
   if (value instanceof LinkValue || value instanceof UrlValue) return 'link';
   return null;
+}
+
+/** A value's text and Bases function. A wikilink value's `data` is its link text before any alias as written, so `[[x.png\|100]]` holds `x.png\` and `[[x.png#h]]` holds `x.png#h` (measured); it is read to the file path Obsidian's metadata cache links, as `stripWikilinkSyntax` reads a wikilink in a list, so both forms of one link name the same file. */
+function readValueItem(
+  value: unknown,
+  data: string | number
+): PropertyValueItem {
+  const text = String(data);
+  return value instanceof LinkValue
+    ? { text: readWikilinkPath(text), type: 'link' }
+    : { text, type: readValueType(value) };
 }
 
 /** A date value as text in the plugin's date settings, the read and format `resolveCardTitle` uses, or null for anything that is not a date. */
@@ -171,7 +184,7 @@ function readListItem(
   if (item && typeof item === 'object' && 'data' in item) {
     const data = item.data;
     if (typeof data === 'string' || typeof data === 'number') {
-      return { text: String(data), type: readValueType(item) };
+      return readValueItem(item, data);
     }
   }
   return null;
@@ -228,8 +241,8 @@ export function getAllPropertyValues(
       if (read && read.text.trim()) values.push(read);
     }
   } else if (typeof data === 'string' || typeof data === 'number') {
-    const text = String(data);
-    if (text.trim()) values.push({ text, type: readValueType(value) });
+    const item = readValueItem(value, data);
+    if (item.text.trim()) values.push(item);
   }
 
   return values;

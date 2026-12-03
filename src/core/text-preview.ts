@@ -4,15 +4,28 @@
 
 import { App, TFile } from 'obsidian';
 import {
+  createInnermostRangeReader,
+  findHiddenBlocks,
   isParagraphContinued,
+  lineEndAt,
+  lineStartAt,
+  measureIndent,
+  readQuoteInItem,
+  readQuotePrefix,
   type TextRange,
+  withoutCarriageReturn,
 } from './markdown-parsing/blocks';
 import {
   cutDefinitions,
   normalizeReferenceLabel,
   resolveReferenceLinks,
 } from './markdown-parsing/definitions';
-import { findInlineCodeSpans } from './markdown-parsing/inline-code';
+import { cutSetextHeadings } from './markdown-parsing/headings';
+import { findInlineCodeSpans, isEscaped } from './markdown-parsing/inline-code';
+import {
+  dropSpansBrokenByEmphasis,
+  type BreakableRange,
+} from './markdown-parsing/emphasis';
 import { cutInlineMath } from './markdown-parsing/inline-math';
 import {
   AUTOLINK_EMAIL,
@@ -24,7 +37,10 @@ import {
   WIKILINK_CHAR,
 } from './markdown-parsing/inline-syntax';
 import { scanOpaque } from './markdown-parsing/opaque-scan';
+import { cutTables } from './markdown-parsing/tables';
+import { showWikilinkTarget } from '../utils/link-parser';
 import { readNote } from '../utils/note-read';
+import { runInLoadSlice } from '../utils/load-slice';
 import {
   stripFrontmatter,
   truncateAtLineBoundary,
@@ -59,25 +75,70 @@ const TAG_CHAR = String.raw`[\p{L}\p{M}\p{N}\p{Extended_Pictographic}_\-/]`;
 
 interface MarkdownPattern {
   pattern: RegExp;
-  /** Replacement string — `''` drops the match, `'$1'` keeps a capture group */
-  replacement: string;
+  /** Replacement string — `''` drops the match, `'$1'` keeps a capture group — or a function of the match, where a string cannot express the result */
+  replacement: string | ((match: string) => string);
+}
+
+/** A run of list markers opening a line, each with any task checkbox after it, as in `- - [ ] x` or `1. - x`: Reading view opens one nested item per marker. A marker needs a space or tab after it, or the line's end, and a checkbox a space or tab even at the line's end, so `-[ ] x`, `- [ ]x` and `- [ ]` show `[ ]` while `- [ ] ` is an empty task. */
+const LIST_MARKER_RUN = String.raw`(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)(?:\[[^\]]\][ \t]+)?)+`;
+
+const ORDERED_MARKER_REGEX = /\d{1,9}[.)]/g;
+
+/** Elements Reading view lays out on lines of their own, so the text on either side of one of their tags never runs together: `<div>a</div><div>b</div>` shows `a` and `b` apart. A `<hr>` has no end tag. */
+const SEPARATING_ELEMENTS =
+  'address|article|aside|blockquote|br|caption|center|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hgroup|legend|li|main|menu|nav|ol|optgroup|option|p|search|section|summary|table|tbody|td|tfoot|th|thead|tr|ul';
+
+/** A wikilink's text between its brackets as Reading view shows it, every character as written, escapes, emphasis and code included: the alias after the first pipe, escaped or not, so `[[a\|b]]` shows `b` and `[[a|b\|c]]` shows `b\|c`, else the target. */
+function showWikilinkText(inner: string): string {
+  const pipe = inner.indexOf('|');
+  return pipe === -1 ? showWikilinkTarget(inner) : inner.slice(pipe + 1);
+}
+
+/** A list marker run as the preview shows it: bullets and checkboxes dropped, ordered markers kept, as no pattern strips an ordered marker. */
+function keepOrderedMarkers(run: string): string {
+  const ordered = run.match(ORDERED_MARKER_REGEX);
+  return ordered ? `${ordered.join(' ')} ` : '';
 }
 
 /**
  * Markdown patterns for syntax stripping, applied in order by `stripMarkdownSyntax` once its earlier steps have run.
  *
+ * Wikilinks and embeds are set aside before these run (`findLiteralSpans`), so no pattern reads their text, except one an emphasis opened before it closes inside, and the `[` of a Markdown link or image such an emphasis breaks is set aside, so the link patterns leave it as text.
+ *
  * Ordering matters:
- * 1. Thematic breaks first, so `* * *` and `- - -` lose no marker to emphasis or the bullet pattern before the break pattern sees them whole.
- * 2. Bold and italic (`***`) before bold (`**`) before italic (`*`), longer runs first, and the same for underscores.
- * 3. Wikilinks before Markdown links: a link label matches a wikilink's inner brackets, so `[[Some Note]](url)` would otherwise be read as a link and preview as `[Some Note]`.
- * 4. Task markers before bare checkboxes and bullet markers, so `- [ ]` strips whole rather than to `[ ]`.
- * 5. Raw-text HTML elements before the generic tag sweep, since their text is not content.
+ * 1. Thematic breaks first, so `* * *` and `- - -` lose no marker to emphasis or the list marker pattern before the break pattern sees them whole.
+ * 2. Links before list markers, so a link label stops at a list item's line as it stops at the end of its paragraph.
+ * 3. Bare checkboxes before list markers, so only a checkbox the note opens a line with is read as one, and the `[ ]` left after the task in `- [ ] [ ] x` stays.
+ * 4. List markers before emphasis, so an emphasized `*-*` that leaves `-` at the start of a line keeps it, and `* a *b*` loses its marker before emphasis pairs the asterisks.
+ * 5. Bold and italic (`***`) before bold (`**`) before italic (`*`), longer runs first, and the same for underscores.
+ * 6. Tags of elements laid out on lines of their own before the generic tag sweep, which drops a tag with nothing in its place.
  *
  * Each entry carries its own replacement rather than inferring one from the match, because capture-group counts differ per pattern and a shared heuristic silently mis-substitutes when a pattern has no groups.
  */
 const markdownPatterns: MarkdownPattern[] = [
   // Same marker each time, as Reading view requires: `-_-` is text
   { pattern: /^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm, replacement: '' }, // Thematic breaks
+  {
+    pattern: new RegExp(String.raw`!\[${LINK_LABEL}\]${LINK_DESTINATION}`, 'g'),
+    replacement: '', // Markdown images (before links, strip entirely)
+  },
+  {
+    pattern: new RegExp(
+      String.raw`\[(${LINK_LABEL})\]${LINK_DESTINATION}`,
+      'g'
+    ),
+    replacement: '$1', // Links
+  },
+  {
+    // Bare task checkboxes at the start of a line, a choice of the plugin's own, since Reading view shows `[x] text` as written; a digit is a citation such as `[1] Smith 2020`, and one mid-line is prose
+    pattern: /^[ \t]*\[[^\]\d]\](?=[ \t]|$)/gm,
+    replacement: '',
+  },
+  {
+    // `[ \t]` because `\s` crosses a newline, and a bare `- ` a cut block leaves would swallow the next line's marker
+    pattern: new RegExp(String.raw`^[ \t]*${LIST_MARKER_RUN}`, 'gm'),
+    replacement: keepOrderedMarkers,
+  },
   { pattern: /\*\*\*((?:(?!\*\*\*).)+)\*\*\*/g, replacement: '$1' }, // Bold + italic asterisks (before ** and *)
   { pattern: /___((?:(?!___).)+)___/g, replacement: '$1' }, // Bold + italic underscores (before __ and _)
   { pattern: /\*\*((?:(?!\*\*).)+)\*\*/g, replacement: '$1' }, // Bold asterisks (before *)
@@ -99,32 +160,6 @@ const markdownPatterns: MarkdownPattern[] = [
     replacement: '$1$2',
   },
   {
-    pattern: new RegExp(String.raw`!\[\[${WIKILINK_CHAR}+\]\]`, 'g'),
-    replacement: '', // Embedded wikilinks (images, etc.)
-  },
-  {
-    pattern: new RegExp(
-      String.raw`\[\[(?:[^\]|\n]|\](?!\]))+\|(${WIKILINK_CHAR}*)\]\]`,
-      'g'
-    ),
-    replacement: '$1', // Wikilinks with alias → keep alias
-  },
-  {
-    pattern: new RegExp(String.raw`\[\[(${WIKILINK_CHAR}+)\]\]`, 'g'),
-    replacement: '$1', // Wikilinks → keep link text
-  },
-  {
-    pattern: new RegExp(String.raw`!\[${LINK_LABEL}\]${LINK_DESTINATION}`, 'g'),
-    replacement: '', // Markdown images (before links, strip entirely)
-  },
-  {
-    pattern: new RegExp(
-      String.raw`\[(${LINK_LABEL})\]${LINK_DESTINATION}`,
-      'g'
-    ),
-    replacement: '$1', // Links
-  },
-  {
     // Tags: whitespace or the start of the text before `#`, and at least one character that is not an ASCII digit, since `#123` and `#12.5` are not tags while `#1a` and `#١٢٣` are
     pattern: new RegExp(
       String.raw`(^|\s)#(?=[0-9]*(?![0-9])${TAG_CHAR})${TAG_CHAR}+`,
@@ -132,26 +167,21 @@ const markdownPatterns: MarkdownPattern[] = [
     ),
     replacement: '$1',
   },
-  { pattern: /^[ \t]*[-*+][ \t]*\[[^\]]\][ \t]*/gm, replacement: '' }, // Task list markers (bullet-style)
-  { pattern: /^[ \t]*(\d+[.)][ \t]*)\[[^\]]\][ \t]*/gm, replacement: '$1' }, // Task list markers (numbered), keeping the number
-  {
-    // Bare task checkboxes at the start of a line, a choice of the plugin's own, since Reading view shows `[x] text` as written; a digit is a citation such as `[1] Smith 2020`, and one mid-line is prose
-    pattern: /^[ \t]*\[[^\]\d]\](?=[ \t]|$)/gm,
-    replacement: '',
-  },
-  { pattern: /^[ \t]*[-*+](?:[ \t]+|$)/gm, replacement: '' }, // Bullet list markers; `[ \t]` because `\s` crosses a newline, and a bare `- ` a cut block leaves would swallow the next line's marker
   { pattern: /^#{1,6}(?:[ \t].*)?$/gm, replacement: '' }, // Heading lines (full removal, [ \t] prevents cross-newline matching)
-  { pattern: /^[ \t]*\|.*\|.*$/gm, replacement: '' }, // Tables
   { pattern: new RegExp(INLINE_FOOTNOTE, 'g'), replacement: '' }, // Inline footnotes
   { pattern: /\[\^[^\]\n]+\]/g, replacement: '' }, // Footnote markers
-  {
-    pattern: /<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,
-    replacement: '', // Raw-text elements — their text is code, not prose
-  },
   {
     // Declarations and processing instructions render as nothing. The tag sweep below deliberately requires a letter after `<` so `a < b` survives, which leaves these to be handled here.
     pattern: /<!(?:DOCTYPE|\[CDATA\[)[\s\S]*?>|<\?[\s\S]*?\?>/gi,
     replacement: '',
+  },
+  {
+    // A space, which the preview's whitespace collapse keeps one of, where Reading view breaks the line
+    pattern: new RegExp(
+      String.raw`<(?:\/?(?:${SEPARATING_ELEMENTS})|hr)(?![a-zA-Z0-9-])[^>]*>`,
+      'gi'
+    ),
+    replacement: ' ',
   },
   // Tags only, at any nesting depth — dropping open and close markers alike keeps the text between them, so `<b>a <i>b</i> c</b>` collapses to `a b c`
   { pattern: new RegExp(HTML_TAG, 'g'), replacement: '' },
@@ -212,15 +242,19 @@ interface Escape extends TextRange {
 /** Only ASCII punctuation is escapable in Markdown, so a backslash before any other character stays: `C:\dir\file` keeps both backslashes. */
 const ESCAPE_REGEX = /\\([!-/:-@[-`{-~])/g;
 
-/** Every backslash escape in `text` outside the literal spans, where a backslash is shown as written. */
+/** `ESCAPE_REGEX` without the pipe, since the table cut reads an escaped pipe as a pipe, as Reading view does: `a \| b` can head a table. */
+const ESCAPE_EXCEPT_PIPE_REGEX = /\\([!-/:-@[-`{}~])/g;
+
+/** Every backslash escape `escapeRegex` matches in `text` outside the literal spans, where a backslash is shown as written. */
 function findEscapes(
   text: string,
-  literalSpans: readonly TextRange[]
+  literalSpans: readonly TextRange[],
+  escapeRegex = ESCAPE_REGEX
 ): Escape[] {
   if (!text.includes('\\')) return [];
   const escapes: Escape[] = [];
   let spanIndex = 0;
-  for (const match of text.matchAll(ESCAPE_REGEX)) {
+  for (const match of text.matchAll(escapeRegex)) {
     const start = match.index;
     while (
       spanIndex < literalSpans.length &&
@@ -245,6 +279,14 @@ interface LiteralSpan extends TextRange {
   value: LiteralValue;
 }
 
+/** A construct whose text emphasis opened before it may break (`dropSpansBrokenByEmphasis`): a literal span, or a Markdown link or image, whose text the link pattern reads. */
+interface BreakableSpan extends BreakableRange {
+  /** The value set aside while the construct stays whole; null for a link */
+  value: LiteralValue | null;
+  /** The character at `start` set aside once emphasis breaks the construct, so no later pattern reads what is left of it as one: an autolink's `<`, which the tag sweep would otherwise cut with the address, and a link's `[`; null for code and wikilinks, which no pattern reads once broken */
+  breakShield: string | null;
+}
+
 /** An autolink, `<scheme:...>` or `<address@host>`; group 1 is an email address, with any `mailto:` dropped as Reading view drops it, and group 2 a URI. */
 const AUTOLINK_REGEX = new RegExp(
   String.raw`<(?:(?:mailto:)?(${AUTOLINK_EMAIL})|(${AUTOLINK_URI}))>`,
@@ -258,39 +300,145 @@ function trimCodeSpanPadding(code: string): string {
     : code;
 }
 
+/** A wikilink or embed; group 1 holds its text between the brackets. */
+const WIKILINK_REGEX = new RegExp(
+  String.raw`!?\[\[(${WIKILINK_CHAR}+)\]\]`,
+  'g'
+);
+
+/** Every wikilink, which Reading view shows as `showWikilinkText` reads it, and every embed, which shows no text here. A backslash before `[[` makes it text, and one before an embed's `!` leaves a wikilink, so `\![[a]]` shows `!a`. */
+function findWikilinkSpans(text: string): BreakableSpan[] {
+  if (!text.includes('[[')) return [];
+  const spans: BreakableSpan[] = [];
+  for (const match of text.matchAll(WIKILINK_REGEX)) {
+    const isEmbed = match[0].startsWith('!');
+    const escaped = isEscaped(text, match.index);
+    if (escaped && !isEmbed) continue;
+    spans.push({
+      start: escaped ? match.index + 1 : match.index,
+      end: match.index + match[0].length,
+      value: {
+        text: isEmbed && !escaped ? '' : showWikilinkText(match[1]),
+        decodesEntities: false,
+      },
+      breakShield: null,
+    });
+  }
+  return spans;
+}
+
+/** Every autolink, which shows its address with character references decoded. */
+function findAutolinkSpans(text: string): BreakableSpan[] {
+  if (!text.includes('<')) return [];
+  return Array.from(text.matchAll(AUTOLINK_REGEX), (match) => ({
+    start: match.index,
+    end: match.index + match[0].length,
+    value: { text: match[1] ?? match[2], decodesEntities: true },
+    breakShield: '<',
+  }));
+}
+
+/** A link, its text in group 1, in which Reading view shows a `#tag` as written, not as a tag. */
+const LINK_TEXT_REGEX = new RegExp(
+  String.raw`\[(${LINK_LABEL})\]${LINK_DESTINATION}`,
+  'g'
+);
+
+/** Every Markdown link and image from its `[`, each holding whole any literal span it overlaps; one a literal span cuts across, or sits inside, is left to that span, as the link pattern leaves it. `literal` ascend and do not overlap. */
+function findLinkSpans(
+  text: string,
+  literal: readonly TextRange[]
+): BreakableSpan[] {
+  if (!text.includes('](')) return [];
+  const links: BreakableSpan[] = [];
+  let literalIndex = 0;
+  for (const match of text.matchAll(LINK_TEXT_REGEX)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    while (
+      literalIndex < literal.length &&
+      literal[literalIndex].end <= start
+    ) {
+      literalIndex++;
+    }
+    let holdsWhole = true;
+    for (
+      let index = literalIndex;
+      index < literal.length && literal[index].start < end;
+      index++
+    ) {
+      if (literal[index].start <= start || literal[index].end > end) {
+        holdsWhole = false;
+        break;
+      }
+    }
+    if (holdsWhole) {
+      links.push({
+        start,
+        end,
+        textEnd: start + 1 + match[1].length,
+        value: null,
+        breakShield: '[',
+      });
+    }
+  }
+  return links;
+}
+
 /**
- * Every span whose text Reading view shows as written, never as syntax, ascending: inline code, which shows its code, and autolinks, which show their address. A backslash inside either is literal.
+ * Every span whose text Reading view shows as written, never as syntax, ascending: inline code, which shows its code, autolinks, which show their address, and wikilinks and embeds. A backslash inside any of them is literal.
  *
- * An autolink overlapping a code span loses to it, where Reading view takes whichever starts first; a backtick inside an autolink is rare enough not to model.
+ * Where spans overlap, the one that starts first wins, as in Reading view: `` `[[a` b]] `` is code, `` [[a`b]] c` `` a wikilink. Emphasis takes part too: a code span, wikilink, autolink, Markdown link or image that an emphasis opened before it closes inside is broken, so `*x [[b|c*]] y*` shows `x [[b|c]] y*` and `*x [a*](u) y*` shows `x [a](u) y*` (`dropSpansBrokenByEmphasis`). A broken autolink or link leaves its opening `<` or `[` as a one-character span, which no pattern reads. Each kind is found on its own, so a backtick inside a wikilink or autolink still pairs with a later one, and the code span that pairing makes is dropped whole, its closing backtick shown as text, even where emphasis then breaks the wikilink; rare enough not to model.
  */
 function findLiteralSpans(text: string): LiteralSpan[] {
-  const spans: LiteralSpan[] = findInlineCodeSpans(text).map((span) => ({
+  const code: BreakableSpan[] = findInlineCodeSpans(text).map((span) => ({
     start: span.start,
     end: span.end,
     value: {
       text: trimCodeSpanPadding(text.slice(span.codeStart, span.codeEnd)),
       decodesEntities: false,
     },
+    breakShield: null,
   }));
-  if (!text.includes('<')) return spans;
-  const autolinks: LiteralSpan[] = [];
-  let codeIndex = 0;
-  for (const match of text.matchAll(AUTOLINK_REGEX)) {
-    const start = match.index;
-    const end = start + match[0].length;
-    while (codeIndex < spans.length && spans[codeIndex].end <= start) {
-      codeIndex++;
+  const others = [...findWikilinkSpans(text), ...findAutolinkSpans(text)];
+  const literal =
+    others.length === 0 ? code : keepFirstStarting([...code, ...others]);
+  const links = findLinkSpans(text, literal);
+  // An outer link sorts before the spans its text holds, as `dropSpansBrokenByEmphasis` needs
+  const spans =
+    links.length === 0
+      ? literal
+      : [...literal, ...links].sort(
+          (a, b) => a.start - b.start || b.end - a.end
+        );
+  const kept = new Set(dropSpansBrokenByEmphasis(text, spans));
+  const result: LiteralSpan[] = [];
+  for (const span of spans) {
+    if (kept.has(span)) {
+      if (span.value) {
+        result.push({ start: span.start, end: span.end, value: span.value });
+      }
+    } else if (span.breakShield !== null) {
+      result.push({
+        start: span.start,
+        end: span.start + 1,
+        value: { text: span.breakShield, decodesEntities: false },
+      });
     }
-    if (codeIndex < spans.length && spans[codeIndex].start < end) continue;
-    autolinks.push({
-      start,
-      end,
-      value: { text: match[1] ?? match[2], decodesEntities: true },
-    });
   }
-  return autolinks.length === 0
-    ? spans
-    : [...spans, ...autolinks].sort((a, b) => a.start - b.start);
+  return result;
+}
+
+/** `spans` ascending, each that overlaps one starting before it dropped. */
+function keepFirstStarting<S extends TextRange>(spans: S[]): S[] {
+  const kept: S[] = [];
+  let keptEnd = 0;
+  for (const span of spans.sort((a, b) => a.start - b.start)) {
+    if (span.start < keptEnd) continue;
+    kept.push(span);
+    keptEnd = span.end;
+  }
+  return kept;
 }
 
 /** Named character references Reading view decodes: the HTML syntax characters and the typographic ones notes use. Any other name stays as written. */
@@ -409,17 +557,6 @@ function restoreText(
   );
 }
 
-/** Start of the line holding `offset`. */
-function lineStartOf(text: string, offset: number): number {
-  return text.lastIndexOf('\n', offset - 1) + 1;
-}
-
-/** Where the line holding `offset` ends: its newline, or the end of the text. */
-function lineEndOf(text: string, offset: number): number {
-  const newline = text.indexOf('\n', offset);
-  return newline === -1 ? text.length : newline;
-}
-
 /** A block ID (`^abc-123`) at the end of a line, after a space or tab or alone on the line, so `x^2` in prose is no ID. */
 const BLOCK_ID_REGEX = /(^|[ \t])\^[a-zA-Z0-9-]+$/gm;
 
@@ -441,8 +578,8 @@ function cutBlockIdsAndHardBreaks(text: string): string {
         if (lead === '' && offset === firstTextAt) return match;
         return isParagraphContinued(
           source,
-          lineStartOf(source, offset),
-          lineEndOf(source, offset)
+          lineStartAt(source, offset),
+          lineEndAt(source, offset)
         )
           ? match
           : lead;
@@ -455,8 +592,8 @@ function cutBlockIdsAndHardBreaks(text: string): string {
       (match, offset: number, source: string) =>
         isParagraphContinued(
           source,
-          lineStartOf(source, offset),
-          lineEndOf(source, offset)
+          lineStartAt(source, offset),
+          lineEndAt(source, offset)
         )
           ? ''
           : match
@@ -465,8 +602,54 @@ function cutBlockIdsAndHardBreaks(text: string): string {
   return result;
 }
 
-/** Lines at the start of the text that show nothing: only spaces, tabs and `>` quote markers. */
-const LEADING_EMPTY_LINES_REGEX = /^(?:[ \t>]*\r?\n)+/;
+/** Whether a line holds a `>` past 4 or more columns of indentation after its quote prefix, which the plain prefix strip leaves. */
+function holdsDeepQuoteMarker(line: string): boolean {
+  const lead = measureIndent(line, readQuotePrefix(line).end);
+  return lead.column > 3 && line[lead.end] === '>';
+}
+
+/** `text` with the `>` markers that open a quote inside a list item 4 or more columns in cut, with the indentation before them: a quote may sit up to 3 columns past its item's content offset, so `- a\n    > q` holds one, while `a\n    > q` and `- a\n      > q` show their `>` as text. */
+function stripQuoteMarkersInListItems(text: string): string {
+  const lines = text.split('\n');
+  if (!lines.some(holdsDeepQuoteMarker)) return text;
+  const itemAt = createInnermostRangeReader(findHiddenBlocks(text).listItems);
+  let lineStart = 0;
+  return lines
+    .map((line) => {
+      const start = lineStart;
+      lineStart += line.length + 1;
+      if (!holdsDeepQuoteMarker(line)) return line;
+      const item = itemAt(start);
+      if (!item) return line;
+      const outer = readQuotePrefix(line, 0, item.depth);
+      const inner = readQuoteInItem(line, outer.end, item.contentOffset);
+      return inner.depth > 0
+        ? line.slice(0, outer.end) + line.slice(inner.end)
+        : line;
+    })
+    .join('\n');
+}
+
+/** A `>` opening a quote inside the item a run of list markers opens; group 1 holds the run. */
+const QUOTE_AFTER_LIST_MARKERS_REGEX = new RegExp(
+  String.raw`^([ \t]*${LIST_MARKER_RUN})>[ \t]?`,
+  'gm'
+);
+
+/** Elements Reading view draws something for with no text inside them: a picture, a rule, a player, a frame, a canvas, which takes up its box though blank, or a form control. An `<audio>` draws a player only with `controls`, so `SELF_DRAWN_NAME` reads it apart; a `<datalist>` draws nothing. */
+const SELF_DRAWN_ELEMENTS =
+  'img|hr|video|iframe|canvas|input|select|button|meter|progress';
+
+/** An open tag's name, past its `<`, that draws something: one of `SELF_DRAWN_ELEMENTS`, or `audio` with a `controls` attribute, which a quoted value such as `title="no controls"` does not hold. */
+const SELF_DRAWN_NAME = String.raw`(?:(?:${SELF_DRAWN_ELEMENTS})(?![a-zA-Z0-9-])|audio(?![a-zA-Z0-9-])(?=(?:[^>\n"']|"[^"\n]*"|'[^'\n]*')*?\scontrols(?![a-zA-Z0-9_.:-])))`;
+
+/** A tag that draws nothing on its own: an end tag, or an open tag that is not `SELF_DRAWN_NAME`'s, such as `<div>`, `<span>` or an `<audio>` without `controls`. */
+const UNDRAWN_TAG = String.raw`<(?:\/[a-zA-Z]|(?!${SELF_DRAWN_NAME})[a-zA-Z])[^>\n]*>`;
+
+/** Lines at the start of the text that show nothing: only spaces, tabs, `>` quote markers and tags that draw nothing on their own, so a `<div>` opening the note is not its first line while an `<img>` is, as an embed is. */
+const LEADING_EMPTY_LINES_REGEX = new RegExp(
+  String.raw`^(?:(?:[ \t>]|${UNDRAWN_TAG})*\r?\n)+`
+);
 
 /** Blank lines at the start of the text, each holding only spaces or tabs. */
 const LEADING_BLANK_LINES_REGEX = /^(?:[ \t]*\r?\n)+/;
@@ -483,19 +666,41 @@ const MAX_TEXT_PREVIEW_LENGTH = 1000;
  */
 const MAX_TEXT_PREVIEW_CONTENT_SIZE = 20_000;
 
+/** `text` with each `#` set aside behind an escape token, so the tag pattern never reads one in a link's text. */
+function shieldHashes(text: string, escapes: Placeholders<string>): string {
+  return text.replace(/#/g, () => {
+    escapes.values.push('#');
+    return escapes.token(escapes.values.length - 1);
+  });
+}
+
+/** `text` with the `#` in each link's text set aside, as `shieldHashes` does; a wikilink's text is set aside whole before this runs. */
+function shieldLinkTextHashes(
+  text: string,
+  escapes: Placeholders<string>
+): string {
+  if (!text.includes('#')) return text;
+  return text.replace(LINK_TEXT_REGEX, (match, label: string) =>
+    label.includes('#')
+      ? `[${shieldHashes(label, escapes)}${match.slice(1 + label.length)}`
+      : match
+  );
+}
+
 /**
  * Strip Markdown syntax from text while preserving content. The steps run in this order, each for the reason given:
  * 1. Hidden blocks (fenced and indented code, block math, block comments, hidden raw HTML blocks) and inline comments are cut from the raw text in one scan, the one the image extractor reads: `>` prefixes still mark the quotes that end a block, and the scan needs the real backslashes, since a backslash escapes a comment opener but not a closer, and an escaped `%` still makes `%%` inline.
- * 2. Escaped characters outside inline code and autolinks are set aside, so no later step reads one as syntax, while a backslash inside code stays literal and a code span such as `` `a\` `` still closes.
+ * 2. Escaped characters outside inline code, autolinks and wikilinks are set aside, so no later step reads one as syntax, while a backslash inside any of them stays literal and a code span such as `` `a\` `` still closes. An escaped pipe stays until step 9, for the table cut.
  * 3. Block IDs and hard-break backslashes are cut where a paragraph ends or goes on, read while the `>` prefixes still mark quote depth.
  * 4. Footnote and link reference definitions are cut where no paragraph is open, and the link reference labels kept.
- * 5. Leading lines that show nothing are dropped, so a hidden block, comment or definition opening the note does not count as its first line, while a heading, embed or callout title there still counts as it.
- * 6. Inline math is cut: after comments, so a `$` inside a comment opened first is never a delimiter; before the `>` passes, so a change of quote depth still ends a span; before inline code is set aside, so a closer can sit inside a code span.
- * 7. Callout titles and `>` quote markers are stripped.
- * 8. Inline code and autolinks are set aside, so their literal text is never read as syntax, and any escape the math cut moved out of a code span is set aside too.
- * 9. Reference links whose label is defined are resolved to their text.
- * 10. The patterns in `markdownPatterns` run.
- * 11. Set-aside text is restored and character references decoded, in one pass.
+ * 5. Leading lines that show nothing are dropped, so a hidden block, comment, definition or line of tags such as `<div>` opening the note does not count as its first line, while a heading, embed, `<img>`, callout title or table there still counts as it.
+ * 6. Tables are cut whole, and then setext headings, dropped as `#` headings are: after the leading lines are dropped, so a table or heading opening the note leaves its empty line as the first line; before inline math, since a cell or an underline ends a span; before the `>` passes, since a table's rows and a heading's underline keep to their quote.
+ * 7. Inline math is cut: after comments, so a `$` inside a comment opened first is never a delimiter; before the `>` passes, so a change of quote depth still ends a span; before inline code is set aside, so a closer can sit inside a code span.
+ * 8. Callout titles and `>` quote markers are stripped, those of a quote opened 4 or more columns deep in a list item included.
+ * 9. Inline code, autolinks, wikilinks and embeds are set aside, so their literal text is never read as syntax, and the escapes left are set aside too: every escaped pipe outside them, and any escape the math cut moved out of a code span. A code span, autolink, wikilink, Markdown link or image that an emphasis opened before it closes inside stays in place, so the patterns pair that emphasis as Reading view does, with a broken autolink's `<` or link's `[` set aside, so neither the tag sweep nor the link patterns read what is left of it.
+ * 10. Reference links whose label is defined are resolved to their text, and the `#` in each link's text is set aside, since Reading view shows a tag there as written.
+ * 11. The patterns in `markdownPatterns` run.
+ * 12. Set-aside text is restored and character references decoded, in one pass.
  */
 export function stripMarkdownSyntax(text: string): string {
   if (!text || text.trim().length === 0) return '';
@@ -505,7 +710,7 @@ export function stripMarkdownSyntax(text: string): string {
   const escapes = createPlaceholders<string>(result, 'ESCAPED', '§');
   result = setAside(
     result,
-    findEscapes(result, findLiteralSpans(result)),
+    findEscapes(result, findLiteralSpans(result), ESCAPE_EXCEPT_PIPE_REGEX),
     escapes,
     (escape) => escape.char
   );
@@ -515,16 +720,17 @@ export function stripMarkdownSyntax(text: string): string {
   const definitions = cutDefinitions(result);
   result = definitions.text.replace(LEADING_EMPTY_LINES_REGEX, '');
 
+  result = cutTables(result);
+  result = cutSetextHeadings(result);
+
   result = cutInlineMath(result);
 
+  result = stripQuoteMarkersInListItems(result);
   // Up to 3 spaces may precede the first `>`, so a quote under a list item loses its markers while `a\n    > x` keeps its `>`, as Obsidian shows it
   result = result.replace(/^ {0,3}(?:>[ \t]*)+\[![\w-]+\][+-]?.*$/gm, '');
   result = result.replace(/^ {0,3}(?:>[ \t]*)+/gm, '');
-  // A `>` after a list marker, as in `- >text` or `- [-] >text`; the marker needs a space after it, so `->` in prose keeps its `>`
-  result = result.replace(
-    /^([ \t]*[-*+][ \t]+(?:\[[^\]]\][ \t]*)?)>[ \t]?/gm,
-    '$1'
-  );
+  // A `>` after a run of list markers, as in `- >text`, `- [-] >text` or `1. - > text`; a marker needs a space after it, so `->` in prose keeps its `>`
+  result = result.replace(QUOTE_AFTER_LIST_MARKERS_REGEX, '$1');
 
   // The spans found here can differ from step 2's: a comment ending inside a span leaves that span's opening backtick unpaired, and Obsidian shows that backtick as literal text too
   const literals = createPlaceholders<LiteralValue>(result, 'LITERAL', '¶');
@@ -547,18 +753,33 @@ export function stripMarkdownSyntax(text: string): string {
         normalizeReferenceLabel(writeEscapesAsTyped(label, escapes))
       )
     );
-    result = resolveReferenceLinks(result, (label) =>
-      definedLabels.has(
-        normalizeReferenceLabel(writeEscapesAsTyped(label, escapes))
-      )
+    result = resolveReferenceLinks(
+      result,
+      (label) =>
+        definedLabels.has(
+          normalizeReferenceLabel(writeEscapesAsTyped(label, escapes))
+        ),
+      (linkText) => shieldHashes(linkText, escapes)
     );
   }
+  result = shieldLinkTextHashes(result, escapes);
 
   for (const { pattern, replacement } of markdownPatterns) {
-    result = result.replace(pattern, replacement);
+    // Two identical calls, since `replace` has an overload for a string and one for a function but none for their union
+    result =
+      typeof replacement === 'string'
+        ? result.replace(pattern, replacement)
+        : result.replace(pattern, replacement);
   }
 
   return restoreText(result, escapes, literals);
+}
+
+/** `text` without the line breaks and blank lines that end it, its last line's trailing spaces and tabs kept, since without them the empty task `- [ ] ` would show as `[ ]`. */
+function trimTrailingBlankLines(text: string): string {
+  return withoutCarriageReturn(
+    text.slice(0, lineEndAt(text, text.trimEnd().length))
+  );
 }
 
 /**
@@ -575,10 +796,10 @@ export function sanitizeForTextPreview(
   fileName?: string,
   titleString?: string
 ): string {
-  // Only blank lines are trimmed from the start: trimming the first line's indentation would show indented code that opens the note
-  const cleaned = stripFrontmatter(content)
-    .replace(LEADING_BLANK_LINES_REGEX, '')
-    .trimEnd();
+  // Only blank lines are trimmed: trimming the first line's indentation would show indented code that opens the note
+  const cleaned = trimTrailingBlankLines(
+    stripFrontmatter(content).replace(LEADING_BLANK_LINES_REGEX, '')
+  );
   // A cut inside a fence must not leak code as prose: the cut leaves the block unclosed, and an unclosed block hides everything after it
   let stripped = stripMarkdownSyntax(
     truncateAtLineBoundary(cleaned, MAX_TEXT_PREVIEW_CONTENT_SIZE)
@@ -638,10 +859,14 @@ export async function loadNoteContentPreview(
   fileName?: string,
   titleString?: string
 ): Promise<string> {
-  return sanitizeForTextPreview(
-    await readNote(app, file),
-    omitFirstLineInTextPreview,
-    fileName,
-    titleString
+  const text = await readNote(app, file);
+  // A warm read resolves without leaving the microtask queue, so the reads of every load in flight resolve together, and parsed as they resolve they would run as one long task
+  return runInLoadSlice(() =>
+    sanitizeForTextPreview(
+      text,
+      omitFirstLineInTextPreview,
+      fileName,
+      titleString
+    )
   );
 }

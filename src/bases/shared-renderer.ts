@@ -5325,9 +5325,12 @@ export class SharedCardRenderer {
       }
     }
 
-    // Remove propertyContent wrapper if it ended up empty (e.g., tags with no values)
+    // Remove propertyContent wrapper if it ended up empty (e.g., tags with no values). A link captioned with nothing or whitespace keeps it, as Bases Cards keeps the line of the empty link `[[note|]]` shows (Obsidian 1.16.0)
     const renderedText = propertyContent.textContent;
-    if (!renderedText || renderedText.trim().length === 0) {
+    if (
+      (!renderedText || renderedText.trim().length === 0) &&
+      !propertyContent.querySelector('a')
+    ) {
       propertyContent.remove();
     }
   }

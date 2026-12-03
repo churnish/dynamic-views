@@ -2,7 +2,7 @@
 title: Config reactivity
 description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs (formula edits included), the drawn fold set the surgical collapse and expand record and the heading toggles that wait for a load, formula results that change with no edit, stale config guards, incremental update paths, plugin settings reactivity, the updates that wait for a batch or a pending full render, Masonry's relayout after a CSS change, why a view subscribes only once loaded, and the rebuild of views a plugin reload leaves stale.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 # Config reactivity
 
@@ -286,8 +286,9 @@ A change the notes alone made — a note created, deleted, edited into or out of
 - **Moved, not changed**: skipping `changedPaths` instead fails whenever every card changes. A formula reading `this` does that on each `file-open` and on each rename of the open note — typing a new note's first line renames it once per keystroke under an auto-rename plugin — so no card was left to anchor on and the render fell back to the pixel position, which put a note landing above the pane 35 rows off in Grid.
 - **Why not the pixel position**: a full render rebuilds the rows above at new heights. Measured in Grid before this anchor: an edit lifting a note from below the pane to the front of a modified-time sort kept `scrollTop` but landed 30 cards (6 rows) earlier.
 - **Measured with it**: a note created above the pane, a note moving from below the pane to the front, and the top card itself moving to the front each kept the anchored card at its offset in both layouts (Grid 3000 → 3376 and 3000 → 3426, Masonry within 25px). In Grid the anchored card can move a column sideways, since every later card shifts a slot.
+- **Not at the top edge**: there the pane stays at the top, and notes sorted to the front show, as in native Cards and Table and in a feed. `anchorsNoteDrivenRedraw()` drops the anchor when `scrollTop` is within a pixel of the top, unless a card holds focus as the update arrives: the focus restore never scrolls, so without the anchor that card would sit wherever the new notes pushed it. Anchoring there moved a Grid at the top 1139px down when 70 notes arrived at once, while native Cards and Table stayed at 0. See [scroll-position.md](scroll-position.md#native-bases-keeps-pixels-not-cards).
 - **Keyboard delete**: keeps its own successor-focus restore (`deleteRender`), and any delete skips the batch reset through `takeDeletionOnlyChange()`.
-- **Focus**: any other anchored render, this one or a config change's, puts back the focus its rebuild dropped — the card, its ring, or the control focused inside it — through `captureCardFocus()` and `restoreCardFocus()`, without scrolling. A render with no anchor moves the pane itself and restores nothing. See [keyboard-nav.md](keyboard-nav.md#focus-restore-after-a-redraw).
+- **Focus**: any other anchored render, this one or a config change's, puts back the focus its rebuild dropped — the card, its ring, or the control focused inside it — through `captureCardFocus()` and `restoreCardFocus()`, without scrolling. So does a note-driven render left at the top edge (`staysAtTop`), whose anchor decision precedes the content load, so a card focused during the load keeps its focus while the pane stays at the top. Any other render with no anchor moves the pane itself and restores nothing. See [keyboard-nav.md](keyboard-nav.md#focus-restore-after-a-redraw).
 
 ### Incremental content update (`updateCardsInPlace`)
 

@@ -11,10 +11,13 @@
  */
 
 import {
+  createInnermostRangeReader,
   findInlineSearchEnd,
+  innermostMarker,
   isInlineSpanStopLine,
   measureIndent,
   readListMarker,
+  readParagraphOnlyLine,
   readQuotePrefix,
   withoutCarriageReturn,
   type TextRange,
@@ -23,6 +26,7 @@ import { findInlineCodeSpans } from './inline-code';
 import {
   AUTOLINK_EMAIL,
   AUTOLINK_URI,
+  BRACKET_FREE_LABEL,
   HTML_TAG,
   INLINE_FOOTNOTE,
   LINK_DESTINATION,
@@ -30,16 +34,26 @@ import {
   WIKILINK_CHAR,
 } from './inline-syntax';
 
-/** Spans other than inline code in which a `$` is literal, never an opener: wikilinks and embeds, Markdown links (text and destination), reference links, inline footnotes, autolinks, bare URLs and HTML tags. */
+/** Spans other than inline code in which a `$` is literal, never an opener: wikilinks and embeds, inline footnotes, autolinks, bare URLs and HTML tags. */
 const LITERAL_SPAN_PATTERNS: readonly RegExp[] = [
   new RegExp(String.raw`!?\[\[${WIKILINK_CHAR}*\]\]`, 'g'),
-  new RegExp(String.raw`\[${LINK_LABEL}\]${LINK_DESTINATION}`, 'g'),
-  new RegExp(String.raw`\[${LINK_LABEL}\]\[[^[\]\n]*\]`, 'g'),
   new RegExp(INLINE_FOOTNOTE, 'g'),
   new RegExp(`<(?:${AUTOLINK_URI}|${AUTOLINK_EMAIL})>`, 'g'),
   /\b(?:https?:\/\/|www\.)[^\s<>]+/g,
   new RegExp(HTML_TAG, 'g'),
 ];
+
+/** A link's text, group 1, and what follows it, group 2: its destination, or a reference link's label, in which a `$` is literal. */
+const LINK_REGEX = new RegExp(
+  String.raw`\[(${LINK_LABEL})\](${LINK_DESTINATION}|\[[^[\]\n]*\])`,
+  'g'
+);
+
+/** Text in brackets holding no bracket of its own, group 1, other than a footnote reference's `[^...]`. */
+const BRACKET_GROUP_REGEX = new RegExp(
+  String.raw`\[(?!\^)(${BRACKET_FREE_LABEL})\]`,
+  'g'
+);
 
 /** Every literal span in the text, ascending by start; spans may overlap. */
 function findLiteralSpans(text: string): TextRange[] {
@@ -51,7 +65,30 @@ function findLiteralSpans(text: string): TextRange[] {
       spans.push({ start: match.index, end: match.index + match[0].length });
     }
   }
+  if (text.includes('[')) {
+    for (const match of text.matchAll(LINK_REGEX)) {
+      const end = match.index + match[0].length;
+      spans.push({ start: end - match[2].length, end });
+    }
+  }
   return spans.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * The text between the brackets of every link and of every bracket pair holding no bracket, ascending by start, each nested one after the one holding it: a math span opened inside one must close inside it, as Reading view reads `[a $b](url) c$` and `[a $b] c$` with no math.
+ *
+ * A pair that holds another pair confines nothing unless it is a link's, so `[a [c] $b] e$` is math, as on screen.
+ */
+function findBracketGroups(text: string): TextRange[] {
+  if (!text.includes('[')) return [];
+  const groups: TextRange[] = [];
+  for (const pattern of [LINK_REGEX, BRACKET_GROUP_REGEX]) {
+    for (const match of text.matchAll(pattern)) {
+      const start = match.index + 1;
+      groups.push({ start, end: start + match[1].length });
+    }
+  }
+  return groups.sort((a, b) => a.start - b.start || b.end - a.end);
 }
 
 /** Random access to a text's lines by position. Plain functions, not methods, so a caller can destructure them. */
@@ -101,7 +138,7 @@ function isSpaceOrTab(char: string | undefined): boolean {
 /**
  * Cut every inline math span from `text`.
  *
- * A `$` opener is followed by a character other than a space, tab or `$` (a newline counts); its closer is the first later `$` not preceded by a space or tab and not followed by a digit. A `$$` opener closes at the next `$$`. A closer search stops where the opener's paragraph ends (`findInlineSearchEnd`), so a blank line, a change of quote depth or a block start between the delimiters leaves both literal. An opener inside inline code, a link or another literal span is literal; closers are not checked against them. With no closer, an opener stays literal and the scan resumes after it.
+ * A `$` opener is followed by a character other than a space, tab or `$` (a newline counts); its closer is the first later `$` not preceded by a space or tab and not followed by a digit. A `$$` opener closes at the next `$$`. A closer search stops where the opener's paragraph ends (`findInlineSearchEnd`), so a blank line, a change of quote depth or a block start between the delimiters leaves both literal. An opener inside inline code, a link destination or another literal span is literal; closers are not checked against them. An opener inside a link's text, or inside brackets holding no bracket, closes only before their `]`, while one outside them may close inside: `$a [b$](url)` is math. With no closer, an opener stays literal and the scan resumes after it.
  *
  * Expects text that still carries its `>` quote prefixes, whose hidden blocks and comments are already cut, and whose escapes are already placeholders, so an escaped `\$` is never a delimiter. The caller collapses the whitespace a cut leaves.
  */
@@ -123,10 +160,14 @@ export function cutInlineMath(text: string): string {
       if (prefix.depth !== depth) break;
       const marker = readListMarker(earlierText, prefix.end);
       if (marker) {
-        offset = marker.contentOffset;
+        offset = innermostMarker(marker).contentOffset;
         break;
       }
-      if (isInlineSpanStopLine(earlierText, depth)) break;
+      const firstLine =
+        earlier > 0
+          ? readParagraphOnlyLine(text, lineStart(earlier - 1), earlierText)
+          : null;
+      if (isInlineSpanStopLine(earlierText, depth, firstLine)) break;
       if (known !== undefined) {
         offset = known;
         break;
@@ -183,6 +224,9 @@ export function cutInlineMath(text: string): string {
     return position < literalEnd;
   };
 
+  // Openers come in ascending order, as the reader needs
+  const holdingGroupAt = createInnermostRangeReader(findBracketGroups(text));
+
   // Where a failed closer search per delimiter kind stopped: a later opener of that kind before it fails the same way, so it skips the search. A search restarted from every opener is quadratic on a note full of prices
   let singleFailedBefore = 0;
   let doubleFailedBefore = 0;
@@ -207,11 +251,14 @@ export function cutInlineMath(text: string): string {
       ? text.indexOf('$$', resumeAt)
       : findSingleCloser(resumeAt);
     const closeEnd = closeAt === -1 ? Infinity : closeAt + width;
+    const groupEnd = holdingGroupAt(position)?.end ?? Infinity;
     const line = lineOf(position);
     const searchEnd =
       closeAt === -1
         ? text.length
-        : findInlineSearchEnd(text, lineStart(line), lineEnd(line), closeEnd);
+        : closeEnd > groupEnd
+          ? groupEnd
+          : findInlineSearchEnd(text, lineStart(line), lineEnd(line), closeEnd);
     if (searchEnd < closeEnd) {
       if (isDouble) doubleFailedBefore = searchEnd;
       else singleFailedBefore = searchEnd;

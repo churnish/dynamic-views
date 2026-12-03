@@ -2,6 +2,8 @@ import { vi } from 'vitest';
 import { extractImageEmbeds } from '../../src/core/image-extraction';
 import { App, TFile } from 'obsidian';
 import { youtubeThumbnailUrl } from '../helpers/thumbnail-urls';
+import { flushMicrotasks } from '../helpers/async';
+import { LOAD_SLICE_MS } from '../../src/utils/load-slice';
 
 /** The extracted URLs alone — all most cases here assert on. The extraction starts on the call, as a direct call's does. */
 async function extractUrls(
@@ -22,6 +24,38 @@ describe('image-extraction', () => {
       mockApp = new App();
       mockFile = { path: 'note.md', extension: 'md' } as TFile;
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue('');
+    });
+
+    // Warm reads resolve together without leaving the microtask queue, so extracting each as it resolves ran a view's whole pass as one long task
+    it('extracts from reads that resolve together only as far as the load slice, leaving the rest to a later task', async () => {
+      // Ends the run earlier tests started, so this one starts its own
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      let clock = 0;
+      // Each clock read lands half a slice later, as if an extraction ran since the one before
+      const nowSpy = vi
+        .spyOn(performance, 'now')
+        .mockImplementation(() => (clock += LOAD_SLICE_MS / 2));
+      const settled: number[] = [];
+
+      try {
+        const loads = Array.from({ length: 4 }, (_, i) =>
+          extractImageEmbeds(
+            { path: `slice/${i}.md`, extension: 'md' } as TFile,
+            mockApp
+          ).then((result) => {
+            settled.push(i);
+            return result;
+          })
+        );
+        await flushMicrotasks();
+        expect(mockApp.vault.cachedRead).toHaveBeenCalledTimes(4);
+        expect(settled).toHaveLength(2);
+
+        await Promise.all(loads);
+        expect(settled).toHaveLength(4);
+      } finally {
+        nowSpy.mockRestore();
+      }
     });
 
     it('should return empty array for empty file', async () => {
@@ -460,6 +494,20 @@ key: value
         expect(await extractUrls(mockFile, mockApp)).toEqual([]);
       });
 
+      // The rest of the line after a `<!--` block's closer is raw HTML, where Reading view renders no embed
+      it.each([
+        '<!-- a --> ![[image.jpg]] t',
+        '<!--\nx\n--> ![[image.jpg]]',
+        '<pre>x</pre> ![[image.jpg]]',
+      ])(
+        'should skip an embed after a raw HTML block closer in %j',
+        async (text) => {
+          mockApp.vault.cachedRead = vi.fn().mockResolvedValue(text);
+
+          expect(await extractUrls(mockFile, mockApp)).toEqual([]);
+        }
+      );
+
       it('should still extract embeds outside a comment', async () => {
         mockApp.vault.cachedRead = vi
           .fn()
@@ -751,7 +799,7 @@ image: https://example.com/cover.png
     describe('external URL normalization', () => {
       it('percent-encodes a space', async () => {
         const raw = 'https://example.com/my photo.png';
-        mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`![](${raw})`);
+        mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`![](<${raw}>)`);
 
         const result = await extractUrls(mockFile, mockApp);
 
@@ -783,7 +831,7 @@ image: https://example.com/cover.png
       // img.src reports an unparseable value raw, so the raw string still matches
       it('keeps a URL the parser rejects as written', async () => {
         const raw = 'https://exa mple.com/a.png';
-        mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`![](${raw})`);
+        mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`![](<${raw}>)`);
 
         const result = await extractUrls(mockFile, mockApp);
 
@@ -833,6 +881,47 @@ image: https://example.com/cover.png
           'https://example.org/a.png'
         );
       });
+
+      // Reading view renders an image whose alt text runs onto the next line of its paragraph
+      it('should extract a Markdown image whose alt text spans lines', async () => {
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue('x ![a\nb](https://example.org/a.png) y');
+
+        expect(await extractUrls(mockFile, mockApp)).toContain(
+          'https://example.org/a.png'
+        );
+      });
+
+      // Reading view reads a destination and title across one line break of the paragraph
+      it.each([
+        'x ![a](https://example.org/a.png\n"t") y',
+        'x ![a](\nhttps://example.org/a.png) y',
+      ])(
+        'should extract a Markdown image whose destination or title sits on the next line in %j',
+        async (text) => {
+          mockApp.vault.cachedRead = vi.fn().mockResolvedValue(text);
+
+          expect(await extractUrls(mockFile, mockApp)).toEqual([
+            'https://example.org/a.png',
+          ]);
+        }
+      );
+
+      // Reading view shows each as text: a blank line ends the alt text or the gap before a title, and a bare destination holds no space
+      it.each([
+        'x ![a\n\nb](https://example.org/a.png) y',
+        'x ![a](https://example.org/a.png\n\n"t") y',
+        'x ![a](https://example.org/my image.png) y',
+        'x ![a](https://example.org/a.png q) y',
+      ])(
+        'should not extract the image Reading view shows as text in %j',
+        async (text) => {
+          mockApp.vault.cachedRead = vi.fn().mockResolvedValue(text);
+
+          expect(await extractUrls(mockFile, mockApp)).toEqual([]);
+        }
+      );
     });
 
     // A Markdown destination may be wrapped in angle brackets, the form that
@@ -1050,6 +1139,19 @@ favicon: https://example.com/f.ico
         expect(getDest).toHaveBeenCalledWith('a.png', 'note.md');
       });
 
+      it('resolves a sized embed with an escaped pipe outside a table too', async () => {
+        expect((await extractFrom('x ![[a.png\\|100]] y')).urls).toEqual([
+          PLAIN,
+        ]);
+        expect(getDest).toHaveBeenCalledWith('a.png', 'note.md');
+      });
+
+      // Reading view shows nothing for it (Obsidian 1.16.0): the backslash stays in the target
+      it('keeps the backslash before a fragment, so the embed names no image', async () => {
+        expect((await extractFrom('x ![[a.png\\#h]] y')).urls).toEqual([]);
+        expect(getDest).toHaveBeenCalledWith('a.png\\', 'note.md');
+      });
+
       // Native inverts neither: the suffix sits after the pipe, or its case differs
       it.each(['![[a.png|100#invert]]', '![[a.png#Invert]]'])(
         'leaves %s unmarked',
@@ -1112,6 +1214,62 @@ favicon: https://example.com/f.ico
         expect(
           (await extractFrom('![](missing.png#invert)')).unresolvedLinkPaths
         ).toEqual(['missing.png']);
+      });
+    });
+
+    // Reading view splits a table row at each unescaped pipe, so an embed a cell's end cuts shows as text, while one whose pipe is escaped renders
+    describe('table cells', () => {
+      const URL = 'app://local/a.png';
+
+      beforeEach(() => {
+        mockApp.metadataCache.getFirstLinkpathDest = vi.fn((path: string) =>
+          path === 'a.png' ? ({ extension: 'png', path } as TFile) : null
+        );
+        mockApp.vault.getResourcePath = vi.fn(
+          (file: TFile) => `app://local/${file.path}`
+        );
+      });
+
+      const extractFrom = async (content: string) => {
+        mockApp.vault.cachedRead = vi.fn().mockResolvedValue(content);
+        return (await extractImageEmbeds(mockFile, mockApp)).urls;
+      };
+
+      it.each([
+        '| ![[a.png|100]] | b |\n| - | - |',
+        '| a | b |\n| - | - |\n| ![[a.png|100]] | d |',
+        'a | b\n- | -\nc | ![[a.png|100]]',
+        '| a | b |\n| - | - |\n| ![x|y](a.png) | d |',
+        'a | b\n- | -\nc | ![x\ny](a.png)',
+        '- | a | b |\n  | - | - |\n  | ![[a.png|100]] | d |',
+      ])('skips the embed a cell splits in %j', async (content) => {
+        expect(await extractFrom(content)).toEqual([]);
+      });
+
+      // Reading view drops every cell past the delimiter row's count, the header's included
+      it.each([
+        '| a |\n| - |\n| b | ![[a.png]] |',
+        '| a | b |\n| - |\n| c | ![[a.png]] |',
+        '| a | ![[a.png]] |\n| - |',
+        'a | b\n- | -\nc | d | ![[a.png]]',
+        '| a | b |\n| - | - |\n| c | d |![](a.png)',
+        '> | a |\n> | - |\n| b | ![[a.png]] |',
+      ])('skips the embed in a dropped cell in %j', async (content) => {
+        expect(await extractFrom(content)).toEqual([]);
+      });
+
+      it.each([
+        '| ![[a.png\\|100]] | b |\n| - | - |',
+        '| a | b |\n| - | - |\n| ![x\\|y](a.png) | d |',
+        '| a | b |\n| - | - |\n| `x|y` ![[a.png]] | d |',
+        '| a | b |\n| - | - |\n| ![[a.png]] | d |',
+        '| a |\n| - | - |\n| b | ![[a.png]] |',
+        '| a |\n| - |\n| b \\| ![[a.png]] |',
+        // No delimiter row, so no table
+        '| ![[a.png|100]] | b |',
+        'x ![[a.png|100]] y',
+      ])('extracts the embed in %j', async (content) => {
+        expect(await extractFrom(content)).toEqual([URL]);
       });
     });
 

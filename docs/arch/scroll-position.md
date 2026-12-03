@@ -2,7 +2,7 @@
 title: Scroll position
 description: Every site that writes or restores a card view's scroll position, which trigger runs which restore in Grid and Masonry, the precedence among restores in one render, and measured pitfalls of pixel restores.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 # Scroll position
 
@@ -38,7 +38,7 @@ The precedence lives only in the branch order of each view's `processDataUpdate(
 | **Sort or grouping change** (`consumeOrderingChange()`) | Top reset. No anchor is captured. | — |
 | **Search change that changes the card set** (`consumeSearchChange()`) | Top reset, then `scrollToSearchGroupTarget()` in a grouped view. | — |
 | **Filter edit or view switch** (`consumeQueryScopeChange()`) | Top reset, on the update carrying the new results. | — |
-| **Card set changed by the notes** (`cardSetChangedByNotes`: a note created, deleted elsewhere, edited into or out of the filters, or moved by the sort) | Redraw anchor skipping moved cards (`excludePaths` from `findMovedPaths()`), with the window kept to the end (`windowCountKeepingEnd()`). | — |
+| **Card set changed by the notes** (`cardSetChangedByNotes`: a note created, deleted elsewhere, edited into or out of the filters, or moved by the sort) | Redraw anchor skipping moved cards (`excludePaths` from `findMovedPaths()`), with the window kept to the end (`windowCountKeepingEnd()`). At the top edge (`anchorsNoteDrivenRedraw()`), no anchor unless a card holds focus before the content load: `restoreAfterRender()` writes nothing there, so the pane stays at the top with notes sorted to the front in view. | — |
 | **Keyboard delete** (`pendingDeleteFocus`) | Both resets gated off; no anchor, so `restoreAfterRender()`; then `consumeDeleteRender()` writes the recorded `scrollTop` and reveals the successor. | The successor rule differs (`resolveInGroupSuccessor()`); the scroll steps do not. |
 | **Delete made elsewhere** (`takeDeletionOnlyChange()`) | Both resets gated off; redraw anchor as for a note-driven change. | — |
 | **Back/forward navigation** (`setEphemeralState()`) | The next update's path consumes `scrollRestoreState` through `restoreEphemeralScroll()`. A first render also sizes its window from it. | Masonry's state carries a mount estimate profile (`buildMountEstimateProfile()`); Grid's never does. |
@@ -72,8 +72,10 @@ processDataUpdate()
   │  FULL RENDER, BEFORE THE CONTENT LOAD
   ├─ shuffleScroll ← pendingShuffleScroll (taken into a local, field cleared)
   ├─ redrawAnchor ← getScrollAnchor()
-  │     when cards exist, (orderUnchanged || cardSetChangedByNotes),
+  │     when cards exist, (orderUnchanged || anchorsOnNotes),
   │     !orderingChanged and no shuffle target
+  │     anchorsOnNotes = cardSetChangedByNotes && anchorsNoteDrivenRedraw():
+  │       off the top edge, or a card holds focus (read before the load)
   ├─ searchGroupTarget ← captureSearchGroupTarget()
   │     when searchChanged, the path set changed and !orderingChanged
   ├─ TOP RESET: scrollTop = 0, clearSavedPosition()
@@ -183,8 +185,14 @@ Card heights that change on screen move every card below them. Grid holds a pass
 
 ### Native Bases keeps pixels, not cards
 
+**Observed**: 2026-12-03, Obsidian 1.16.0.
+
 - **Precondition**: a note added above the visible cards, restored as a pixel position.
 - **Behavior**: native Bases Cards keeps the scroll pixel position, so the visible cards shift down one slot. Grid and Masonry do the same through `scrollPreservation.restoreAfterRender()` wherever they restore pixels.
+- **Measured at the top**: 70 notes created at once under a created-time sort, newest first, left native Cards and Table at `scrollTop` 0 with the new notes in view. A Grid anchoring on its first card moved 1139px down and a Masonry 1122px, so a note-driven redraw at the top edge anchors nothing (`anchorsNoteDrivenRedraw()`).
+- **Measured away from the top**: native Cards at 3000 stayed at 3000, and the cards on screen moved 70 slots down. The card views hold those cards in place instead.
+- **A focused card keeps the anchor at the top**: the focus restore never scrolls, so dropping the anchor there would leave the focus on a card the new notes pushed off screen.
+- **Focus taken during the load restores without the anchor**: `anchorsOnNotes` is decided before the content load, so a card focused during it leaves the render unanchored. The view passes `staysAtTop` to `captureRedrawFocus()`, which captures that focus at the rebuild, and the pane stays at the top.
 
 ### A pixel restore after a Grid full render lands rows away
 

@@ -2,7 +2,7 @@
 title: Keyboard navigation
 description: Spatial arrow-key navigation across card views — activation modes, the reveal, the roving tab stop, the Mod+Arrow open, per-container focus state, virtual rect navigation, the delete and redraw focus restores, and popout rebinding.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-01
+updated: 2026-12-03
 ---
 # Keyboard navigation
 
@@ -259,7 +259,8 @@ What reaches it:
 Nothing between capture and restore awaits.
 
 - **A delete render captures nothing**: it keeps its own successor restore (see [Delete restore](#delete-restore)).
-- **A render with no `redrawAnchor` captures nothing**: an ordering change, a query the user changed, or a shuffle moves the pane itself, so a restored ring could land off screen. Focus stays on `body`, as before the restore existed.
+- **A render that moves the pane itself captures nothing**: an ordering change, a query the user changed, or a shuffle leaves no `redrawAnchor`, so a restored ring could land off screen. Focus stays on `body`, as before the restore existed.
+- **A note-driven render left at the top edge captures too** (`staysAtTop`): it anchors nothing, and the pane stays at the top. `anchorsNoteDrivenRedraw()` anchors for a card focused before the content load, but a card focused during it misses that decision, and the capture at the rebuild still gives its focus back.
 - **`updatePropertyOrder` has no restore**: a property reorder is made in the Properties menu, where focus has already left the card, and a reorder permutes the ordinals a control restore uses.
 
 ### Restore
@@ -272,7 +273,7 @@ Nothing happens when focus is anywhere but `body` (it moved on its own, to a mod
 | **Ringless card** | `focus({ preventScroll: true, focusVisible: false })`, then nav switched off if it came on. Engines before Chrome 145 and Safari 18.4 ignore `focusVisible`, so after keyboard input `handleFocusin` lights a ring nobody had; switching it off in the same task paints nothing. |
 | **Control** | The control with the same tag, type and ordinal in the new card, focused with `{ preventScroll: true, focusVisible }` as captured, so its own focus indicator shows exactly when it did. Obsidian's own focus save and restore passes `focusVisible` the same way. `handleFocusin` tests the card, never the control, so this never switches nav on. |
 
-- **No scroll**: no `revealIfClipped`. Restores run only on renders whose scroll anchor holds the cards that were on screen, and a ring card the user scrolled away from must stay where it is.
+- **No scroll**: no `revealIfClipped`. Restores run only on renders that keep the pane, by a scroll anchor holding the cards that were on screen or by staying at the top edge, and a ring card the user scrolled away from must stay where it is.
 - **Android**: MDN browser-compat-data lists `preventScroll` as unsupported in Android WebView, so a restore onto a card outside the pane may scroll it into view there. Not yet measured on device. Arrow navigation and the delete restore rely on the same option.
 
 ## Popout window support
@@ -322,4 +323,4 @@ Grid's column-change remount-and-cull loop (`updateColumns()`) additionally stri
 11. **A delete never moves the pane.** Both scroll resets in `processDataUpdate` are gated on `deleteRender`, and the restore re-asserts the pre-delete `scrollTop`.
 12. **Vertical bypass is capped, not unconditional.** For Up/Down, the relaxed any-column pass always runs alongside the strict same-column pass — see [Vertical bypass cap](#vertical-bypass-cap). The strict candidate wins only when its reach past the current card does not exceed the relaxed candidate's by more than the gap to that row, computed by `gapBelow()` rather than fixed or derived from card height.
 13. **A held key's reveal never lags the focus.** A repeat press scrolls instantly in the same task as its `focus()`, and a two-frame reveal that a newer reveal has superseded stands down. See [Reveal](#reveal).
-14. **A redraw puts back the focus it dropped, and never scrolls.** Both views' anchored, non-delete full render and `updateCardsInPlace` capture focus before their synchronous DOM work and restore it after, only when focus fell to `body`, so the ring and a control's own focus indicator come back exactly as they were. See [Focus restore after a redraw](#focus-restore-after-a-redraw).
+14. **A redraw puts back the focus it dropped, and never scrolls.** Both views' non-delete full render that keeps the pane (anchored, or a note-driven one left at the top edge) and `updateCardsInPlace` capture focus before their synchronous DOM work and restore it after, only when focus fell to `body`, so the ring and a control's own focus indicator come back exactly as they were. See [Focus restore after a redraw](#focus-restore-after-a-redraw).

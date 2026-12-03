@@ -108,12 +108,16 @@ dynamic-views/
 │   │   │   ├── nav-target.ts         # Pure target math: navigation rects, which card an arrow key moves to, arrow key test
 │   │   │   └── selectors.ts          # Card selectors more than one module above matches against
 │   │   ├── markdown-parsing/         # Markdown syntax scanning the embed extractor and the text preview stripper share
-│   │   │   ├── blocks.ts             # Quote-, list- and comment-aware line scan for hidden blocks (fenced and indented code, block math, block comments, hidden raw HTML blocks), shown raw HTML blocks, and where an unclosed one ends; comment delimiters and the line and paragraph tests the inline scans share
+│   │   │   ├── blocks.ts             # Quote-, list- and comment-aware line scan for hidden blocks (fenced and indented code, block math, block comments, hidden raw HTML blocks), shown raw HTML blocks, list item and quote extents, and where an unclosed block ends; comment delimiters and the line and paragraph tests the inline scans share
 │   │   │   ├── definitions.ts        # Footnote and link reference definitions cut for the text preview, and reference links resolved to their text
+│   │   │   ├── emphasis.ts           # Code spans and wikilinks an emphasis opened before them closes inside, which the text preview leaves in place so its patterns pair that emphasis as Reading view does
+│   │   │   ├── headings.ts           # Setext headings (a line of paragraph text over a run of = or -) cut for the text preview, as # headings are
+│   │   │   ├── hidden-elements.ts    # Content Reading view hides inside a closed <details> or <dialog>, an element that sits inside a paragraph (<video>, <audio>, <canvas>, <noscript>…) or a raw text element (<title>, <iframe>, <script>, <style>…), cut for the text preview, list-, quote-, paragraph- and block-aware
 │   │   │   ├── inline-code.ts        # Inline code spans (backtick runs paired by length, escape-aware openers), shared by every inline scan
 │   │   │   ├── inline-math.ts        # Inline math ($…$, $$…$$) cut for the text preview, quote- and list-aware
 │   │   │   ├── inline-syntax.ts      # Regex atoms for inline syntax (link labels, wikilinks, inline footnotes, HTML tags, autolinks) shared by the inline math cut and the text preview stripper
-│   │   │   └── opaque-scan.ts        # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, block math, raw HTML blocks, comments; block regions from blocks.ts) + cardlink block bodies, and the text with them cut out
+│   │   │   ├── opaque-scan.ts        # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, block math, raw HTML blocks, comments; block regions from blocks.ts) + cardlink block bodies, whether a span crosses a table cell's end or sits in a cell the table drops, and the text with them and hidden element content cut out
+│   │   │   └── tables.ts             # Tables (header and delimiter row, rows to the first line that is no row), quote- and list-aware: cut whole for the text preview, read by hidden-elements.ts to end an element with its table cell, and by opaque-scan.ts to skip an embed a cell's end splits or a cell past the delimiter row's count holds
 │   │   ├── multi-image/              # Multi-image covers and thumbnails in Slide and Scrub mode, split by what each part serves
 │   │   │   ├── frame-state.ts        # Which frame each multi-image <img> shows or awaits, and the source each card picture holds (a YouTube entry's start rung); the one write path for card picture src
 │   │   │   ├── hover-zoom.ts         # Cover hover zoom: eligibility for the frame a hover starts on, canceled on the first frame change
@@ -177,6 +181,7 @@ dynamic-views/
 │   │   ├── icon-name.ts              # Lucide icon name validation against the memoized getIconIds() registry
 │   │   ├── image-release.ts          # Strips src/srcset from every img under a root: at once for an unmount, after a grace delay for discarded cards (parked pictures included) so their successors can join downloads in flight
 │   │   ├── link-parser.ts            # Frontmatter link parsing (internal/external); the Markdown destination reading the embed extractor shares
+│   │   ├── load-slice.ts             # runInLoadSlice(): one clock every view's content loading shares, running work at once until a run passes LOAD_SLICE_MS and in a later task after
 │   │   ├── masonry-layout.ts         # Pure masonry positioning calculations
 │   │   ├── median.ts                 # Median of a list of numbers, sorting a copy so live arrays keep their order
 │   │   ├── note-content.ts           # Frontmatter strip + line-boundary truncation shared by the text preview and the embed extractor
@@ -289,6 +294,7 @@ dynamic-views/
 │   │   ├── html-value.test.ts
 │   │   ├── hover-and-touch.test.ts
 │   │   ├── image-extraction.test.ts
+│   │   ├── image-invert-scope.test.ts
 │   │   ├── image-loader.test.ts
 │   │   ├── image-viewer-gestures.test.ts
 │   │   ├── image-viewer-hover.test.ts
@@ -314,9 +320,12 @@ dynamic-views/
 │   │   ├── markdown-parsing/
 │   │   │   ├── blocks.test.ts
 │   │   │   ├── definitions.test.ts
+│   │   │   ├── emphasis.test.ts
+│   │   │   ├── hidden-elements.test.ts
 │   │   │   ├── inline-code.test.ts
 │   │   │   ├── inline-math.test.ts
-│   │   │   └── opaque-scan.test.ts
+│   │   │   ├── opaque-scan.test.ts
+│   │   │   └── tables.test.ts
 │   │   ├── multi-image/
 │   │   │   ├── frame-state.test.ts
 │   │   │   ├── hover-zoom.test.ts
@@ -384,6 +393,7 @@ dynamic-views/
 │   │   ├── icon-name.test.ts
 │   │   ├── image-release.test.ts
 │   │   ├── link-parser.test.ts
+│   │   ├── load-slice.test.ts
 │   │   ├── masonry-layout.test.ts
 │   │   ├── median.test.ts
 │   │   ├── note-content.test.ts

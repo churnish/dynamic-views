@@ -69,9 +69,42 @@ describe('opaque-scan', () => {
       // `%%` opens and closes with the same token, and `<!-->` closes inside the opener's own characters — both are easy to scan into an infinite or runaway range
       expect(cut('%%%%')).toBe('');
       expect(cut('%%a%%b%%c%%')).toBe('b');
-      expect(cut('x<!-->y')).toBe('xy');
-      expect(cut('x<!--->y')).toBe('xy');
+      expect(cut('x<!-->y')).toBe('x<!-->y');
+      expect(cut('x<!--->y')).toBe('x<!--->y');
       expect(cut('x<!---->y')).toBe('xy');
+      expect(cut('<div>\nx<!-->y<!--->z\n</div>')).toBe('<div>\nxyz\n</div>');
+    });
+
+    // Reading view's reading of a comment in Markdown (Obsidian 1.16.0): its text may not start with `>` or `->`, end with `-` or hold `--`
+    it.each([
+      ['a <!-- x -- y --> b', 'a <!-- x -- y --> b'],
+      ['a <!-- x --- y --> b', 'a <!-- x --- y --> b'],
+      ['a <!--x---> b', 'a <!--x---> b'],
+      ['a <!-->x--> b', 'a <!-->x--> b'],
+      ['a <!--->x--> b', 'a <!--->x--> b'],
+      ['a <!-- x\n-- y --> b', 'a <!-- x\n-- y --> b'],
+      ['a <!-- x `--` y --> b', 'a <!-- x `--` y --> b'],
+      ['a <!---x--> b', 'a  b'],
+      ['a <!--- x --> b', 'a  b'],
+      ['a <!-- x- --> b', 'a  b'],
+      ['a <!-- x <!-- y --> b', 'a <!-- x  b'],
+    ])(
+      'should read the inline comment in %j as Reading view does',
+      (input, expected) => {
+        expect(cut(input)).toBe(expected);
+      }
+    );
+
+    // A block comment is raw HTML, which the browser reads to its first `-->`
+    it('should cut a block comment holding `--`', () => {
+      expect(cut('<!-- x -- y --> b\nc')).toBe('\n b\nc');
+    });
+
+    // `a <!-- x` is a heading's text under the fence in Reading view (Obsidian 1.16.0), so the comment cannot reach its `-->` past the underline
+    it('should stop an inline comment at the underline of a paragraph a block above leaves one line long', () => {
+      expect(cut('```\nc\n```\na <!-- x\n===\n-->\nb')).toBe(
+        '\na <!-- x\n===\n-->\nb'
+      );
     });
 
     it('should cut every comment in an interleaved fixture', () => {
@@ -128,6 +161,37 @@ describe('opaque-scan', () => {
     });
   });
 
+  describe('cutHidden in an element Reading view hides', () => {
+    it('should cut the hidden content and keep the tags and the summary', () => {
+      expect(cut('a <details><summary>S</summary>x</details> b')).toBe(
+        'a <details><summary>S</summary></details> b'
+      );
+      expect(cut('<dialog>\nbody\n</dialog>\n\nAFTER')).toBe(
+        '<dialog></dialog>\n\nAFTER'
+      );
+    });
+
+    it('should cut a comment inside the hidden content with it', () => {
+      expect(cut('a <title>x <!-- c --> y %% d %% z</title> b')).toBe(
+        'a <title></title> b'
+      );
+    });
+
+    it('should read no tag inside a comment', () => {
+      expect(cut('a <details>x <!-- </details> --> y</details> b')).toBe(
+        'a <details></details> b'
+      );
+      expect(cut('a <!-- <details> --> x')).toBe('a  x');
+    });
+
+    // Each paragraph's end is searched once, however many elements it holds
+    it('grows near linearly on a paragraph of hidden elements', () => {
+      const time = (repeats: number) =>
+        bestOfFive(() => cut('a <title>x</title> b\n'.repeat(repeats)));
+      expect(time(8000) / time(1000)).toBeLessThan(25);
+    });
+  });
+
   describe('cutHidden in a shown raw HTML block', () => {
     it('should leave a `%%` comment as text', () => {
       expect(cut('<div>\n%% a %%\n</div>')).toBe('<div>\n%% a %%\n</div>');
@@ -136,6 +200,36 @@ describe('opaque-scan', () => {
     it('should cut an HTML comment, which is HTML', () => {
       expect(cut('<div>\n<!-- a --> b\n</div>')).toBe('<div>\n b\n</div>');
       expect(cut('<div>\n<!--\nx\n-->\n</div>')).toBe('<div>\n\n</div>');
+    });
+
+    it('should run an unclosed HTML comment to the end of the block', () => {
+      expect(cut('<div>\n<!-- x\n\nAFTER\n\nMORE')).toBe(
+        '<div>\n\n\nAFTER\n\nMORE'
+      );
+      expect(cut('<!-- a --> <!-- b\nhidden\n-->\nAFTER')).toBe(
+        '\n \nhidden\n-->\nAFTER'
+      );
+    });
+
+    // The browser reads a list or quote as one piece of HTML, where Reading view writes a `-->` as typed, in code included
+    it('should run an unclosed HTML comment in a list to the first later closer, else the end of the list', () => {
+      expect(cut('- <div>\n  <!-- x\n\n  P1 --> P2\n- next\n\nAFTER')).toBe(
+        '- <div>\n   P2\n- next\n\nAFTER'
+      );
+      expect(cut('- <div>\n  <!-- x\n\n  P1\n- next\n\nAFTER')).toBe(
+        '- <div>\n  \n\nAFTER'
+      );
+      expect(
+        cut('- <!-- a --> <!-- b\n  ```\n  -->\n  ```\n- c\n\nAFTER')
+      ).toBe('- \n \n- c\n\nAFTER');
+    });
+
+    it('should treat a position inside a comment run past its block as opaque', () => {
+      const content = '- <!-- a --> <!-- b\n  hidden\n\n  P\n- next\n\nAFTER';
+      const scan = scanOpaque(content);
+      expect(scan.isOpaque(content.indexOf('hidden'))).toBe(true);
+      expect(scan.isOpaque(content.indexOf('next'))).toBe(true);
+      expect(scan.isOpaque(content.indexOf('AFTER'))).toBe(false);
     });
   });
 
@@ -227,6 +321,55 @@ describe('opaque-scan', () => {
       const scan = scanOpaque(input);
       expect(scan.isOpaque(input.indexOf('![['))).toBe(true);
       expect(scan.isOpaque(input.indexOf('after'))).toBe(false);
+    });
+  });
+
+  describe('crossesTableCell', () => {
+    /** Whether `part`, the first time it occurs in `content`, runs past the end of its table cell. */
+    const crosses = (content: string, part: string) => {
+      const start = content.indexOf(part);
+      return scanOpaque(content).crossesTableCell(start, start + part.length);
+    };
+
+    it('should answer true for text an unescaped pipe or a row’s end splits in a table', () => {
+      expect(crosses('| a [[b|c]] | d |\n| - | - |', '[[b|c]]')).toBe(true);
+      expect(crosses('a | b\n- | -\nc | [x\ny](z)', '[x\ny](z)')).toBe(true);
+    });
+
+    it('should answer false for text inside one cell, or outside a table', () => {
+      expect(crosses('| a [[b\\|c]] | d |\n| - | - |', '[[b\\|c]]')).toBe(
+        false
+      );
+      expect(crosses('| a [[b]] | d |\n| - | - |', '[[b]]')).toBe(false);
+      expect(crosses('a [[b|c]] | d', '[[b|c]]')).toBe(false);
+      // A fence's lines count as blank, so no table is found in it
+      expect(crosses('```\n| a [[b|c]] | d |\n| - | - |\n```', '[[b|c]]')).toBe(
+        false
+      );
+    });
+  });
+
+  describe('isInDroppedTableCell', () => {
+    /** Whether `part`, the first time it occurs in `content`, sits in a table cell Reading view drops. */
+    const dropped = (content: string, part: string) =>
+      scanOpaque(content).isInDroppedTableCell(content.indexOf(part));
+
+    it('should answer true for a cell past the delimiter row’s count', () => {
+      expect(dropped('| a |\n| - |\n| b | ![[x.png]] |', '![[x')).toBe(true);
+      expect(dropped('| a | b |\n| - |\n| c | ![[x.png]] |', '![[x')).toBe(
+        true
+      );
+    });
+
+    it('should answer false within the count, outside a table, or inside code', () => {
+      expect(dropped('| a |\n| - | - |\n| b | ![[x.png]] |', '![[x')).toBe(
+        false
+      );
+      expect(dropped('a | ![[x.png]]', '![[x')).toBe(false);
+      expect(dropped('![[x.png]] | b', '![[x')).toBe(false);
+      expect(
+        dropped('```\n| a |\n| - |\n| b | ![[x.png]] |\n```', '![[x')
+      ).toBe(false);
     });
   });
 

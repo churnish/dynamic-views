@@ -7943,6 +7943,58 @@ describe('renderPropertyContent — inline name direction', () => {
   });
 });
 
+describe('renderPropertyContent — a value with no text', () => {
+  const app = {
+    ...makeRenderApp(),
+    metadataCache: { getFirstLinkpathDest: vi.fn(() => null) },
+  };
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    vi.mocked(shouldCollapseField).mockReset();
+  });
+
+  const rowValue = () =>
+    rendererFor(app)
+      .renderCard(
+        container(),
+        titledCardData(['note.title', 'note.a']),
+        NOTE_ENTRY,
+        titledSettings({ propertyNames: 'inline' })
+      )
+      .el.querySelector('.card-properties .property-value');
+
+  // Bases Cards keeps the line of the empty link `[[note|]]` shows (Obsidian 1.16.0)
+  it.each(['', ' '])('keeps the value of a link captioned %j', (caption) => {
+    vi.mocked(findLinksInText).mockImplementation((text: string) => [
+      {
+        type: 'link',
+        raw: text,
+        link: {
+          type: 'internal',
+          url: 'Target',
+          caption,
+          isEmbed: false,
+          isWebUrl: false,
+        },
+      },
+    ]);
+
+    const link = rowValue()?.querySelector('a.internal-link');
+    expect(link?.getAttribute('data-href')).toBe('Target');
+    expect(link?.textContent).toBe(caption);
+  });
+
+  it('drops a value that drew only whitespace', () => {
+    vi.mocked(findLinksInText).mockImplementation(() => [
+      { type: 'text', content: ' ' },
+    ]);
+
+    expect(rowValue()).toBeNull();
+  });
+});
+
 describe('renderCard — parked picture unpark pass', () => {
   const app = makeRenderApp();
   const container = useCardContainer();

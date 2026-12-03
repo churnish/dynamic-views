@@ -2,7 +2,7 @@
 title: Card DOM structure
 description: Card DOM hierarchy, class names, and property rows for Grid and Masonry views.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-01
+updated: 2026-12-03
 ---
 # Card DOM structure
 
@@ -249,7 +249,7 @@ div.property-pair.property-pair-{N}
 - **What draws**: an image whose reference resolves to a vault image file or an http(s) URL, and an icon whose name `resolveLucideIconName()` accepts. Anything else renders its text exactly as it did before values were drawn, in the generic branch's `div.text-wrapper` or as the list item's text.
 - **Markdown image embeds stay links**: an external `![](url)` in a value carries no marker and draws nothing. `renderTextWithLinks()` hands it to `renderLink()`, which renders the same `a.external-link` a Markdown link to its URL gets, captioned with the embed's caption or, when that is empty, the URL — so in a list it takes separators, not the picture gap. An internal `![](path)` stays a `span.internal-embed` with its caption as text.
 - **Inert img**: the img carries `alt=""`, `draggable="false"` and `pointer-events: none`, so a press lands on the row and opens the note, and a long press lifts the card. It is built outside any `.dynamic-views-image-embed`, so no image viewer trigger is wired.
-- **A picture-only row keeps its content**: the inline branch returns before the closing check that removes a `.property-value` whose `textContent` is empty, and a list returns before it too.
+- **A picture-only row keeps its content**: the inline branch returns before the closing check that removes a `.property-value` whose `textContent` is blank, and a list returns before it too. That check keeps a value holding a link, so the empty link `[[note|]]` draws keeps the row's height, as in Bases Cards.
 - **Html value**: cleaned before the sanitizer (`cleanHtml()` removes scripts, frames, media players, form controls and other dropped elements, so nothing downloads), links and summaries taken out of the Tab order, `app.fixFileLinks()` pointing vault images at their files. The row's `.property-value` gains `has-html-value`, which holds it to one line, and the stylesheet flattens blocks, tables and headings inline. Its links keep the sanitizer's `target="_blank"` and get no row link styling or drag wiring, as in Obsidian's table.
 - **Picture gap**: an item that drew a picture — an `image()` or `icon()` value — carries no `span.list-separator` on either side, whether its neighbor is a picture or text; the earlier item's wrapper span of each such pair gets `list-entry-picture-gap`, a trailing `var(--size-2-2)` margin. A separator stays only between two text items, an `html()` item counting as text, so a formula that wants punctuation beside a picture puts it in the list as a text item. An image that later fails and becomes text keeps the gap.
 - **Sized to the row**: both are exactly the property box tall (`$property-value-height` in `_properties.scss`), never growing the row. See [image-loading.md](image-loading.md#property-images) for loading, failure and release.

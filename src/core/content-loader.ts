@@ -27,6 +27,7 @@ import {
 import { youtubeRungKey } from './youtube-preview';
 import { MAX_MULTI_IMAGES } from './constants';
 import { forgetNoteRead } from '../utils/note-read';
+import { runInLoadSlice } from '../utils/load-slice';
 import type { ImageOutcome, ViewDefaults } from '../types';
 
 /** An image result beside what an image file event is matched against — the decoded paths of the resource URLs it holds, its reserve's vault images included, and the names its unresolved links point at — both derived once when its load settles, so an invalidation scan never re-derives the cache. */
@@ -629,28 +630,18 @@ export async function loadImageForEntry(
 /** Loads in flight at once for the parallel loaders below — bounds concurrency so a large view does not fire hundreds of reads/network requests in a single tick. */
 const LOAD_CONCURRENCY = 32;
 
-/** Longest run of back-to-back loads before the pool gives the event loop a turn. A warm `cachedRead` resolves without leaving the microtask queue, so after a setting change empties the content cache, a view's parsing otherwise runs as one long task: 70–135 ms for 70 notes of 20KB on desktop. */
-const LOAD_SLICE_MS = 8;
-
 /** Run `task` over every item with at most `LOAD_CONCURRENCY` in flight. A pool of workers pulls from one shared index, so a slow load holds up only its own worker — fixed batches made every item wait on the slowest one of the batch before it. Each task writes its own result into a cache, so completion order does not matter. */
 async function runPooled<T>(
   items: T[],
   task: (item: T) => Promise<void>
 ): Promise<void> {
   let nextIndex = 0;
-  // Start of the current unbroken microtask run; a zero-delay timer clears it, since the timer firing proves the event loop has had a turn
-  let sliceStart: number | null = null;
   const worker = async (): Promise<void> => {
-    // The index is claimed before the await, so no two workers take one item
     while (nextIndex < items.length) {
-      await task(items[nextIndex++]);
-      const now = performance.now();
-      if (sliceStart === null) {
-        sliceStart = now;
-        window.setTimeout(() => (sliceStart = null), 0);
-      } else if (now - sliceStart >= LOAD_SLICE_MS) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-      }
+      // Claimed before the await, so no two workers take one item
+      const item = items[nextIndex++];
+      // Bounds a run of loads that never leave the microtask queue, such as answers known without reading; the parse after a read takes its own turn on the same clock
+      await runInLoadSlice(() => task(item));
     }
   };
   const workers: Promise<void>[] = [];

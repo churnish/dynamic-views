@@ -90,6 +90,40 @@ describe('cutInlineMath', () => {
     });
   });
 
+  // An opener inside a link's text, or inside brackets holding no bracket, closes only before their `]`, while one outside them may close inside
+  describe('brackets', () => {
+    it.each<[string, string]>([
+      ['x [a $b$ c](https://example.com) y', 'x [a  c](https://example.com) y'],
+      [
+        'x [a [n $b$] c](https://example.com) y',
+        'x [a [n ] c](https://example.com) y',
+      ],
+      ['x $a [b$](https://example.com) y', 'x ](https://example.com) y'],
+      ['x $a [b](https://example.com) c$ y', 'x  y'],
+      [
+        'x [a $b](https://example.com) $c$ y',
+        'x [a $b](https://example.com)  y',
+      ],
+      ['x [a $b c$ y', 'x [a  y'],
+      ['x $a] b$ y', 'x  y'],
+      ['x [a $b [c] d] e$ f', 'x [a  f'],
+      ['x [a [c] $b] e$ f', 'x [a [c]  f'],
+      ['x [^a $b] c$ y', 'x [^a  y'],
+    ])('should cut %j to %j', (input, expected) => {
+      expect(cutInlineMath(input)).toBe(expected);
+    });
+
+    it.each([
+      'x [a $b] c$ y',
+      'x [a $b c] d$ y',
+      'x [a $b](u v) c$ y',
+      'x [a [c] $b](https://example.com) e$ f',
+      'x [a $b\nc] d$ y',
+    ])('should leave %j', (input) => {
+      expect(cutInlineMath(input)).toBe(input);
+    });
+  });
+
   it('should not pair `$` across the empty line a cut block leaves', () => {
     const cut = scanOpaque('a $x\n```\ncode\n```\ny$ b').cutHidden();
     expect(cutInlineMath(cut)).toBe(cut);

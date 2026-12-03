@@ -1,20 +1,20 @@
 /**
  * Block-level regions of Markdown source that Obsidian's Reading view does not show as prose: fenced code, indented code, block math (`$$`), block comments (`%%`, `<!--`) and the raw HTML blocks whose text it hides, opened by `<pre>`, `<script>`, `<style>`, `<textarea>`, a processing instruction (`<?`), a declaration (`<!` and a letter) or a CDATA section.
  *
- * The scan also finds the raw HTML blocks Reading view shows as text, opened by a block-level tag or a lone tag: no Markdown inside one is parsed, so no block opens inside it, though it hides nothing itself.
+ * The scan also finds the raw HTML blocks Reading view shows as text, opened by a block-level tag or a lone tag, and the text after a hidden raw HTML block's or `<!--` comment's closer on its line, which is raw HTML too: no Markdown inside one is parsed, so no block opens inside it, though it hides nothing itself.
  *
- * One forward pass over the lines, aware of quotes, lists and comments, finds each region and where an unclosed one ends: with its quote or list item, else at the end of the note. The rules follow Obsidian's Reading view as observed at runtime (Obsidian 1.16.0), with these accepted differences:
+ * One forward pass over the lines, aware of quotes, lists and comments, finds each region and where an unclosed one ends: with its quote or list item, else at the end of the note. An unclosed `<!--`, `<script>`, `<style>` or `<textarea>` inside a quote or list runs on past the end of its item or quote, to its first later closer or the end of the whole top-level quote or list, since the browser reads that as one piece of HTML. The same pass records where each list item and quote ends, and each top-level list or quote, which Reading view renders as one block. The rules follow Obsidian's Reading view as observed at runtime (Obsidian 1.16.0), with these accepted differences:
  * - Lines indented 4 or more columns after an unclosed block ends at a lower quote depth, after a one-line comment with text after its closer, or right after a table row show as text, where Obsidian shows code.
- * - Code indented inside a list item (such as 8 spaces under `1. item`) shows as text.
+ * - Code indented inside a list item after its first line (such as 8 spaces under `1. item`) shows as text; code on a marker's own line, 5 or more columns past the marker, is found.
  * - Text at rel indent 1 to (content offset - 1) after a blank line keeps a list open, where Obsidian closes it.
  * - Ordered markers wider than 9 digits are not markers, and an ordered marker other than 1 interrupts a paragraph.
- * - Only the first of two markers on one line (`- - x`) is read as a marker.
+ * - A list marker after a task checkbox (`- [ ] - x`) is not read as a marker, where Obsidian opens a nested item.
  * - A fence indented past its item's content offset still opens a fence, where Obsidian reads it as paragraph text.
  * - A quote nested more than 3 spaces deep, or after a tab, counts for depth only inside a list item.
  * - An unclosed math opener followed only by whitespace at its item's content offset at the end of content stays text, where Obsidian renders math.
- * - Inside a list, an unclosed `<!--` ends with its list item, where Obsidian hides the rest of the note.
  * - The text after a block comment's closer is never read as a new block opener here.
  * - A line starting with `>` inside a shown HTML block is read as a quote, so a `>` line holding nothing else ends the block.
+ * - A list inside a quote inside a list item is not tracked, so its items record no extent of their own.
  *
  * This module is also the home of the comment delimiters and of the line tests the inline span scans share (`isInlineSpanStopLine`, `confinesInlineSpanToLine`, `findInlineSearchEnd`): they need the block-level line rules here, and keeping them here means `opaque-scan.ts` and `inline-math.ts` never import each other.
  */
@@ -25,11 +25,55 @@ export interface TextRange {
   end: number;
 }
 
+/** `end` moved back before the line break ending at it, so a cut that runs to a line start keeps that line apart from the text before the cut. */
+export function beforeLineBreak(content: string, end: number): number {
+  let at = end;
+  if (content[at - 1] === '\n') at--;
+  if (content[at - 1] === '\r') at--;
+  return at;
+}
+
+/**
+ * A reader of the innermost range holding a position, for positions asked in ascending order, so one pass over `ranges` serves every call.
+ *
+ * `ranges` ascend by start, a range nested in another coming after it, as `HiddenBlocks.containers` do; the reader returns null where no range holds the position.
+ */
+export function createInnermostRangeReader<Range extends TextRange>(
+  ranges: readonly Range[]
+): (position: number) => Range | null {
+  let next = 0;
+  const holding: Range[] = [];
+  return (position) => {
+    while (next < ranges.length && ranges[next].start <= position) {
+      const range = ranges[next++];
+      while (
+        holding.length > 0 &&
+        holding[holding.length - 1].end <= range.start
+      ) {
+        holding.pop();
+      }
+      holding.push(range);
+    }
+    while (holding.length > 0 && holding[holding.length - 1].end <= position) {
+      holding.pop();
+    }
+    return holding.length > 0 ? holding[holding.length - 1] : null;
+  };
+}
+
 /** A fenced code block, with whether it is an Auto Card Link block. */
 export interface FencedCodeBlock extends TextRange {
   isCardlink: boolean;
   /** A cardlink block's body lines with the quote prefix and the opener's indentation removed from each, so its fields start their lines; empty for any other block */
   content: string;
+}
+
+/** A list item, from its marker to its end, with where its text starts. */
+export interface ListItemRange extends TextRange {
+  /** Columns from the end of the list's quote prefix to the item's text */
+  contentOffset: number;
+  /** `>` markers of the quote the list sits in */
+  depth: number;
 }
 
 /** Every hidden block of one note; each list is ascending and its ranges half-open. */
@@ -40,8 +84,14 @@ export interface HiddenBlocks {
   comments: TextRange[];
   /** Raw HTML blocks whose text Reading view hides: it parses no Markdown inside one, and shows a `<pre>`'s text only as a code block and the text of the others not at all */
   html: TextRange[];
-  /** Raw HTML blocks Reading view shows as text with no Markdown parsed, each ending at a blank line; not hidden, so not in `all` */
+  /** Raw HTML blocks Reading view shows as text with no Markdown parsed, each ending at a blank line, and the text after a hidden raw HTML block's or `<!--` comment's closer on its line; not hidden, so not in `all` */
   shownHtml: TextRange[];
+  /** Every list item and quote, ascending by start, one opened inside another after it; an item starts at its marker and a quote at its `>` */
+  containers: TextRange[];
+  /** The list items among `containers`, in the same order */
+  listItems: ListItemRange[];
+  /** Every top-level list or quote, ascending and disjoint: the block Reading view renders on its own that holds the containers inside it */
+  sections: TextRange[];
   /** Every range of the five hidden kinds, ordered by `start`, for callers that cut them */
   all: TextRange[];
 }
@@ -49,7 +99,7 @@ export interface HiddenBlocks {
 /**
  * Comment delimiters whose contents Obsidian hides in Reading view, read by both the block scan here and the inline comment scan in `opaque-scan.ts`.
  *
- * Observed in Reading view: embeds inside either form render nothing, an unclosed block comment hides content to the end of its quote or list item, else to the end of the note, and a delimiter inside code is literal text.
+ * Observed in Reading view: embeds inside either form render nothing, an unclosed block comment hides content to the end of its quote or list item, a `<!--` one on to its first later `-->` or the end of the whole top-level quote or list, else to the end of the note, and a delimiter inside code is literal text.
  */
 export const COMMENT_DELIMITERS = [
   { form: 'percent', open: '%%', close: '%%' },
@@ -61,11 +111,15 @@ export type CommentDelimiter = (typeof COMMENT_DELIMITERS)[number];
 const HEADING_REGEX = /^#{1,6}(?:[ \t]|$)/;
 const THEMATIC_BREAK_REGEX = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const LIST_MARKER_REGEX = /^(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/;
-const TASK_CHECKBOX_REGEX = /^\[[^\]]\](?:[ \t]+|$)/;
+/** A checkbox needs a space or tab after it, even at the line's end: Reading view shows `- [ ]` as `[ ]`, while `- [ ] ` is an empty task. */
+const TASK_CHECKBOX_REGEX = /^\[[^\]]\][ \t]+/;
+/** A list marker with nothing after it, read from the marker on. */
+const EMPTY_ITEM_TEXT_REGEX = /^\S+[ \t]*$/;
 const FENCE_OPENER_REGEX = /^(`{3,}|~{3,})(.*)$/;
 const MATH_OPENER_REGEX = /^\${2,}/;
 const MATH_CLOSER_REGEX = /(\$+)[ \t]*$/;
-const SETEXT_UNDERLINE_REGEX = /^(?:=+|-+)[ \t]*$/;
+/** No space or tab may follow the run: Reading view shows `a` over `== ` as text, and `- ` there opens a list item. */
+const SETEXT_UNDERLINE_REGEX = /^(?:=+|-+)$/;
 const CALLOUT_TITLE_REGEX = /^\[![\w-]+\]/;
 const WHITESPACE_ONLY_REGEX = /^[ \t]*$/;
 
@@ -79,6 +133,9 @@ const HIDDEN_HTML_BLOCKS: readonly { open: RegExp; close: RegExp }[] = [
   { open: /^<!\[CDATA\[/, close: /\]\]>/ },
   { open: /^<![a-zA-Z]/, close: />/ },
 ];
+
+/** A hidden raw HTML block start whose element holds raw text, which the browser ends only at its end tag; a `<pre>` is closed by the end of its list item. */
+const RAW_TEXT_BLOCK_REGEX = /^<(?:script|style|textarea)(?=[ \t>]|$)/i;
 
 /** A shown HTML block start that ends a paragraph: a block-level tag name, opening or closing. Inline tags such as `span` or `img` continue it, and a `<pre>` opener is a hidden block, matched first. */
 const BLOCK_TAG_REGEX =
@@ -95,6 +152,18 @@ const LONE_TAG_REGEX = new RegExp(
 /** A line's text without the trailing `\r` of a CRLF ending. */
 export function withoutCarriageReturn(line: string): string {
   return line.endsWith('\r') ? line.slice(0, -1) : line;
+}
+
+/** The index of the line break ending the line that holds `position`, or the content's length on the last line. */
+export function lineEndAt(content: string, position: number): number {
+  const newline = content.indexOf('\n', position);
+  return newline === -1 ? content.length : newline;
+}
+
+/** The index the line holding `position` starts at: past the line break before it, or 0 on the first line. */
+export function lineStartAt(content: string, position: number): number {
+  // `lastIndexOf` reads a negative start as 0, so position 0 would find a line break there
+  return position === 0 ? 0 : content.lastIndexOf('\n', position - 1) + 1;
 }
 
 /**
@@ -143,6 +212,19 @@ export function measureIndent(
   return { column, end };
 }
 
+/** The `>` markers, up to `maxDepth`, opened inside a list item whose text starts `itemColumn` columns past `from`: the first may sit up to 3 columns past that, deeper than a plain quote prefix read reaches. */
+export function readQuoteInItem(
+  line: string,
+  from: number,
+  itemColumn: number,
+  maxDepth = Infinity
+): { depth: number; end: number } {
+  const lead = measureIndent(line, from);
+  if (lead.column > itemColumn + 3) return { depth: 0, end: from };
+  const quote = readQuotePrefix(line, lead.end, maxDepth);
+  return quote.depth > 0 ? quote : { depth: 0, end: from };
+}
+
 /** A list marker opening a line's content. Columns count from the content start. */
 export interface ListMarker {
   indent: number;
@@ -150,13 +232,28 @@ export interface ListMarker {
   contentOffset: number;
   /** `-`, `*` or `+` for a bullet, `.` or `)` for an ordered marker */
   type: string;
+  /** Index of the marker itself, past its indentation */
+  markerStart: number;
   /** Index of the item's text, past the marker, its spaces and any task checkbox */
   textStart: number;
+  /** Whether the item's text is indented code: more than 4 columns past the marker */
+  startsCode: boolean;
+  /** The marker opening this item's text, as the second `-` of `- - x` does, which opens a nested item on the same line; null when there is none */
+  nested: ListMarker | null;
 }
 
-/** The list marker that opens the line's content at `from`, at any indent; null when there is none. A thematic break such as `* * *` is not one. */
+/** The list marker that opens the line's content at `from`, at any indent, with any marker nested after it; null when there is none. A thematic break such as `* * *` is not one. */
 export function readListMarker(text: string, from: number): ListMarker | null {
-  const lead = measureIndent(text, from);
+  return readMarkerAt(text, from, 0);
+}
+
+/** `readListMarker` for content starting at `startColumn`, so a nested marker's columns continue from its outer item's. */
+function readMarkerAt(
+  text: string,
+  from: number,
+  startColumn: number
+): ListMarker | null {
+  const lead = measureIndent(text, from, startColumn);
   const body = text.slice(lead.end);
   const match = LIST_MARKER_REGEX.exec(body);
   if (!match || THEMATIC_BREAK_REGEX.test(body)) return null;
@@ -165,23 +262,56 @@ export function readListMarker(text: string, from: number): ListMarker | null {
   const gap = measureIndent(text, markerEnd, markerEndColumn);
   const spaces = gap.column - markerEndColumn;
   // An empty item, or one whose text is itself indented code, takes one space as its offset
-  const contentOffset =
-    gap.end === text.length || spaces > 4 ? markerEndColumn + 1 : gap.column;
-  const checkbox = TASK_CHECKBOX_REGEX.exec(text.slice(gap.end));
+  const isEmpty = gap.end === text.length;
+  const isEmptyOrCode = isEmpty || spaces > 4;
+  // Code takes the checkbox-like text after the marker as code
+  const checkbox = isEmptyOrCode
+    ? null
+    : TASK_CHECKBOX_REGEX.exec(text.slice(gap.end));
   return {
     indent: lead.column,
-    contentOffset,
+    contentOffset: isEmptyOrCode ? markerEndColumn + 1 : gap.column,
     type: match[0].slice(-1),
+    markerStart: lead.end,
     textStart: gap.end + (checkbox ? checkbox[0].length : 0),
+    startsCode: !isEmpty && spaces > 4,
+    // A marker after a task checkbox (`- [ ] - x`) is left as the item's text
+    nested:
+      isEmptyOrCode || checkbox
+        ? null
+        : readMarkerAt(text, gap.end, gap.column),
   };
 }
 
+/** The innermost marker of a line's chain of nested markers: the one whose item holds the line's text. */
+export function innermostMarker(marker: ListMarker): ListMarker {
+  let innermost = marker;
+  while (innermost.nested) innermost = innermost.nested;
+  return innermost;
+}
+
+/** Whether a line's text, past its prefixes and indentation, opens a block that ends a paragraph open above it, when it sits up to 3 columns in: a list item, a heading, a fence, a thematic break or a raw HTML block start other than a lone tag. A run of `=` or `-` ends one only as a setext underline, which `isInlineSpanStopLine` reads against the paragraph's line count. Indentation limits are the caller's to apply. */
+export function interruptsParagraphText(body: string): boolean {
+  return (
+    LIST_MARKER_REGEX.test(body) ||
+    HEADING_REGEX.test(body) ||
+    THEMATIC_BREAK_REGEX.test(body) ||
+    BLOCK_TAG_REGEX.test(body) ||
+    HIDDEN_HTML_BLOCKS.some(({ open }) => open.test(body)) ||
+    isFenceOpener(body)
+  );
+}
+
 /**
- * Whether a line ends the paragraph an inline span opened in at quote depth `depth`, so the span's closer search stops before it.
+ * Whether a line ends the paragraph open above it at quote depth `depth`, whose only line is `firstLine`, null once it holds more, so an inline span's closer search stops before it.
  *
- * Stops: a blank line (only spaces after the quote prefix: a tab-only line continues the paragraph), a line of another depth, a list marker at any indent (the inline scans keep no list state), and a heading, fence, thematic break, setext underline or raw HTML block start other than a lone tag at up to 3 columns.
+ * Stops: a blank line (only spaces after the quote prefix: a tab-only line continues the paragraph), a line of another depth, a list marker at any indent (the inline scans keep no list state), any other block `interruptsParagraphText` names at up to 3 columns, and a run of `=` or `-` that underlines `firstLine` (`isSetextUnderline`). Under a paragraph of two or more lines such a run is text, as `a\nb\n===` shows in Reading view (Obsidian 1.16.0), so `firstLine` matters only to a setext-shaped line: `readParagraphOnlyLine` reads it back for one.
  */
-export function isInlineSpanStopLine(line: string, depth: number): boolean {
+export function isInlineSpanStopLine(
+  line: string,
+  depth: number,
+  firstLine: string | null
+): boolean {
   const text = withoutCarriageReturn(line);
   const prefix = readQuotePrefix(text);
   if (prefix.depth !== depth) return true;
@@ -190,34 +320,186 @@ export function isInlineSpanStopLine(line: string, depth: number): boolean {
   if (body === '') return !text.slice(prefix.end).includes('\t');
   if (LIST_MARKER_REGEX.test(body)) return true;
   if (lead.column > 3) return false;
+  // `---` is a thematic break wherever it does not underline, so only `=` runs and `--` depend on the paragraph above
+  if (SETEXT_UNDERLINE_REGEX.test(body) && !THEMATIC_BREAK_REGEX.test(body)) {
+    return firstLine !== null && isSetextUnderline(firstLine, text);
+  }
+  return interruptsParagraphText(body);
+}
+
+/** Whether a line, past its quote prefix and up to 3 columns, opens a list item with no text, as `-` and `1. -` do, which Reading view opens even under paragraph text; a task checkbox, as in `- [ ]`, is text. */
+function isEmptyListItem(text: string, quoteEnd: number): boolean {
+  const marker = readListMarker(text, quoteEnd);
   return (
-    HEADING_REGEX.test(body) ||
-    THEMATIC_BREAK_REGEX.test(body) ||
-    SETEXT_UNDERLINE_REGEX.test(body) ||
-    BLOCK_TAG_REGEX.test(body) ||
-    HIDDEN_HTML_BLOCKS.some(({ open }) => open.test(body)) ||
-    isFenceOpener(body)
+    marker !== null &&
+    marker.indent <= 3 &&
+    EMPTY_ITEM_TEXT_REGEX.test(text.slice(innermostMarker(marker).markerStart))
   );
 }
 
-/** Whether a line holds paragraph text: something after its quote prefix and indentation, and not a heading or thematic break. */
+/** Whether a line holds paragraph text: something after its quote prefix and indentation, and not a heading, thematic break or list item with no text. */
 export function holdsParagraphText(line: string): boolean {
   const text = withoutCarriageReturn(line);
-  const lead = measureIndent(text, readQuotePrefix(text).end);
+  const quoteEnd = readQuotePrefix(text).end;
+  const lead = measureIndent(text, quoteEnd);
   const body = text.slice(lead.end);
   return (
     body !== '' &&
     !(
       lead.column <= 3 &&
       (HEADING_REGEX.test(body) || THEMATIC_BREAK_REGEX.test(body))
-    )
+    ) &&
+    !isEmptyListItem(text, quoteEnd)
   );
 }
 
-/** Whether a line continues a paragraph open at quote depth `depth`: it neither ends the paragraph (`isInlineSpanStopLine`) at its own depth nor opens a deeper quote, so a lower-depth line of text continues it lazily. */
-export function continuesParagraph(line: string, depth: number): boolean {
+/** Whether a line, past its quote prefix and up to 3 columns, holds only a run of `=` or `-`, which may make paragraph text on the line above it a heading (`isSetextUnderline`). */
+export function isSetextUnderlineShaped(line: string): boolean {
+  const text = withoutCarriageReturn(line);
+  const lead = measureIndent(text, readQuotePrefix(text).end);
+  return lead.column <= 3 && SETEXT_UNDERLINE_REGEX.test(text.slice(lead.end));
+}
+
+/**
+ * Whether `underline` makes `text`, the line above it and the only line of its paragraph, a setext heading. The rules follow Reading view as observed at runtime (Obsidian 1.16.0), where a paragraph of two or more lines takes no underline, `a\nb\n===` showing `===` as text:
+ * - The underline sits in no deeper quote than the text, and indented no further than the text's column: its item's content offset on a list marker's line, else the text's own indentation, so `a\n ==` and `- a\n   ==` are text.
+ * - An underline left of that column or in a shallower quote continues the text lazily, as `===` under `> a` or `- a` does, unless it is a thematic break or a list item with no text, which `---` and `-` there are.
+ */
+export function isSetextUnderline(text: string, underline: string): boolean {
+  const above = withoutCarriageReturn(text);
+  const below = withoutCarriageReturn(underline);
+  const abovePrefix = readQuotePrefix(above);
+  const belowPrefix = readQuotePrefix(below);
+  if (belowPrefix.depth > abovePrefix.depth) return false;
+  const lead = measureIndent(below, belowPrefix.end);
+  const body = below.slice(lead.end);
+  if (!SETEXT_UNDERLINE_REGEX.test(body)) return false;
+  const marker = readListMarker(above, abovePrefix.end);
+  const textColumn = marker
+    ? innermostMarker(marker).contentOffset
+    : measureIndent(above, abovePrefix.end).column;
+  if (lead.column > textColumn) return false;
+  const lazy =
+    belowPrefix.depth < abovePrefix.depth || lead.column < textColumn;
+  return !(
+    lazy &&
+    (THEMATIC_BREAK_REGEX.test(body) || isEmptyListItem(below, belowPrefix.end))
+  );
+}
+
+/** How a line meets the paragraph open above it at quote depth `depth`. */
+export type ParagraphStep = 'underlines' | 'continues' | 'ends';
+
+/**
+ * How a line meets the paragraph open above it at quote depth `depth`, whose only line is `firstLine`, null once it holds more: the line makes it a setext heading (`isSetextUnderline`), continues it, or ends it.
+ *
+ * A run of `=` or `-` that underlines nothing is paragraph text, unless it is a thematic break or a list item with no text.
+ */
+export function meetOpenParagraph(
+  line: string,
+  depth: number,
+  firstLine: string | null
+): ParagraphStep {
+  if (firstLine !== null && isSetextUnderline(firstLine, line)) {
+    return 'underlines';
+  }
+  return continuesParagraph(line, depth, firstLine) ? 'continues' : 'ends';
+}
+
+/** Whether a line continues a paragraph open at quote depth `depth`, whose only line is `firstLine`, null once it holds more: it neither ends the paragraph (`isInlineSpanStopLine`) at its own depth nor opens a deeper quote, so a lower-depth line of text continues it lazily. */
+export function continuesParagraph(
+  line: string,
+  depth: number,
+  firstLine: string | null
+): boolean {
   const lineDepth = readQuotePrefix(withoutCarriageReturn(line)).depth;
-  return lineDepth <= depth && !isInlineSpanStopLine(line, lineDepth);
+  return (
+    lineDepth <= depth && !isInlineSpanStopLine(line, lineDepth, firstLine)
+  );
+}
+
+/** The paragraph a forward read over lines has open: its quote depth, and its only line, null once it holds more. */
+export interface OpenParagraph {
+  depth: number;
+  firstLine: string | null;
+}
+
+/** The paragraph left open past `line`, given the one open above it, as `meetOpenParagraph` reads the line. */
+export function readParagraphPast(
+  line: string,
+  paragraph: OpenParagraph | null
+): OpenParagraph | null {
+  if (paragraph) {
+    const step = meetOpenParagraph(line, paragraph.depth, paragraph.firstLine);
+    if (step === 'continues')
+      return { depth: paragraph.depth, firstLine: null };
+    if (step === 'underlines') return null;
+  }
+  return holdsParagraphText(line)
+    ? { depth: readQuotePrefix(line).depth, firstLine: line }
+    : null;
+}
+
+/** Whether a line holds only spaces past its quote prefix, which ends any paragraph open above it and opens none, so a forward read may start after it. A tab continues a paragraph, so a line holding one is not such a line. */
+function closesEveryParagraph(line: string): boolean {
+  const text = withoutCarriageReturn(line);
+  return /^ *$/.test(text.slice(readQuotePrefix(text).end));
+}
+
+/** Whether `[start, end)` overlaps one of `ranges`, which ascend and do not overlap: a binary search for the first range ending past `start`. */
+function overlapsSortedRange(
+  ranges: readonly TextRange[],
+  start: number,
+  end: number
+): boolean {
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (ranges[middle].end <= start) low = middle + 1;
+    else high = middle;
+  }
+  return low < ranges.length && ranges[low].start < end;
+}
+
+/** The paragraph open past the line starting at `lineStart` of `content`, read forward from the nearest line above it that closes every paragraph or holds part of one of `hiddenBlocks`, or from the start of `content`. A hidden block ends any paragraph above it and opens none, and its own lines, blank ones included, are no paragraph text: `a` under a fence's closer is a paragraph's only line, which `===` can underline. */
+function readParagraphAt(
+  content: string,
+  lineStart: number,
+  hiddenBlocks: readonly TextRange[]
+): OpenParagraph | null {
+  let from = lineStart;
+  while (from > 0) {
+    const above = lineStartAt(content, from - 1);
+    if (
+      closesEveryParagraph(content.slice(above, from - 1)) ||
+      overlapsSortedRange(hiddenBlocks, above, from - 1)
+    ) {
+      break;
+    }
+    from = above;
+  }
+  let paragraph: OpenParagraph | null = null;
+  for (let at = from; at <= lineStart;) {
+    const end = lineEndAt(content, at);
+    paragraph = readParagraphPast(content.slice(at, end), paragraph);
+    at = end + 1;
+  }
+  return paragraph;
+}
+
+/**
+ * The `firstLine` that `isInlineSpanStopLine` and `continuesParagraph` read for `next`, the line after the one starting at `lineStart` of `content`: that line when it is the only line of its paragraph so far, else null. Read back only when `next` is setext-shaped, the one case where it matters, so a scan pays for the read only there.
+ * @param hiddenBlocks - The hidden blocks `content` still holds, ascending and disjoint, as `HiddenBlocks.all`: a caller reading raw text passes them, so a fence, math block or block comment directly above the paragraph is not read as its text; text with the blocks cut needs none
+ */
+export function readParagraphOnlyLine(
+  content: string,
+  lineStart: number,
+  next: string,
+  hiddenBlocks: readonly TextRange[] = []
+): string | null {
+  if (!isSetextUnderlineShaped(next)) return null;
+  return readParagraphAt(content, lineStart, hiddenBlocks)?.firstLine ?? null;
 }
 
 /** Whether the paragraph holding the line `[lineStart, lineEnd)` of `text` goes on past it, so the line's end is not the paragraph's end. */
@@ -230,9 +512,14 @@ export function isParagraphContinued(
   const line = text.slice(lineStart, lineEnd);
   if (!holdsParagraphText(line)) return false;
   const nextNewline = text.indexOf('\n', lineEnd + 1);
+  const next = text.slice(
+    lineEnd + 1,
+    nextNewline === -1 ? text.length : nextNewline
+  );
   return continuesParagraph(
-    text.slice(lineEnd + 1, nextNewline === -1 ? text.length : nextNewline),
-    readQuotePrefix(line).depth
+    next,
+    readQuotePrefix(line).depth,
+    readParagraphOnlyLine(text, lineStart, next)
   );
 }
 
@@ -253,12 +540,14 @@ export function confinesInlineSpanToLine(line: string): boolean {
  * Where a closer search for an inline span opened on the line `[lineStart, lineEnd)` must stop: the end of that line when it confines the span, else the start of the first later line that ends the paragraph, never past `limit`.
  *
  * Callers pass the earliest candidate closer's end as `limit`, so a search that succeeds reads only the lines up to its closer.
+ * @param hiddenBlocks - The hidden blocks `content` still holds, as `readParagraphOnlyLine` reads them
  */
 export function findInlineSearchEnd(
   content: string,
   lineStart: number,
   lineEnd: number,
-  limit: number
+  limit: number,
+  hiddenBlocks: readonly TextRange[] = []
 ): number {
   const openerLine = content.slice(lineStart, lineEnd);
   if (confinesInlineSpanToLine(openerLine)) return Math.min(lineEnd, limit);
@@ -267,7 +556,13 @@ export function findInlineSearchEnd(
   while (start < limit && start <= content.length) {
     const newline = content.indexOf('\n', start);
     const end = newline === -1 ? content.length : newline;
-    if (isInlineSpanStopLine(content.slice(start, end), depth)) return start;
+    const line = content.slice(start, end);
+    // Past the line right after the opener's, the paragraph holds two lines or more, which no run of `=` or `-` underlines
+    const firstLine =
+      start === lineEnd + 1
+        ? readParagraphOnlyLine(content, lineStart, line, hiddenBlocks)
+        : null;
+    if (isInlineSpanStopLine(line, depth, firstLine)) return start;
     start = end + 1;
   }
   return limit;
@@ -288,7 +583,7 @@ type BlockOpener =
   | { kind: 'fence'; char: string; runLength: number; isCardlink: boolean }
   | { kind: 'math'; runLength: number }
   | { kind: 'comment'; delimiter: CommentDelimiter }
-  | { kind: 'html'; close: RegExp }
+  | { kind: 'html'; close: RegExp; rawText: boolean }
   | { kind: 'shownHtml'; interruptsParagraph: boolean };
 
 /** The block that text starting at `at` opens, if any. Indentation limits are the caller's to apply. */
@@ -324,7 +619,13 @@ function readBlockOpener(text: string, at: number): BlockOpener | null {
     return { kind: 'comment', delimiter };
   }
   const hidden = HIDDEN_HTML_BLOCKS.find(({ open }) => open.test(rest));
-  if (hidden) return { kind: 'html', close: hidden.close };
+  if (hidden) {
+    return {
+      kind: 'html',
+      close: hidden.close,
+      rawText: RAW_TEXT_BLOCK_REGEX.test(rest),
+    };
+  }
   if (BLOCK_TAG_REGEX.test(rest)) {
     return { kind: 'shownHtml', interruptsParagraph: true };
   }
@@ -338,10 +639,18 @@ function interruptsParagraph(opener: BlockOpener): boolean {
   return opener.kind !== 'shownHtml' || opener.interruptsParagraph;
 }
 
+/** Whether text starting at `at` opens a raw HTML block, shown or hidden, inside which Reading view parses no Markdown. Indentation limits are the caller's to apply. */
+export function opensRawHtmlBlock(text: string, at: number): boolean {
+  const kind = readBlockOpener(text, at)?.kind;
+  return kind === 'html' || kind === 'shownHtml';
+}
+
 interface ListItem {
   markerIndent: number;
   contentOffset: number;
   markerType: string;
+  /** Index of the item's marker in the content */
+  start: number;
 }
 
 interface ListState {
@@ -354,6 +663,8 @@ interface IndentedCode {
   start: number;
   end: number;
   depth: number;
+  /** Columns a line must be indented to continue the code: 4, or 4 past the content offset of the item it opened in */
+  minIndent: number;
 }
 
 interface ScanLine {
@@ -384,18 +695,22 @@ interface PreviousLine {
   containerBlank: boolean;
   /** Start of content, a blank line, a tab-only line after a line that allows it, a heading, a thematic break, or the closing line of a block with nothing after its closer */
   allowsIndentedCode: boolean;
+  /** Whether a paragraph or block is still open, which a lower-depth line may continue lazily inside its quote */
+  continuable: boolean;
 }
 
 const START_OF_CONTENT: PreviousLine = {
   blank: true,
   containerBlank: true,
   allowsIndentedCode: true,
+  continuable: false,
 };
 
 const TEXT_LINE: PreviousLine = {
   blank: false,
   containerBlank: false,
   allowsIndentedCode: false,
+  continuable: true,
 };
 
 /** The state a line leaves for the next. */
@@ -407,12 +722,38 @@ function lineState(
     blank: shape.blank,
     containerBlank: shape.containerBlank,
     allowsIndentedCode,
+    continuable: !shape.containerBlank && !isHeadingOrBreak(shape),
   };
 }
 
-/** The state a block's closing line leaves: indented code may follow only when nothing but whitespace follows the closer. */
-function afterCloser(rest: string): PreviousLine {
-  return { ...TEXT_LINE, allowsIndentedCode: WHITESPACE_ONLY_REGEX.test(rest) };
+/** The state a block's closing line leaves: indented code may follow only when nothing but whitespace follows the closer, and a paragraph stays open only after a `%%` comment's, whose text after it is Markdown. */
+function afterCloser(rest: string, opener: BlockOpener): PreviousLine {
+  const empty = WHITESPACE_ONLY_REGEX.test(rest);
+  return {
+    ...TEXT_LINE,
+    allowsIndentedCode: empty,
+    continuable: !empty && isPercentComment(opener),
+  };
+}
+
+function isPercentComment(opener: BlockOpener): boolean {
+  return opener.kind === 'comment' && opener.delimiter.form === 'percent';
+}
+
+/** Whether Reading view parses a block as raw HTML, so the text after its closer on the closing line is raw HTML too: a hidden raw HTML block or a `<!--` comment. */
+function closesAsRawHtml(opener: BlockOpener): boolean {
+  return (
+    opener.kind === 'html' ||
+    (opener.kind === 'comment' && opener.delimiter.form === 'html')
+  );
+}
+
+/** Whether the browser reads the rest of a top-level list or quote into the block once its item or quote ends unclosed: a `<!--` comment, or a raw text element's block. */
+function runsToSectionEnd(opener: BlockOpener): boolean {
+  return (
+    (opener.kind === 'comment' && opener.delimiter.form === 'html') ||
+    (opener.kind === 'html' && opener.rawText)
+  );
 }
 
 interface OpenBlock {
@@ -429,6 +770,8 @@ interface OpenBlock {
   /** Whether any line after the opener holds more than whitespace */
   hasContentLine: boolean;
   cardlinkBody: string[] | null;
+  /** Whether the block's item or quote has ended and it runs on to the end of its top-level list or quote, which the browser reads as one piece of HTML: any later closer there still ends it, even one in code */
+  pastContainer: boolean;
 }
 
 /** How a line affects an open list: keeps it, closes it, or closes it as a fence or `%%` opener, which then opens a top-level block whatever its indent. */
@@ -535,22 +878,27 @@ function readListClose(
     : 'stays';
 }
 
-/** The list with a marker line's item added: it closes the items it is not nested in. A marker inside a quote in an item leaves the outer list as is. */
+/** The list with a marker line's items added, one per nested marker: the outermost closes the items it is not nested in. A marker inside a quote in an item leaves the outer list as is. */
 function withItem(
   list: ListState | null,
   depth: number,
-  marker: ListMarker
+  marker: ListMarker,
+  lineStart: number
 ): ListState {
-  const item: ListItem = {
-    markerIndent: marker.indent,
-    contentOffset: marker.contentOffset,
-    markerType: marker.type,
-  };
-  if (!list) return { depth, items: [item] };
-  if (depth !== list.depth) return list;
-  let kept = list.items.length;
-  while (kept > 0 && marker.indent < list.items[kept - 1].contentOffset) kept--;
-  return { depth, items: [...list.items.slice(0, kept), item] };
+  if (list && depth !== list.depth) return list;
+  let items: readonly ListItem[] = list ? list.items : [];
+  for (let next: ListMarker | null = marker; next; next = next.nested) {
+    const item: ListItem = {
+      markerIndent: next.indent,
+      contentOffset: next.contentOffset,
+      markerType: next.type,
+      start: lineStart + next.markerStart,
+    };
+    let kept = items.length;
+    while (kept > 0 && next.indent < items[kept - 1].contentOffset) kept--;
+    items = [...items.slice(0, kept), item];
+  }
+  return { depth, items };
 }
 
 /** The list without the nested items a line indented `column` columns after a blank line ends: those whose content offset it does not reach. The outermost stays, since the list-close rules decide whether the list ends. */
@@ -591,6 +939,9 @@ function endsOpenBlock(
   text: string,
   previous: PreviousLine
 ): boolean {
+  if (block.pastContainer) {
+    return endsSection(block, shape, marker, text, previous);
+  }
   if (shape.depth < block.depth && endsQuote(shape, marker, text)) return true;
   // Only a line of spaces ends a shown HTML block: a tab-only line is part of it
   if (
@@ -616,6 +967,20 @@ function endsOpenBlock(
   }
   // A line that closes the list ends the item too: a fall in quote depth, text at rel indent 0 after a blank line, a heading or break, or a fence or `%%` opener
   return readListClose(list, shape, marker, text, previous) !== 'stays';
+}
+
+/** Whether a line ends the top-level list or quote a block opened in, which Reading view renders as one piece of HTML, so an unclosed comment or raw text element inside it runs to its end. */
+function endsSection(
+  block: OpenBlock,
+  shape: LineShape,
+  marker: ListMarker | null,
+  text: string,
+  previous: PreviousLine
+): boolean {
+  if (block.list && block.list.depth === 0) {
+    return readListClose(block.list, shape, marker, text, previous) !== 'stays';
+  }
+  return shape.depth === 0 && endsQuote(shape, marker, text);
 }
 
 /** Where the line closes the block, as an index past the closer, or -1. A fence or math closer takes its line's newline with it, and a shown HTML block has no closer: only `endsOpenBlock` ends it. */
@@ -674,7 +1039,7 @@ function extendIndentedCode(
 ): boolean {
   if (shape.depth !== code.depth) return false;
   if (shape.containerBlank) return true;
-  if (shape.indent < 4) return false;
+  if (shape.indent < code.minIndent) return false;
   code.end = line.next;
   return true;
 }
@@ -738,6 +1103,49 @@ function readCardlinkBodyLine(
   return text.slice(index);
 }
 
+/** Index of each `>` from `from` up to `end`, outermost first; the quote prefix there holds nothing else but spaces and tabs. */
+function findQuoteMarkers(text: string, from: number, end: number): number[] {
+  const markers: number[] = [];
+  for (
+    let at = text.indexOf('>', from);
+    at !== -1 && at < end;
+    at = text.indexOf('>', at + 1)
+  ) {
+    markers.push(at);
+  }
+  return markers;
+}
+
+/** How many items, outermost first, two states of a list share. */
+function countSharedItems(before: ListState, after: ListState): number {
+  let shared = 0;
+  while (
+    shared < before.items.length &&
+    shared < after.items.length &&
+    before.items[shared] === after.items[shared]
+  ) {
+    shared++;
+  }
+  return shared;
+}
+
+/** Orders ranges by start, a range nested in another, which starts with it, after it, as `createInnermostRangeReader` needs. */
+function byStartThenOuter(a: TextRange, b: TextRange): number {
+  return a.start - b.start || b.end - a.end;
+}
+
+/** Ranges sorted by start with every overlapping run merged into one. */
+function mergeOverlapping(ranges: TextRange[]): TextRange[] {
+  const merged: TextRange[] = [];
+  for (const range of ranges.sort((a, b) => a.start - b.start)) {
+    const last = merged[merged.length - 1];
+    if (last && range.start < last.end)
+      last.end = Math.max(last.end, range.end);
+    else merged.push({ ...range });
+  }
+  return merged;
+}
+
 /**
  * Find every fenced code block, indented code block, block math, block comment and raw HTML block in `content`.
  *
@@ -780,6 +1188,17 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
         break;
     }
   };
+  // The text after a hidden raw HTML block's or `<!--` comment's closer on its line is raw HTML too, shown with no Markdown parsed
+  const addShownRest = (
+    opener: BlockOpener,
+    start: number,
+    rest: string,
+    line: ScanLine
+  ) => {
+    if (closesAsRawHtml(opener) && !WHITESPACE_ONLY_REGEX.test(rest)) {
+      shownHtml.push({ start, end: line.next });
+    }
+  };
 
   const lines = splitLines(content);
   let list: ListState | null = null;
@@ -787,21 +1206,98 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
   let open: OpenBlock | null = null;
   let code: IndentedCode | null = null;
 
+  const containers: TextRange[] = [];
+  const listItems: ListItemRange[] = [];
+  const sectionRanges: TextRange[] = [];
+  // Where each open quote level's `>` sits, outermost first
+  const quoteStarts: number[] = [];
+  // Start of the open top-level list's first item
+  let listStart = -1;
+  // Start of the run of blank lines before the current line, or -1, so a list or quote ends with its last line of text
+  let blankRunStart = -1;
+  const closeQuotesAbove = (depth: number, end: number) => {
+    while (quoteStarts.length > depth) {
+      const start = quoteStarts.pop() as number;
+      containers.push({ start, end });
+      if (quoteStarts.length === 0) sectionRanges.push({ start, end });
+    }
+  };
+  // Records the items of `before` that `after` no longer holds, and the list itself when it closed
+  const closeItems = (
+    before: ListState,
+    after: ListState | null,
+    end: number
+  ) => {
+    const kept = after ? countSharedItems(before, after) : 0;
+    for (let item = before.items.length - 1; item >= kept; item--) {
+      const { start, contentOffset } = before.items[item];
+      containers.push({ start, end });
+      listItems.push({ start, end, contentOffset, depth: before.depth });
+    }
+    if (!after && before.depth === 0) {
+      sectionRanges.push({ start: listStart, end });
+    }
+  };
+
   // One pass past the last line, so an unclosed block meets the end of content the same way it meets a line that ends it
   for (let index = 0; index <= lines.length; index++) {
     const line = index < lines.length ? lines[index] : null;
     const shape = line ? readLineShape(line.text, list, previous.blank) : null;
     // Read only on the paths that use it: a block opened outside a list ends only at a lower quote depth, and continuing indented code reads none
     let marker: ListMarker | null | undefined;
+    const closeAt = blankRunStart === -1 && line ? line.start : blankRunStart;
+
+    if (line && shape) {
+      blankRunStart = shape.containerBlank
+        ? blankRunStart === -1
+          ? line.start
+          : blankRunStart
+        : -1;
+      // A quote the line's prefix does not reach ends here, unless the line continues its paragraph lazily
+      if (shape.depth < quoteStarts.length) {
+        if (!shape.containerBlank && previous.continuable) {
+          marker = readListMarker(line.text, shape.prefixEnd);
+        }
+        const lazy =
+          !shape.containerBlank &&
+          previous.continuable &&
+          !endsQuote(shape, marker ?? null, line.text);
+        if (!lazy) closeQuotesAbove(shape.depth, closeAt);
+      }
+      if (shape.depth > quoteStarts.length) {
+        const markers = findQuoteMarkers(line.text, 0, shape.prefixEnd);
+        for (let level = quoteStarts.length; level < shape.depth; level++) {
+          quoteStarts.push(line.start + markers[level]);
+        }
+      }
+    }
 
     if (open) {
-      if (line && shape && (open.list || shape.depth < open.depth)) {
+      if (
+        line &&
+        shape &&
+        marker === undefined &&
+        (open.list || shape.depth < open.depth)
+      ) {
         marker = readListMarker(line.text, shape.prefixEnd);
       }
-      const ended =
+      let ended =
         !line ||
         !shape ||
         endsOpenBlock(open, shape, marker ?? null, line.text, previous);
+      // The block's own Markdown ends with its item or quote, but the browser reads the rest of the top-level list or quote into it
+      if (
+        ended &&
+        line &&
+        shape &&
+        !open.pastContainer &&
+        (open.depth > 0 || open.list) &&
+        runsToSectionEnd(open.opener) &&
+        !endsSection(open, shape, marker ?? null, line.text, previous)
+      ) {
+        open.pastContainer = true;
+        ended = false;
+      }
       if (ended) {
         if (
           open.opener.kind === 'math' &&
@@ -810,6 +1306,7 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
           // Treat the opener line as text and read the lines after it again; they are all empty, so this re-reads only a few
           index = open.lineIndex; // the loop's index++ resumes after the opener
           previous = TEXT_LINE;
+          blankRunStart = -1;
           open = null;
           continue;
         }
@@ -824,7 +1321,10 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
         const closeEnd = findCloseEnd(open, line, shape);
         if (closeEnd !== -1) {
           finish(open.opener, open.start, closeEnd, open.cardlinkBody);
-          previous = afterCloser(line.text.slice(closeEnd - line.start));
+          const rest = line.text.slice(closeEnd - line.start);
+          if (!open.pastContainer)
+            addShownRest(open.opener, closeEnd, rest, line);
+          previous = afterCloser(rest, open.opener);
           open = null;
           continue;
         }
@@ -859,7 +1359,7 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
     const lineMarker =
       marker && (nextList || marker.indent <= 3) ? marker : null;
     if (lineMarker) {
-      nextList = withItem(nextList, shape.depth, lineMarker);
+      nextList = withItem(nextList, shape.depth, lineMarker, line.start);
     } else if (
       nextList &&
       shape.depth === nextList.depth &&
@@ -868,11 +1368,41 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
     ) {
       nextList = closeItemsPast(nextList, shape.indent);
     }
+    if (list) closeItems(list, close === 'stays' ? nextList : null, closeAt);
+    if (nextList && (!list || close !== 'stays')) {
+      listStart = nextList.items[0].start;
+    }
     list = nextList;
+    const textMarker = lineMarker ? innermostMarker(lineMarker) : null;
+
+    if (textMarker) {
+      // A quote opened right after the marker sits in the item
+      const quoted = readQuotePrefix(line.text, textMarker.textStart);
+      if (quoted.depth > 0 && quoteStarts.length === shape.depth) {
+        for (const at of findQuoteMarkers(
+          line.text,
+          textMarker.textStart,
+          quoted.end
+        )) {
+          quoteStarts.push(line.start + at);
+        }
+      }
+      // Text more than 4 columns past the marker is indented code, which takes the rest of the line whatever it holds
+      if (textMarker.startsCode && list) {
+        code = {
+          start: line.start + textMarker.textStart,
+          end: line.next,
+          depth: shape.depth,
+          minIndent: innermostItem(list).contentOffset + 4,
+        };
+        previous = { ...TEXT_LINE, continuable: false };
+        continue;
+      }
+    }
 
     // While a list is open, a block opener may sit at any indent
-    const openerAt = lineMarker
-      ? lineMarker.textStart
+    const openerAt = textMarker
+      ? textMarker.textStart
       : shape.indent <= 3 || list || close === 'closedByOpener'
         ? shape.bodyStart
         : -1;
@@ -888,10 +1418,12 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
         : null;
     if (opener) {
       const start = line.start + (lineMarker ? openerAt : 0);
-      const closeAt = findSameLineClose(opener, line.text, openerAt);
-      if (closeAt !== -1) {
-        finish(opener, start, line.start + closeAt);
-        previous = afterCloser(line.text.slice(closeAt));
+      const sameLineClose = findSameLineClose(opener, line.text, openerAt);
+      if (sameLineClose !== -1) {
+        finish(opener, start, line.start + sameLineClose);
+        const rest = line.text.slice(sameLineClose);
+        addShownRest(opener, line.start + sameLineClose, rest, line);
+        previous = afterCloser(rest, opener);
         continue;
       }
       if (
@@ -915,10 +1447,11 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
             ? innermostItem(list)
             : itemAtColumn(list, columnInList(shape, list))
           : null,
-        indentColumns: lineMarker ? lineMarker.contentOffset : shape.indent,
+        indentColumns: textMarker ? textMarker.contentOffset : shape.indent,
         linesAfterOpener: 0,
         hasContentLine: false,
         cardlinkBody: opener.kind === 'fence' && opener.isCardlink ? [] : null,
+        pastContainer: false,
       };
       previous = TEXT_LINE;
       continue;
@@ -930,7 +1463,12 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
       shape.indent >= 4 &&
       previous.allowsIndentedCode
     ) {
-      code = { start: line.start, end: line.next, depth: shape.depth };
+      code = {
+        start: line.start,
+        end: line.next,
+        depth: shape.depth,
+        minIndent: 4,
+      };
       previous = TEXT_LINE;
       continue;
     }
@@ -944,6 +1482,9 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
     );
   }
   if (code) indented.push({ start: code.start, end: code.end });
+  const contentEnd = blankRunStart === -1 ? content.length : blankRunStart;
+  closeQuotesAbove(0, contentEnd);
+  if (list) closeItems(list, null, contentEnd);
 
   const all: TextRange[] = [
     ...fenced,
@@ -954,5 +1495,16 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
   ]
     .map(({ start, end }) => ({ start, end }))
     .sort((a, b) => a.start - b.start);
-  return { fenced, indented, math, comments, html, shownHtml, all };
+  return {
+    fenced,
+    indented,
+    math,
+    comments,
+    html,
+    shownHtml,
+    containers: containers.sort(byStartThenOuter),
+    listItems: listItems.sort(byStartThenOuter),
+    sections: mergeOverlapping(sectionRanges),
+    all,
+  };
 }

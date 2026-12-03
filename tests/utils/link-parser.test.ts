@@ -81,16 +81,50 @@ describe('link-parser', () => {
       expect(firstLink('![[image.png]]').url).toBe('image.png');
     });
 
-    it('caption defaults to path when no alias', () => {
-      expect(firstLink('![[image.png]]').caption).toBe('image.png');
-    });
-
-    it('caption is the alias when alias is present', () => {
-      expect(firstLink('![[image.png|My Image]]').caption).toBe('My Image');
-    });
-
     it('url is still the path (not alias) when alias is present', () => {
       expect(firstLink('![[image.png|My Image]]').url).toBe('image.png');
+    });
+
+    it('an escaped pipe separates the alias, its backslash left out of the path', () => {
+      expect(firstLink('![[x.png\\|100]]')).toMatchObject({
+        url: 'x.png',
+        caption: '![[x.png\\|100]]',
+      });
+    });
+
+    // As the Properties panel and Bases Cards show an embed in a property (Obsidian 1.16.0): the text written, never split at `#` or cut to its alias
+    it.each([
+      ['![[image.png]]', 'image.png'],
+      ['![[x.jpg#h]]', 'x.jpg#h'],
+      ['![[note#a#b]]', 'note#a#b'],
+      ['![[x.jpg|100]]', 'x.jpg'],
+      ['![[x.jpg|100x50]]', 'x.jpg'],
+      ['![[image.png|My Image]]', 'image.png'],
+      ['![[note#a#b|alias]]', 'note#a#b'],
+      ['![[ note # a ]]', ' note # a '],
+      ['![[#h]]', '#h'],
+      ['![[note|]]', 'note'],
+      ['![[note#a#b|]]', 'note#a#b'],
+    ])('captions %s as written, linking %j', (text, url) => {
+      expect(firstLink(text)).toMatchObject({ url, caption: text });
+    });
+
+    it('captions an embed in text as written', () => {
+      expect(findLinksInText('see ![[x.jpg#h]] here')).toEqual([
+        { type: 'text', content: 'see ' },
+        {
+          type: 'link',
+          link: {
+            type: 'internal',
+            url: 'x.jpg#h',
+            caption: '![[x.jpg#h]]',
+            isEmbed: true,
+            isWebUrl: false,
+          },
+          raw: '![[x.jpg#h]]',
+        },
+        { type: 'text', content: ' here' },
+      ]);
     });
 
     it('isWebUrl is false', () => {
@@ -124,6 +158,79 @@ describe('link-parser', () => {
 
     it('url is still the path (not alias) when alias is present', () => {
       expect(firstLink('[[Note|My Note]]').url).toBe('Note');
+    });
+
+    // Obsidian reads an escaped pipe as the alias separator, as a table cell needs
+    it('an escaped pipe separates the alias, its backslash left out of the path', () => {
+      expect(firstLink('[[Lorem\\|b]]')).toMatchObject({
+        url: 'Lorem',
+        caption: 'b',
+      });
+    });
+
+    it('an escaped pipe in the alias stays in the caption', () => {
+      expect(firstLink('[[a|b\\|c]]')).toMatchObject({
+        url: 'a',
+        caption: 'b\\|c',
+      });
+    });
+
+    // As Obsidian 1.16.0 links them: one backslash ending the target comes off, one before a `#` stays
+    it.each([
+      ['[[Lorem\\]]', 'Lorem', 'Lorem\\'],
+      ['[[a\\\\|b]]', 'a\\', 'b'],
+      ['[[a#h\\|b]]', 'a#h', 'b'],
+      ['[[a\\#h]]', 'a\\#h', 'a\\ > h'],
+    ])('reads the target of %s as %j, showing %j', (text, url, caption) => {
+      expect(firstLink(text)).toMatchObject({ url, caption });
+    });
+
+    // As Reading view shows them in the text and in the Properties panel (Obsidian 1.16.0): a heading or block path joined by ` > `, each part trimmed and an empty one dropped
+    it.each([
+      ['[[x.jpg#h]]', 'x.jpg#h', 'x.jpg > h'],
+      ['[[note#a#b]]', 'note#a#b', 'note > a > b'],
+      ['[[note#^id]]', 'note#^id', 'note > ^id'],
+      ['[[note#a#^id]]', 'note#a#^id', 'note > a > ^id'],
+      ['[[#h]]', '#h', 'h'],
+      ['[[ note # h ]]', ' note # h ', 'note > h'],
+      ['[[note#]]', 'note#', 'note'],
+      ['[[note##h]]', 'note##h', 'note > h'],
+      ['[[note#h|alias]]', 'note#h', 'alias'],
+      ['[[note#^id|al#ias]]', 'note#^id', 'al#ias'],
+    ])('captions %s, linking %j, as %j', (text, url, caption) => {
+      expect(firstLink(text)).toMatchObject({ url, caption });
+    });
+
+    // As the Properties panel and Bases Cards show them (Obsidian 1.16.0): an empty alias is an empty link to the target, a whitespace one keeps its whitespace, and an alias equal to the target is not split
+    it.each([
+      ['[[note|]]', 'note', ''],
+      ['[[note#a#b|]]', 'note#a#b', ''],
+      ['[[#h|]]', '#h', ''],
+      ['[[note| ]]', 'note', ' '],
+      ['[[note#a|note#a]]', 'note#a', 'note#a'],
+    ])('captions %s, linking %j, as %j', (text, url, caption) => {
+      expect(firstLinkSegment(text)).toMatchObject({
+        link: { url, caption, isEmbed: false },
+        raw: text,
+      });
+    });
+
+    it('links an empty alias in text', () => {
+      expect(findLinksInText('see [[note#a#b|]] here')).toEqual([
+        { type: 'text', content: 'see ' },
+        {
+          type: 'link',
+          link: {
+            type: 'internal',
+            url: 'note#a#b',
+            caption: '',
+            isEmbed: false,
+            isWebUrl: false,
+          },
+          raw: '[[note#a#b|]]',
+        },
+        { type: 'text', content: ' here' },
+      ]);
     });
 
     it('isWebUrl is false', () => {
