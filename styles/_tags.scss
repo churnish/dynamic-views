@@ -11,6 +11,18 @@
   cursor: pointer;
 }
 
+/* A gray property value color (Faint, Muted, Normal) outlines tags with the theme's border color instead of a tint of the text. A card whose note sets its own Property color is painted that color, so it keeps the tinted outline. */
+:is(
+    .dynamic-views-property-value-color-faint,
+    .dynamic-views-property-value-color-muted,
+    .dynamic-views-property-value-color-normal
+  ).dynamic-views
+  .card:not(.has-property-value-color-property)
+  .card-properties
+  .tag {
+  border-color: var(--dynamic-views-background-modifier-border);
+}
+
 /* Tag hover: card (hover/touch intent) */
 .dynamic-views .card.interact .card-properties .tag:is(:hover, :active) {
   /* In `color` itself, currentColor is the inherited color, so this lightens the property row's color (measured in Chromium 150 and Safari 27) */

@@ -168,7 +168,7 @@ Obsidian's own Full screen as measured (see [Native behavior](#native-behavior))
 | Tap in the band over the status bar and header | The hidden header catches it, and its `mousedown` shows them | Reveals 100ms later unless a step of more than 3px down follows; refused within 200ms of such a step |
 | Tab change while hidden | The bars come back | The bars come back — navbar, status bar, mask and body background — in the next tab, and the return is clean |
 | Touch inside a sidebar drawer while hidden | The touch's `mousedown` shows them | The drawer's leaf becomes active and the bars slide back, the list unmoved |
-| Drawer opened with no touch inside | The bars come back | The bars stay hidden |
+| Drawer opened with no touch inside | The bars come back | The bars come back as the drawer opens (see [Sidebar drawers](../arch/full-screen.md#sidebar-drawers)) |
 | Status bar | `hide()`; `show({ animation: 'FADE' })` | The same calls; on Android the show waits one frame after the show frame. Under Native interface, Obsidian's navigation hide and restore instead (see [Native interface (1.16.0)](#native-interface-1160)) |
 | Motion | Header: transform 0.3s ease-in-out, opacity 0.2s ease-in-out, 56px. Navbar: transform 0.3s ease-out (`translate` on 1.16.0), opacity 0.2s ease-in-out, 76px | The same durations and curves, and distances built from the same variables. The iOS header lifts by SHIFT with the toolbar; the iOS navbar is pinned by `translate`, which Obsidian's own transition animates on 1.16.0 |
 | Content under the bars | The Read view scroller stays at top 0; the note scrolls under the header | Android: the bars' block collapses and a spacer stands in for it; iOS: the lift layout |
@@ -177,7 +177,6 @@ Obsidian's own Full screen as measured (see [Native behavior](#native-behavior))
 ### Remaining differences
 
 - **When the bars toggle**: Dynamic Views keeps its own run, cooldown and iOS hold. A per-step rule like native's has not been tried in card views.
-- **Drawer opened with no touch inside**: native's bars come back; Dynamic Views' stay hidden, since no active leaf changes.
 - **Band tap**: native acts on the tap's `mousedown`; Dynamic Views waits 100ms, refuses a tap right after a fling step, and eats the tap's click.
 
 ## DOM structure

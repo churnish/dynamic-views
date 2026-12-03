@@ -299,6 +299,24 @@ export interface CardKeyboardNavHooks {
   onCardDeleteSettled: (path: string) => void;
 }
 
+/** A card's own controls that Tab can reach: the checkbox properties, the only focusable element a card draws besides itself (its links, tags and title take tabindex -1). */
+const CARD_TABBABLE_CONTROL_SELECTOR = 'input.metadata-input-checkbox';
+
+/** Put a card's controls in the Tab order or take them out, so only the card holding the view's tab stop exposes them, as the roving tabindex treats the cards themselves: otherwise Tab into a scrolled view lands on the first mounted card's checkbox, above the pane, before any card's stop. */
+function setCardControlsTabbable(cardEl: HTMLElement, tabbable: boolean): void {
+  for (const control of cardEl.querySelectorAll<HTMLElement>(
+    CARD_TABBABLE_CONTROL_SELECTOR
+  )) {
+    control.tabIndex = tabbable ? 0 : -1;
+  }
+}
+
+/** Whether a control drawn in `el`'s card belongs in the Tab order: the card holds the view's tab stop, or it takes no part in the roving tabindex (rendered without keyboard navigation, so no tabindex). */
+function isInTabStopCard(el: HTMLElement): boolean {
+  const card = el.closest<HTMLElement>('.card');
+  return !card?.hasAttribute('tabindex') || card.tabIndex === 0;
+}
+
 /** renderCard's keyboard navigation option: the view's shared hooks and the card's own index. */
 type CardKeyboardNav = CardKeyboardNavHooks & {
   /** The item index the card renders at. */
@@ -1827,8 +1845,10 @@ export class SharedCardRenderer {
   public moveTabStop(cardEl: HTMLElement): void {
     if (this.tabStopCard && this.tabStopCard !== cardEl) {
       this.tabStopCard.tabIndex = -1;
+      setCardControlsTabbable(this.tabStopCard, false);
     }
     cardEl.tabIndex = 0;
+    setCardControlsTabbable(cardEl, true);
     this.tabStopCard = cardEl;
     this.tabStopHandOffPath = null;
   }
@@ -5048,6 +5068,8 @@ export class SharedCardRenderer {
             type: 'checkbox',
             attr: editable ? undefined : { disabled: true },
           });
+          // In the Tab order only while its card holds the view's tab stop, as moveTabStop keeps it; a card redrawing its rows reads that here
+          checkboxEl.tabIndex = isInTabStopCard(propertyContent) ? 0 : -1;
           if (checkboxData.indeterminate) {
             checkboxEl.indeterminate = true;
             checkboxEl.dataset.indeterminate = 'true';

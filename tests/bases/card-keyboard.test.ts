@@ -415,6 +415,24 @@ describe('roving tab stop', () => {
     expect(tabIndices([remounted, cards[1], cards[2]])).toEqual([-1, -1, 0]);
   });
 
+  // Otherwise Tab into a scrolled view lands on the first mounted card's checkbox, above the pane, before any card's stop
+  it("keeps only the stop card's checkboxes in the Tab order as the stop moves", () => {
+    const { cards, renderer } = row(3);
+    const boxes = cards.map((card) => {
+      const box = card.appendChild(document.createElement('input'));
+      box.type = 'checkbox';
+      box.className = 'metadata-input-checkbox';
+      box.tabIndex = -1;
+      return box;
+    });
+
+    renderer.moveTabStop(cards[1]);
+    expect(tabIndices(boxes)).toEqual([-1, 0, -1]);
+
+    renderer.moveTabStop(cards[2]);
+    expect(tabIndices(boxes)).toEqual([-1, -1, 0]);
+  });
+
   it('leaves no stop behind once the renderer is cleaned up, so the next render seeds afresh', () => {
     const fixture = row(2);
     fixture.cards[1].focus();

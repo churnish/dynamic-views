@@ -6205,6 +6205,8 @@ describe('renderCard — checkbox properties', () => {
     const checkbox = renderCheckbox('note.done');
 
     expect(checkbox.disabled).toBe(false);
+    // A card rendered without keyboard navigation has no roving tab stop, so its checkbox keeps its place in the Tab order
+    expect(checkbox.tabIndex).toBe(0);
     checkbox.click();
 
     expect(checkbox.checked).toBe(false);

@@ -152,6 +152,7 @@ The controller resolves the leaf's parts once, in its constructor (`LeafElements
 | `resizeWin` | The window the resize listener went on, so it comes off the same one |
 | `searchRowObserver` | `ResizeObserver` on the search row, calling `backend.onSearchRowResize()` |
 | `navigationObserver` | `MutationObserver` on the body's `class`, only while the system bars hold Obsidian's navigation: shows the bars when Obsidian removes `is-hidden-nav` while they are hidden (see [Native interface](#native-interface)). Disconnected by a show, a leave without layout and unmount |
+| `drawerObserver` | `MutationObserver` on the sidebar drawers' `style`, only while hidden: shows the bars as a drawer opens (see [Sidebar drawers](#sidebar-drawers)). Disconnected by a show, a leave without layout and unmount |
 | `leafChangeRef` | The `active-leaf-change` subscription, ended on unmount |
 | `writtenScrollPastEnd` | Last value written to `--dynamic-views-scroll-past-end`: a write on the container restyles every card under it |
 | `rules`, `settle`, `bandTap` | The scroll rules, settle slot and band tap, lent to the backend through `host` |
@@ -283,11 +284,11 @@ The plugin's Full screen setting mounts or unmounts every controller when it cha
    - **Android**: reads the top margin (and with it the gap), locks the list's height and writes scroll-past-end from the native layout (`relockHeight()`), and pre-promotes the navbar (`dynamic-views-navbar-animated`).
    - **iOS**: adds `dynamic-views-full-screen-mounted` on the leaf (`.view-content` `position: relative` for the whole mount: switching it on every show killed the fling's momentum), writes scroll-past-end from the native layout ahead of the lift, adopts or creates the cover and shield, activates the lift, and observes `.view-content` (see [Activation](#activation)).
 4. **Reset**: shown, no resize settling, not the hider; `rules.syncTop(scrollTop)` and a fresh run.
-5. **Listeners**: `scroll` (passive) and `touchstart` (passive) on the list; `mousedown` (capture) on `leafContent`; while the system bars hold the navigation, `mousedown` on the document for the image viewer's presses; `resize` on the window; `touchend` (non-passive) and `drop` on the header; a `ResizeObserver` on the search row; `active-leaf-change` on the workspace.
+5. **Listeners**: `scroll` (passive) and `touchstart` (passive) on the list; `mousedown` (capture) on `leafContent`; while the system bars hold the navigation, `mousedown` on the document for the image viewer's presses; while hidden, a `MutationObserver` on the sidebar drawers' `style`; `resize` on the window; `touchend` (non-passive) and `drop` on the header; a `ResizeObserver` on the search row; `active-leaf-change` on the workspace.
 
 ### Unmount
 
-1. **Listeners**: all of the above come off, the search row and navigation observers disconnect, the workspace subscription ends, a pending band reveal and the resize timers are canceled.
+1. **Listeners**: all of the above come off, the search row, navigation and drawer observers disconnect, the workspace subscription ends, a pending band reveal and the resize timers are canceled.
 2. **Enabled class**: removed ahead of the backend, whose leaf-shared state goes only once no container in the leaf carries it.
 3. **Backend unmount**, passed `isActiveHider`: the chrome is given back only by the view that took it. With the bars shown, the system bars belong to whoever hid them, such as Obsidian's own Full screen in a Markdown note.
    - **Android**: cancels its frames and the top resolve; as the hider, releases the leaf (overlays, `full-screen-active`, body backgrounds, mask) and shows the system bars; then ends the animations and drops every bar inline, the spacer and the height lock. Removes `dynamic-views-navbar-animated` only when no container in the document still carries `dynamic-views-full-screen-enabled`: the navbar is shared by every mounted view, and measured, one view's unmount left the others' navbar unpromoted.
@@ -323,7 +324,7 @@ A `touchstart` on the list starts a new run (`rules.resetRun()`). Toggles never 
 
 `keyboardUp` is asked only when a hide would fire, since it reads a computed style. The hide floor is the backend's: 0 on Android; on iOS SHIFT while the leaf has the lift class, else `Infinity`.
 
-`syncTop(top)` takes a position without judging it, for moves the user did not make: the backend's own layout changes, resize settling, mount. `resetRun()` drops the run: a touch, the Android top resolve, the iOS top-zone timer.
+`syncTop(top)` takes a position without judging it, for moves the user did not make: the backend's own layout changes, resize settling, mount, and the view's own scroll writes. Both views call the controller's `noteViewScroll()` after a full render's scroll restore (the ephemeral restore, the redraw anchor, scroll preservation, a shuffle target), so the `scroll` event that follows the write steps by 0. Measured on Android: a switch to Grid from Cards restored the list 9,524px down a frame after mount, and without the sync that event hid the bars. `resetRun()` drops the run: a touch, the Android top resolve, the iOS top-zone timer.
 
 These are the plugin's own rules. Obsidian's own bars judge each step alone, with no run (measured; see [full-screen.md](../dev/full-screen.md#native-vs-dynamic-views)).
 
@@ -531,9 +532,14 @@ When another leaf becomes active while this view is hidden:
 
 A shown view does nothing on a leave.
 
-### Remaining difference
+## Sidebar drawers
 
-Opening a sidebar drawer with no touch inside it (measured with `leftSplit.expand()`) changes no active leaf, so the bars stay hidden; Obsidian's own come back when the drawer opens.
+On a phone, a sidebar opens as a drawer over the view. Opening one while hidden brings the bars back, however it opens: an edge swipe sends no press, and the drawer's leaf turns active only on a touch inside it.
+
+- **Measured on Android**: no workspace event fires as a drawer opens (`layout-change` and `resize` stay silent). The drawer element (`.workspace-drawer`) loses its inline `display: none` as it shows, at the start of a swipe or on `expand()`, and gets it back on close.
+- **The observer**: from a hide until a show, a leave without layout or unmount, `drawerObserver` watches every `.workspace-drawer`'s `style`. On a change it reads the public `collapsed` of `workspace.leftSplit` and `rightSplit`, and calls `requestShow()` when either drawer is open. A close or any other style change while both are collapsed does nothing.
+- **Native interface on**: Obsidian also removes `is-hidden-nav` within 50ms of a drawer opening, which the `navigationObserver` follows; the first show clears `hidden`, so the second does nothing.
+- **Swipes on Android**: with the bars hidden, a swipe from the screen's left edge is the system back gesture. That also brings everything back, and shows "Press back again to exit".
 
 ## Soft keyboard
 
@@ -924,3 +930,5 @@ Android WebView uses a single-threaded (synchronous) compositor — the impl thr
 27. **System bars given back once, by what took them**: `systemBars.show()` releases exactly what the last hide took — the navigation or the status bar — and holds nothing after, so a second show, or a show with nothing held, calls neither restore.
 28. **No native bars over hidden bars**: While the system bars hold Obsidian's navigation, the `navigationObserver` turns Obsidian's own removal of `is-hidden-nav` into a full show; a show, a leave without layout and unmount disconnect it.
 29. **The image viewer reveals nothing**: A press `isImageViewerOpenPress()` accepts never calls `requestShow()`. While the system bars hold the navigation, it and every press on the open image viewer stop at the document, short of Obsidian's window restore; the document listener comes and goes with the `navigationObserver`.
+30. **A drawer opening reveals**: While hidden, the `drawerObserver` turns a sidebar drawer opening into a full show in every mode; a show, a leave without layout and unmount disconnect it.
+31. **A view's own scroll is no run**: A full render's scroll restore in either view ends with `noteViewScroll()`, so no restore hides the bars.

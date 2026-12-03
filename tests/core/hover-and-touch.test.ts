@@ -20,7 +20,7 @@ import {
 import { VIEWER_ACTIVE_CLASS } from '../../src/core/viewer-dismissal';
 import {
   SCRUB_DIRECTION_THRESHOLD,
-  SWIPE_PRESS_DEFER_MS,
+  TOUCH_PRESS_DEFER_MS,
   TOUCH_PRESS_MIN_VISIBLE_MS,
   computeHoverScale,
 } from '../../src/core/constants';
@@ -535,12 +535,7 @@ describe('canPointerSwipe', () => {
   });
 });
 
-/**
- * Card DOM as shared-renderer builds it: the press is wired on `.card` and the
- * swipe surface is a descendant, so `e.target.closest()` has a real chain to
- * walk. A flat fixture of bare divs matches no swipe-surface selector, which
- * leaves the whole defer path dead while every assertion still passes.
- */
+/** Card DOM as shared-renderer builds it: the press is wired on `.card`, with the body and an image swipe surface as descendants, so a press can land on either. */
 function buildPressCard(swipeSurfaceClasses = 'card-cover card-cover-slide'): {
   cardEl: HTMLElement;
   bodyEl: HTMLElement;
@@ -583,6 +578,8 @@ describe('setupTouchPress', () => {
     el.dispatchEvent(
       new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' })
     );
+    expect(onActivate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
     expect(onActivate).toHaveBeenCalledOnce();
   });
 
@@ -610,6 +607,7 @@ describe('setupTouchPress', () => {
     title.dispatchEvent(
       new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' })
     );
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
     expect(onActivate).toHaveBeenCalledOnce();
   });
 
@@ -624,6 +622,7 @@ describe('setupTouchPress', () => {
         pointerId: 7,
       })
     );
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
     expect(onActivate).toHaveBeenCalledOnce();
 
     el.dispatchEvent(
@@ -649,6 +648,7 @@ describe('setupTouchPress', () => {
         pointerId: 7,
       })
     );
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
     expect(onActivate).toHaveBeenCalledOnce();
 
     el.dispatchEvent(new Event('dragstart', { bubbles: true }));
@@ -692,6 +692,7 @@ describe('setupTouchPress', () => {
     });
     Object.defineProperty(e, 'pressure', { value: 0.5 });
     el.dispatchEvent(e);
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
     expect(onActivate).toHaveBeenCalledOnce();
   });
 
@@ -700,7 +701,7 @@ describe('setupTouchPress', () => {
     el.dispatchEvent(
       new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' })
     );
-    vi.advanceTimersByTime(200);
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS + TOUCH_PRESS_MIN_VISIBLE_MS);
     el.dispatchEvent(
       new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' })
     );
@@ -712,7 +713,7 @@ describe('setupTouchPress', () => {
     el.dispatchEvent(
       new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' })
     );
-    vi.advanceTimersByTime(200);
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS + TOUCH_PRESS_MIN_VISIBLE_MS);
     el.dispatchEvent(
       new PointerEvent('pointercancel', {
         bubbles: true,
@@ -742,30 +743,29 @@ describe('setupTouchPress', () => {
     // deactivate() clears a pending timer, but a press never goes through
     // deactivate. Without activate() clearing it too, the first cycle's timer
     // fires on its original schedule and strips the second press's highlight
-    // almost immediately.
+    // almost immediately. Two quick taps: each flashes at its lift.
     setupTouchPress(el, onActivate, onDeactivate, controller.signal);
     const touch = { bubbles: true, pointerType: 'touch' } as const;
 
     el.dispatchEvent(new PointerEvent('pointerdown', touch));
-    vi.advanceTimersByTime(40);
+    vi.advanceTimersByTime(30);
     el.dispatchEvent(new PointerEvent('pointerup', touch));
 
-    // Second press lands 50ms later, while the first window still has 10ms left
-    vi.advanceTimersByTime(50);
+    // Second tap lifts 60ms later, while the first window still has 40ms left
+    vi.advanceTimersByTime(30);
     el.dispatchEvent(new PointerEvent('pointerdown', touch));
+    vi.advanceTimersByTime(30);
+    el.dispatchEvent(new PointerEvent('pointerup', touch));
     expect(onActivate).toHaveBeenCalledTimes(2);
 
     // The first cycle's timer would have fired here and cleared the highlight
-    vi.advanceTimersByTime(20);
+    vi.advanceTimersByTime(50);
     expect(onDeactivate).not.toHaveBeenCalled();
 
-    // The second press still gets its own full window
-    el.dispatchEvent(new PointerEvent('pointerup', touch));
+    // The second tap still gets its own full window
     vi.advanceTimersByTime(TOUCH_PRESS_MIN_VISIBLE_MS);
     expect(onDeactivate).toHaveBeenCalledOnce();
   });
-
-  // ── Swipe-surface press defer ──────────────────────────────────────────
 
   it('defers the press on a swipe surface until the defer window elapses', () => {
     setupTouchPress(el, onActivate, onDeactivate, controller.signal);
@@ -773,19 +773,35 @@ describe('setupTouchPress', () => {
     touch(swipeEl, 'pointerdown', { clientX: 40, clientY: 40 });
     expect(onActivate).not.toHaveBeenCalled();
 
-    vi.advanceTimersByTime(SWIPE_PRESS_DEFER_MS);
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
     expect(onActivate).toHaveBeenCalledOnce();
   });
 
-  it('activates immediately off a swipe surface', () => {
+  // A scroll of the pane starts on the card body: a highlight switched on at pointerdown and off at the flick's lift stopped its momentum on iPad
+  it('defers the press off a swipe surface too, where a scroll starts', () => {
     setupTouchPress(el, onActivate, onDeactivate, controller.signal);
 
     touch(bodyEl, 'pointerdown', { clientX: 40, clientY: 40 });
+    expect(onActivate).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
     expect(onActivate).toHaveBeenCalledOnce();
 
-    // No pending timer to double-fire it later
-    vi.advanceTimersByTime(SWIPE_PRESS_DEFER_MS * 2);
+    // No second timer to double-fire it later
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS * 2);
     expect(onActivate).toHaveBeenCalledOnce();
+  });
+
+  it('cancels the pending press when the scroll takes the pointer', () => {
+    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
+
+    touch(bodyEl, 'pointerdown', { clientX: 40, clientY: 40 });
+    touch(bodyEl, 'pointercancel', { clientX: 40, clientY: 40 });
+    touch(bodyEl, 'pointerup', { clientX: 40, clientY: 40 });
+
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS * 2);
+    expect(onActivate).not.toHaveBeenCalled();
+    expect(onDeactivate).not.toHaveBeenCalled();
   });
 
   // The Slide-mode cover carries `card-cover-slide` and no `multi-image`
@@ -812,23 +828,9 @@ describe('setupTouchPress', () => {
     touch(swipeEl, 'pointerdown', { clientX: 40, clientY: 40 });
     expect(onActivate).not.toHaveBeenCalled();
 
-    vi.advanceTimersByTime(SWIPE_PRESS_DEFER_MS);
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
     expect(onActivate).toHaveBeenCalledOnce();
   });
-
-  // `card-cover-slide` is matched as a whole class token, so a
-  // longer-named sibling class must not be mistaken for it.
-  it.each(['card-cover', 'card-thumbnail', 'card-cover-slide-overlay'])(
-    'does not defer on a non-swipe "%s" surface',
-    (classes) => {
-      ({ cardEl: el, swipeEl } = buildPressCard(classes));
-      setupTouchPress(el, onActivate, onDeactivate, controller.signal);
-
-      touch(swipeEl, 'pointerdown', { clientX: 40, clientY: 40 });
-
-      expect(onActivate).toHaveBeenCalledOnce();
-    }
-  );
 
   it('cancels the pending press once the finger moves past the threshold horizontally', () => {
     setupTouchPress(el, onActivate, onDeactivate, controller.signal);
@@ -839,7 +841,7 @@ describe('setupTouchPress', () => {
       clientY: 40,
     });
 
-    vi.advanceTimersByTime(SWIPE_PRESS_DEFER_MS * 2);
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS * 2);
     expect(onActivate).not.toHaveBeenCalled();
   });
 
@@ -852,7 +854,7 @@ describe('setupTouchPress', () => {
       clientY: 40 + SCRUB_DIRECTION_THRESHOLD + 1,
     });
 
-    vi.advanceTimersByTime(SWIPE_PRESS_DEFER_MS * 2);
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS * 2);
     expect(onActivate).not.toHaveBeenCalled();
   });
 
@@ -865,17 +867,72 @@ describe('setupTouchPress', () => {
       clientY: 40 + SCRUB_DIRECTION_THRESHOLD,
     });
 
-    vi.advanceTimersByTime(SWIPE_PRESS_DEFER_MS);
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
     expect(onActivate).toHaveBeenCalledOnce();
   });
 
-  it('a lift inside the defer window leaves the press unfired', () => {
+  it('a tap that lifts inside the defer window flashes the press for the minimum time', () => {
     setupTouchPress(el, onActivate, onDeactivate, controller.signal);
 
     touch(swipeEl, 'pointerdown', { clientX: 40, clientY: 40 });
     touch(swipeEl, 'pointerup', { clientX: 40, clientY: 40 });
+    expect(onActivate).toHaveBeenCalledOnce();
+    expect(onDeactivate).not.toHaveBeenCalled();
 
-    vi.advanceTimersByTime(SWIPE_PRESS_DEFER_MS * 2);
+    vi.advanceTimersByTime(TOUCH_PRESS_MIN_VISIBLE_MS);
+    expect(onDeactivate).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS * 2);
+    expect(onActivate).toHaveBeenCalledOnce();
+  });
+
+  // Ended at the lift instead, the class change stopped the flick's momentum on iPad
+  it('ends a held press at the first scroll of a scroller the card sits in, skipping the minimum visible time', () => {
+    const pane = document.createElement('div');
+    document.body.appendChild(pane);
+    pane.appendChild(el);
+    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
+
+    touch(bodyEl, 'pointerdown', { clientX: 40, clientY: 40 });
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
+    expect(onActivate).toHaveBeenCalledOnce();
+
+    pane.dispatchEvent(new Event('scroll'));
+    expect(onDeactivate).toHaveBeenCalledOnce();
+
+    // The lift that follows has nothing left to end
+    touch(bodyEl, 'pointerup', { clientX: 40, clientY: 200 });
+    vi.advanceTimersByTime(TOUCH_PRESS_MIN_VISIBLE_MS * 2);
+    expect(onDeactivate).toHaveBeenCalledOnce();
+    pane.remove();
+  });
+
+  it('keeps a held press through a scroll elsewhere in the document', () => {
+    const pane = document.createElement('div');
+    const other = document.createElement('div');
+    document.body.append(pane, other);
+    pane.appendChild(el);
+    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
+
+    touch(bodyEl, 'pointerdown', { clientX: 40, clientY: 40 });
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
+    other.dispatchEvent(new Event('scroll'));
+
+    expect(onDeactivate).not.toHaveBeenCalled();
+    pane.remove();
+    other.remove();
+  });
+
+  it('a lift after the finger moved leaves the press unfired', () => {
+    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
+
+    touch(bodyEl, 'pointerdown', { clientX: 40, clientY: 40 });
+    touch(bodyEl, 'pointermove', {
+      clientX: 40,
+      clientY: 40 + SCRUB_DIRECTION_THRESHOLD + 1,
+    });
+    touch(bodyEl, 'pointerup', { clientX: 40, clientY: 80 });
+
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS * 2);
     expect(onActivate).not.toHaveBeenCalled();
     expect(onDeactivate).not.toHaveBeenCalled();
   });
@@ -886,7 +943,7 @@ describe('setupTouchPress', () => {
     touch(swipeEl, 'pointerdown', { clientX: 40, clientY: 40 });
     controller.abort();
 
-    vi.advanceTimersByTime(SWIPE_PRESS_DEFER_MS * 2);
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS * 2);
     expect(onActivate).not.toHaveBeenCalled();
   });
 
@@ -1119,6 +1176,7 @@ describe('concurrent hover and press sources', () => {
     fire(card, 'pointerenter');
     fire(card, 'pointermove');
     touch(bodyEl, 'pointerdown');
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
 
     fire(card, 'pointerleave');
 
@@ -1129,6 +1187,7 @@ describe('concurrent hover and press sources', () => {
 
   it('a finger press never sets the hover source on a hover-capable device', () => {
     touch(bodyEl, 'pointerdown');
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
 
     expect(card.classList.contains('interact')).toBe(true);
     expect(card.classList.contains('interact-hover')).toBe(false);

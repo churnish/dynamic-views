@@ -120,24 +120,10 @@ export const VIEWER_DISMISS_SUPPRESS_MS = 300;
 /** Touch tap threshold (ms) — presses longer than this suppress file-open on lift. */
 export const TOUCH_TAP_THRESHOLD_MS = 200;
 
-/**
- * Delay (ms) before press feedback appears on a surface that also swipes.
- *
- * A swipe and a press are indistinguishable at pointerdown, so the press waits
- * long enough for a swipe to declare itself by moving. Short enough to feel
- * immediate on a real press, long enough that a swipe never flashes the
- * highlight — a swipe clears SCRUB_DIRECTION_THRESHOLD well inside it.
- */
-export const SWIPE_PRESS_DEFER_MS = 120;
+/** Delay (ms) before touch press feedback appears. A press, a scroll and an image swipe are indistinguishable at pointerdown, so the press waits long enough for the other two to declare themselves by moving: short enough to feel immediate on a real press, long enough that a scroll or swipe never flashes the highlight, since one clears SCRUB_DIRECTION_THRESHOLD or is canceled well inside it. Measured on iPad Grid: a highlight switched on at pointerdown and off as a flick's finger lifted stopped the flick's momentum within 60–150ms. */
+export const TOUCH_PRESS_DEFER_MS = 120;
 
-/**
- * Minimum time (ms) the press highlight stays visible once it has appeared.
- *
- * Measured from activation, not from pointerdown, so on a swipe surface it adds
- * to SWIPE_PRESS_DEFER_MS instead of overlapping it: the defer decides whether
- * the highlight appears at all, this floor only decides how long it lingers
- * once it has.
- */
+/** Minimum time (ms) the press highlight stays visible once it has appeared. Measured from activation, not from pointerdown, so it adds to TOUCH_PRESS_DEFER_MS instead of overlapping it: the defer decides whether the highlight appears at all, this floor only decides how long it lingers once it has. */
 export const TOUCH_PRESS_MIN_VISIBLE_MS = 100;
 
 /** Context menu click suppression window (ms) — clicks within this window after a context menu event are dropped. */

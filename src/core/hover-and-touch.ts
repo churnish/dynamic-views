@@ -2,7 +2,7 @@
 
 import {
   SCRUB_DIRECTION_THRESHOLD,
-  SWIPE_PRESS_DEFER_MS,
+  TOUCH_PRESS_DEFER_MS,
   TOUCH_PRESS_MIN_VISIBLE_MS,
   computeHoverScale,
 } from './constants';
@@ -30,16 +30,9 @@ export function applyHoverScale(
   el.style.setProperty('--hover-scale-y', computeHoverScale(height));
 }
 
-/** Multi-image covers and thumbnails: the surfaces a hover scrubs and a touch swipes through their images. Here rather than in multi-image/scrub.ts, which imports this module, so composing the selector below from it creates no import cycle. */
+/** Multi-image covers and thumbnails: the surfaces a hover scrubs and a touch swipes through their images. Here rather than in multi-image/scrub.ts, which imports this module, so importing it here creates no cycle. */
 export const SCRUB_SURFACE_SELECTOR =
   '.card-thumbnail.multi-image, .card-cover.multi-image';
-
-/**
- * Surfaces where touch navigates images instead of pressing the card.
- *
- * Slide-mode covers carry `card-cover-slide` rather than `multi-image`, so both spellings belong here — listing only the latter let a Slide swipe hold the press highlight for the whole gesture.
- */
-const SWIPE_SURFACE_SELECTOR = `${SCRUB_SURFACE_SELECTOR}, .card-cover-slide`;
 
 /** Whether any connected pointer supports hover, as `(any-hover: hover)` reports it. Popout-safe when element provided. An iPad with only an Apple Pencil reports this FALSE even though the Pencil hovers — measured on-device — so gate hover wiring that must reach the Pencil on canHoverInput() instead. */
 export function canHover(el?: Element | null): boolean {
@@ -234,7 +227,7 @@ export function endCardHover(cardEl: HTMLElement): void {
   for (const subscriber of record.subscribers) subscriber.onDeactivate?.();
 }
 
-/** Touch press feedback: activates on pointerdown (touch/pen contact), deactivates on pointerup/cancel — or the pressed pointer leaving the card — after TOUCH_PRESS_MIN_VISIBLE_MS. */
+/** Touch press feedback: activates TOUCH_PRESS_DEFER_MS after pointerdown (touch/pen contact) unless the contact moves or is canceled first, or at once on a lift that comes sooner; deactivates on pointerup/cancel — or the pressed pointer leaving the card — after TOUCH_PRESS_MIN_VISIBLE_MS. */
 export function setupTouchPress(
   el: HTMLElement,
   onActivate: () => void,
@@ -244,17 +237,44 @@ export function setupTouchPress(
 ): void {
   let activatedAt = 0;
   let timer: number | null = null;
-  // Pending press on a swipe surface, held until the gesture reveals itself
+  // Pending press, held until the gesture reveals itself
   let deferTimer: number | null = null;
+  // The pending press's activation, for a tap that lifts before the defer elapses
+  let pendingActivate: (() => void) | null = null;
   let startX = 0;
   let startY = 0;
   // The pointer the press follows, so its own pointerleave can end the press: a finger is captured by the element it presses, so its lift always reaches the card, but a pen is not, and one slid off the card and lifted elsewhere sends the card no pointerup
   let pressPointerId: number | null = null;
 
   const cancelPendingPress = () => {
+    pendingActivate = null;
     if (deferTimer === null) return;
     window.clearTimeout(deferTimer);
     deferTimer = null;
+  };
+
+  // A held press that turns into a scroll ends at the scroll's first step, while the finger is still down, skipping the minimum visible time: ended at the lift instead, the highlight's class change stopped the flick's momentum on iPad (measured in Grid). Any scroller the card sits in counts, the pane or the note around an embed; capture, because scroll does not bubble.
+  const onScrollWhilePressed = (e: Event) => {
+    const target = e.target as Node | null;
+    if (!target?.contains?.(el)) return;
+    pressPointerId = null;
+    cancelPendingPress();
+    endPressNow();
+  };
+  let scrollWatchDoc: Document | null = null;
+  const stopScrollWatch = () => {
+    scrollWatchDoc?.removeEventListener('scroll', onScrollWhilePressed, true);
+    scrollWatchDoc = null;
+  };
+  const endPressNow = () => {
+    stopScrollWatch();
+    if (timer !== null) {
+      window.clearTimeout(timer);
+      timer = null;
+    }
+    if (!activatedAt) return;
+    activatedAt = 0;
+    onDeactivate();
   };
 
   el.addEventListener(
@@ -275,20 +295,26 @@ export function setupTouchPress(
         }
         activatedAt = Date.now();
         onActivate();
+        // The card's own document, popout-safe
+        if (!scrollWatchDoc) {
+          scrollWatchDoc = el.ownerDocument;
+          scrollWatchDoc.addEventListener('scroll', onScrollWhilePressed, {
+            capture: true,
+            passive: true,
+          });
+        }
       };
 
-      // On a surface that also swipes, a press and a swipe are identical at pointerdown. Activating now would flash the highlight on every swipe; never activating would deny a genuine long press its feedback. Waiting lets the swipe declare itself by moving, and the pointermove below cancels the pending press when it does.
-      if (!(e.target as HTMLElement)?.closest?.(SWIPE_SURFACE_SELECTOR)) {
-        activate();
-        return;
-      }
+      // A press, a scroll of the pane and a swipe through a card's images are identical at pointerdown. Activating now would switch the highlight on for every scroll and off as its finger lifts, which on iPad stopped the flick's momentum (measured in Grid); never activating would deny a genuine long press its feedback. Waiting lets a scroll or swipe declare itself by moving or being canceled, which cancels the pending press below.
       startX = e.clientX;
       startY = e.clientY;
       cancelPendingPress();
+      pendingActivate = activate;
       deferTimer = window.setTimeout(() => {
         deferTimer = null;
+        pendingActivate = null;
         activate();
-      }, SWIPE_PRESS_DEFER_MS);
+      }, TOUCH_PRESS_DEFER_MS);
     },
     { signal, passive: true }
   );
@@ -309,7 +335,7 @@ export function setupTouchPress(
 
   const deactivate = () => {
     pressPointerId = null;
-    // A lift or cancel before the defer elapsed means the press never happened
+    // A cancel, a leave or a drag before the defer elapsed means the press never happened
     cancelPendingPress();
     if (!activatedAt) return;
     const remaining = Math.max(
@@ -324,16 +350,24 @@ export function setupTouchPress(
     if (remaining > 0) {
       timer = window.setTimeout(() => {
         timer = null;
-        onDeactivate();
-        activatedAt = 0;
+        endPressNow();
       }, remaining);
     } else {
-      onDeactivate();
-      activatedAt = 0;
+      endPressNow();
     }
   };
 
-  el.addEventListener('pointerup', deactivate, { signal, passive: true });
+  el.addEventListener(
+    'pointerup',
+    () => {
+      // A tap that lifts before the defer elapsed, unmoved, still shows its highlight for the minimum time: no momentum follows a tap for the class change to stop
+      const tap = pendingActivate;
+      cancelPendingPress();
+      tap?.();
+      deactivate();
+    },
+    { signal, passive: true }
+  );
   el.addEventListener('pointercancel', deactivate, { signal, passive: true });
   // Only the pressed pointer's own leave: any other pointer leaving — a trackpad pointer on a hybrid device — says nothing about the press. A finger's leave arrives after its lift, which already ended the press.
   el.addEventListener(
@@ -351,6 +385,7 @@ export function setupTouchPress(
     () => {
       if (timer) window.clearTimeout(timer);
       cancelPendingPress();
+      stopScrollWatch();
     },
     { once: true }
   );
