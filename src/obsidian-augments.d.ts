@@ -93,6 +93,11 @@ declare module 'obsidian' {
     /** Debug: slow mount toggle for mount ordering work (temporary) */
     __slowMount?: (on?: boolean) => string;
     isMobile: boolean;
+    /** Phone navigation (undocumented API, Obsidian 1.16.0); null on desktop. measured: `hideNavigation()` adds `is-hidden-nav` to the body, which hides the navbar and, with Native interface on, every native bar, and fades the status bar; `restoreNavigation(true)` reverses it. Markdown views hide and restore it as they scroll; Bases views never do. */
+    mobileNavbar: {
+      hideNavigation(): void;
+      restoreNavigation(animate: boolean): void;
+    } | null;
     internalPlugins: {
       plugins: Record<
         string,

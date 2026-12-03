@@ -1494,6 +1494,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
         // After the scroll restore above, so nothing overwrites it. Section tops are final here: this render's initial layout pass already sized the groups, which the shuffle target above relies on too.
         if (searchGroupTarget)
           this.scrollToSearchGroupTarget(searchGroupTarget);
+        // The restore above is the view's own move, not a scroll down to hide the bars for
+        this.fullScreen?.noteViewScroll();
 
         if (windowedRender) {
           // Windowed render (restore or large re-render): enable virtual scroll and mount pane cards

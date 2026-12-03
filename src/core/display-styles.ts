@@ -19,6 +19,10 @@ export type DisplayStyleOutput =
   | { kind: 'toggle'; className: string }
   | { kind: 'select'; stem: string; values: readonly string[] };
 
+/** The body class the Disable image viewer setting writes, which the image viewer's press check reads too. */
+export const IMAGE_VIEWER_DISABLED_CLASS =
+  'dynamic-views-image-viewer-disabled';
+
 /**
  * Page output for the DisplaySettings keys that reach the DOM. The others carry
  * no entry — they are read by JS alone (coverNavigationMode, the free-text
@@ -41,7 +45,7 @@ export const DISPLAY_STYLE_OUTPUTS: Partial<
   // Images
   disableImageViewer: {
     kind: 'toggle',
-    className: 'dynamic-views-image-viewer-disabled',
+    className: IMAGE_VIEWER_DISABLED_CLASS,
   },
   dimImagesInDarkMode: {
     kind: 'toggle',

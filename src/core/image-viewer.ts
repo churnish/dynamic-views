@@ -9,6 +9,7 @@
 import { Platform, setIcon, type App } from 'obsidian';
 
 import { GESTURE_TIMEOUT_MS, VIEWER_DISMISS_SUPPRESS_MS } from './constants';
+import { IMAGE_VIEWER_DISABLED_CLASS } from './display-styles';
 import {
   awaitsFrame,
   frameRaw,
@@ -68,6 +69,10 @@ import {
 import { getOwnerWindow } from '../utils/owner-window';
 import { pointInRect } from '../utils/point-in-rect';
 
+/** The native image viewer's own classes, which Obsidian's Native interface on phones reads: while a `body`-level `.lightbox` without `is-closing` is open, the native buttons it covers hide and the rest stop taking presses; once it gains `is-closing` they fade back. */
+const NATIVE_OVERLAY_CLASS = 'lightbox';
+const NATIVE_CLOSING_CLASS = 'is-closing';
+
 // Last hover pointer position over an open image viewer, keyed by the card's embed element. A WeakMap rather than `dataset`, so the pointermove handler writes one object instead of stringifying two numbers into attributes on every move.
 const viewerCursorPositions = new WeakMap<
   HTMLElement,
@@ -83,6 +88,27 @@ export function noteImageViewerTriggerPress(
   e: PointerEvent
 ): void {
   triggerPressFromHoverPointer.set(embedEl, isHoverPointer(e));
+}
+
+/** Whether a press lands on an open image viewer: its image, backdrop, titlebar or close button. */
+export function isImageViewerPress(e: MouseEvent): boolean {
+  return !!(e.target as Element | null)?.closest?.(
+    '.dynamic-views-image-embed.is-zoomed'
+  );
+}
+
+/** Whether a primary press lands on a card image whose click opens an image viewer: the image viewer is enabled and the card has an image left to show. Mirrors the opening branch of `handleImageViewerTrigger`, read at press time from the DOM. */
+export function isImageViewerOpenPress(e: MouseEvent): boolean {
+  if (e.button !== 0) return false;
+  const embedEl = (e.target as Element | null)?.closest?.(
+    '.card .dynamic-views-image-embed'
+  );
+  if (!embedEl) return false;
+  if (
+    embedEl.ownerDocument.body.classList.contains(IMAGE_VIEWER_DISABLED_CLASS)
+  )
+    return false;
+  return !embedEl.closest('.card')?.classList.contains('no-valid-images');
 }
 
 // DOM-keyed, so entries are collected when cards unmount — no explicit cleanup
@@ -236,6 +262,8 @@ function closeImageViewer(
 
   // Stage 1 — the clone stays mounted for the animation, so everything that must not outlive this frame goes now: the keymap scope, every listener, the gesture backend (which also drops the `is-grabbing` cursor), and any in-flight open animation. The session stays registered; every member is idempotent and stage 3 runs them again.
   cloneEl.dataset.closing = '1';
+  // At stage 1 rather than teardown, so Native interface's buttons fade back while the clone shrinks into the card, as they do while the native image viewer closes
+  cloneEl.classList.add(NATIVE_CLOSING_CLASS);
   runSessionCleanups(session);
 
   // Stage 3, deferred behind the animation below when there is one
@@ -414,6 +442,8 @@ function buildViewerClone(embedEl: HTMLElement): ViewerElements | null {
   // Clone the embed element for viewing (original stays on card)
   const cloneEl = embedEl.cloneNode(true) as HTMLElement;
   cloneEl.classList.add('is-zoomed');
+  // Lets Native interface hide its buttons over the image viewer as it does over the native one. Every property Obsidian's `.lightbox` rule sets is outranked by the clone's own `.dynamic-views-image-embed.is-zoomed` rule, and no Obsidian rule targets `is-closing`.
+  cloneEl.classList.add(NATIVE_OVERLAY_CLASS);
   // Obsidian stamps `mobile-tap` on the pressed card element and clears it from that element alone, so a clone taken mid-press would keep it for good
   cloneEl.classList.remove('mobile-tap');
   // The dim gets its own element so the open and close animations can fade it independently of the image they transform. Appended rather than prepended: its `z-index: -1` decides the paint order inside the clone's own stacking context, so DOM order is irrelevant.

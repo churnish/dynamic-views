@@ -1,38 +1,29 @@
 // Phone full screen — hides the view header, Bases toolbar and search row while the bars are hidden. Android: spacer + `full-screen-active`, with !important throughout to override Obsidian's inline and !important styles on these elements; iOS: lift under `dynamic-views-full-screen-lift`.
-//
+
 // Class target: both platforms put their state classes on leafContent ([data-type='bases']) to scope style invalidation to the leaf subtree. Body-class invalidation causes a measurement race when two controllers share the same body class, producing ~150px content jumps on Android.
 
 // .is-phone is Obsidian's body class — leave flat per nesting conventions.
 
-// Android: min-height holds the tap shield over the status bar and header band. margin-top: 0 is set via .dynamic-views-tap-shield (applied by WAAPI onfinish / idle-settle), not in the standard rule, because it would misposition the header during the show animation.
+// Android: min-height holds the tap shield over the status bar and header band. margin-top: 0 is set via .dynamic-views-tap-shield (applied by the hide's settle), not in the standard rule, because it would misposition the header during the show animation.
 .is-android.is-phone [data-type='bases'].full-screen-active .view-header {
   min-height: calc(
     var(--dynamic-views-safe-area-inset-top) +
       var(--dynamic-views-view-header-height)
   ) !important;
   top: 0 !important;
-  // Above the ::before scrim (z-index: 10) so tap shield receives
-  // touches. Must be in CSS (not just tap-shield inlines) so it takes
-  // effect immediately — before idle settle applies inlines.
+  // Above the ::before scrim (z-index 10), so the tap shield receives touches; here rather than only on the tap shield, so it holds before the settle
   z-index: 30 !important;
 }
 
-// Android: JS/WAAPI controls header transform+opacity — CSS only handles
-// transition suppression. WAAPI cannot override
-// !important CSS declarations (lower in the cascade), so transform/opacity
-// must not be in CSS on Android.
+// Android: WAAPI and inlines move the header's transform and opacity, so CSS only stops transitions: a WAAPI effect sits below !important declarations in the cascade, so neither property may be set here.
 .is-android.is-phone [data-type='bases'].full-screen-active .view-header {
   transition: none !important;
   will-change: transform, opacity;
-  // Header is invisible (WAAPI opacity:0) during hide — disable interaction
-  // so taps don't reach children (title, triple-dot). Show path and
-  // tap-shield settle override with inline pointer-events: auto.
+  // Invisible during the hide, so taps must not reach its title or menu button; the header-show and tap shield rules restore pointer events
   pointer-events: none !important;
 }
 
-// Tap shield — invisible header at natural position absorbs status bar taps. Applied by the Android scroll idle timer (500ms).
-// Must beat full-screen-active hide rules (specificity 0,5,0) — adding
-// .dynamic-views-tap-shield raises to 0,6,0.
+// Tap shield: the invisible header at its natural position absorbs taps over the status bar; applied by the Android hide's settle. The extra class raises it to (0,6,0), past the (0,5,0) full-screen-active rules.
 .is-android.is-phone
   [data-type='bases'].full-screen-active
   .view-header.dynamic-views-tap-shield {
@@ -41,6 +32,13 @@
   margin-top: 0 !important;
   z-index: 30 !important;
   pointer-events: auto !important;
+}
+
+// Under Native interface the hide goes through Obsidian's navigation hide, whose `is-hidden-nav` gives the hidden header an ::after reaching a header's height below where it would slide to; the header stays in place here, so measured, that ::after caught taps 64px into the list.
+.is-android.is-phone
+  [data-type='bases'].full-screen-active
+  .view-header::after {
+  display: none;
 }
 
 // Header show state — collapses tap shield min-height, restores interaction. Applied by the Android show path.
@@ -59,13 +57,7 @@
   background: var(--dynamic-views-background-primary) !important;
 }
 
-// Toolbar + search row: opacity:0 instead of visibility:hidden.
-// visibility:hidden removes the element from the compositor's paint list
-// entirely — re-showing requires rasterization from scratch. On Chromium
-// WebView's single-threaded compositor, this rasterization may not complete
-// within the frame budget, causing a one-frame white flash (the area behind
-// the toolbar). opacity:0 keeps the element painted and layer-cached, so
-// showing is a compositor-only opacity flip with no rasterization.
+// Toolbar and search row: opacity: 0, not visibility: hidden, which drops the element from the compositor's paint list; on Android WebView's single-threaded compositor its rasterization on the next show can miss the frame and flash white behind the toolbar. Opacity keeps it painted and layer-cached, so a show only changes opacity.
 .is-android.is-phone [data-type='bases'].full-screen-active .bases-header {
   pointer-events: none !important;
   margin-bottom: calc(var(--dynamic-views-bases-header-height) * -1) !important;
@@ -78,9 +70,7 @@
 .is-android.is-phone [data-type='bases'].full-screen-active .bases-search-row {
   pointer-events: none !important;
   transition: none !important;
-  // Collapse vertical space — toolbar uses negative margin-bottom with a
-  // known height variable, but search row has no height variable. height: 0
-  // + overflow: hidden collapses it without removing from compositor layer.
+  // Collapsed by height and overflow, which keep it on its compositor layer: the toolbar collapses by a negative margin from its height variable, which the search row lacks
   height: 0 !important;
   overflow: hidden !important;
   margin: 0 !important;
@@ -94,14 +84,11 @@
   transition: none !important;
 }
 
-// Cosmetic overrides: only while bars are hidden.
-// Background-color for body/app-container/workspace is applied via
-// applyBackgroundInlines() — the leaf-scoped class can't reach ancestors.
+// Cosmetic overrides, only while the bars are hidden. The leaf's class cannot reach body, .app-container and .workspace, so their background is written inline (setBodyBackgrounds()).
 
 // iOS + Android: mask-image on .workspace-split.mod-root is managed via inline styles in JS (hide swaps in an opaque gradient, show swaps the cached gradient back, a settle or unmount removes it). Not a CSS :has() selector: :has() upward invalidation kills iOS momentum scroll — WebKit re-evaluates ancestor :has() during compositor scroll, preventing UIScrollView from resuming. Can't use CSS custom property because the restore value (Obsidian's gradient) is unknown.
 
-// Android: ::after hidden by default during full-screen-active; shown via
-// data-dynamic-views-show attribute during show transition.
+// Android: ::after is hidden under full-screen-active and shown by data-dynamic-views-show during a show.
 .is-android.is-phone [data-type='bases'].full-screen-active::after {
   display: none !important;
 }
@@ -111,8 +98,7 @@
   display: block !important;
 }
 
-// Gradient scrim, passthrough taps. One variant for grouped and ungrouped alike:
-// group headings scroll with the cards, so nothing needs an opaque scrim over it.
+// Gradient scrim that taps pass through. One variant for grouped and ungrouped alike: group headings scroll with the cards, so nothing needs an opaque scrim over it.
 .is-android.is-phone [data-type='bases'].full-screen-active::before {
   content: '' !important;
   position: absolute !important;
@@ -130,15 +116,8 @@
   pointer-events: none !important;
 }
 
-// Android show: expand scrim to cover full margin-top gap. Data attribute
-// instead of custom properties — attribute changes only trigger recalc
-// for selectors referencing [data-dynamic-views-show] (::before/::after pseudos),
-// not for all descendants. Custom properties on leafContent inherit to
-// every card element, triggering subtree-wide style recalc that exceeds
-// the single-threaded WebView compositor's frame budget.
-// INVARIANT: [data-dynamic-views-show] selectors MUST terminate on a pseudo
-// (::before/::after). Never add descendant combinators — that would expand
-// invalidation scope to the full card subtree.
+// Android show: the scrim grows to cover the whole margin-top gap. A data attribute rather than custom properties: an attribute change restyles only the selectors naming it (these pseudo-elements), while a custom property on leafContent inherits to every card and restyles the subtree past the single-threaded WebView compositor's frame budget.
+// INVARIANT: [data-dynamic-views-show] selectors MUST end on ::before or ::after; a descendant combinator would widen the invalidation to the whole card subtree.
 .is-android.is-phone
   [data-type='bases'].full-screen-active[data-dynamic-views-show]::before {
   height: var(--dynamic-views-view-top-spacing) !important;
@@ -154,13 +133,13 @@
 
 // iOS lift layout. The scroller is laid out under the bars (margin-top SHIFT) at full pane height for the whole mount, so the scroll indicator starts below the toolbar while they show and the box never changes on a toggle. Hiding translates the scroller up by SHIFT and its content down by SHIFT: nothing on screen moves but the bars, and the scroll range is the same in every state. JS adds the scope class only once SHIFT and PANE are written, since every var() below is invalid before that.
 $ios-lift: ".is-phone:not(.is-android) [data-type='bases'].dynamic-views-full-screen-lift";
-// Durations match FULL_SCREEN_ANIM_MS and FULL_SCREEN_FADE_MS, which time the shield.
+// Durations match BAR_MOTION's slideMs and fadeMs (src/bases/full-screen/tuning.ts), which also time the shield.
 $lift-bar-motion:
   transform 300ms ease-in-out,
   opacity 200ms ease-in-out;
 $lift-scroller-motion: transform 300ms ease-in-out;
 
-// clip, not hidden: as a scroll container, .view-content was itself scrolled by scrollIntoView in the overhang, dragging the scroller, toolbar and cover up for good. The scope's (0,5,0) beats app.css's (0,3,0) overflow: hidden.
+// clip, not hidden: as a scroll container, .view-content was itself scrolled by scrollIntoView in the overhang, dragging the scroller, toolbar and cover up for good. The scope's (0,5,0) beats the overflow: hidden of Obsidian's own (0,3,0) rule.
 #{$ios-lift} .view-content {
   margin-top: 0 !important;
   overflow: clip;
@@ -327,19 +306,17 @@ $lift-scroller-motion: transform 300ms ease-in-out;
   transition: none !important;
 }
 
-// Navbar layer promotion — pre-promote to compositor layer at mount (Android).
+// Android: the navbar is promoted to a compositor layer at mount, ahead of its first slide.
 .mobile-navbar.dynamic-views-navbar-animated {
   will-change: transform, opacity;
 }
 
-// Navbar hidden — disable interaction during hide (Android rAF).
+// Android: no interaction with the navbar while the hide slides it out.
 .mobile-navbar.dynamic-views-navbar-hidden {
   pointer-events: none !important;
 }
 
-// Spacer: Android's in-flow element inside scrollEl. Height changes
-// absorbed by overflow-anchor. Must be excluded
-// from anchor selection so the container (cards) is the anchor target.
+// Spacer: Android's in-flow stand-in, inside the list, for the bars' block full-screen-active collapses. Scroll anchoring absorbs a height change of a spacer already in place, not its insertion; kept out of anchor selection, so the container is what anchoring holds still.
 .dynamic-views-spacer {
   overflow-anchor: none;
   pointer-events: none;
@@ -347,22 +324,17 @@ $lift-scroller-motion: transform 300ms ease-in-out;
   height: 0;
 }
 
-// Spacer cover: opaque background during hide with spacer active.
-// Content below spacer would be visible through transparent spacer without this.
+// Spacer cover: opaque while hidden, or the list would show through the spacer.
 .dynamic-views-spacer-cover {
   background: var(--dynamic-views-background-primary);
 }
 
-// Android show: containing block for absolute toolbar/search overlays.
-// No descendant combinator — only targets leafContent itself.
+// Android show: containing block for the absolute toolbar and search row overlays. No descendant combinator: it matches leafContent alone.
 [data-dynamic-views-show] {
   position: relative;
 }
 
-// Show overlay: toolbar/search as absolute overlays during Android spacer show.
-// Specificity 0,6,0 beats 0,5,0 full-screen-active hide rules. Static
-// properties that would otherwise be inline !important — avoids the review
-// bot's no-static-styles-assignment rule.
+// Show overlay: the toolbar and search row as absolute overlays over the Android spacer. (0,6,0) beats the (0,5,0) full-screen-active rules, so the static properties live here rather than as important inlines.
 .is-android.is-phone
   [data-type='bases'].full-screen-active
   .bases-header.dynamic-views-show-overlay {
@@ -392,9 +364,7 @@ $lift-scroller-motion: transform 300ms ease-in-out;
   background: var(--dynamic-views-background-primary) !important;
 }
 
-// Opaque backing behind toolbar/search during WAAPI opacity 0→1 fade.
-// z-index 28 sits below toolbar (29) and header (30). JS sets dynamic
-// top + height; static layout props live here.
+// Opaque backing behind the toolbar and search row while they fade in; z-index 28 sits below the toolbar (29) and header (30). JS sets its top and height.
 .dynamic-views-toolbar-bg {
   position: absolute;
   left: 0;

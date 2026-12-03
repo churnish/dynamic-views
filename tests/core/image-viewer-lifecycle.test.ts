@@ -195,6 +195,21 @@ describe('a second close on a closing clone', () => {
     return { scrub, embed };
   }
 
+  describe("Native interface's overlay classes", () => {
+    // Native interface hides its buttons only over a `.lightbox` without `is-closing`, and fades them back once it gains it
+    it('marks the clone a lightbox while open and closing from the first frame of its close', () => {
+      const { embed } = buildScrubCard();
+      open(embed);
+      const clone = firstView.sessions.get(embed)!.clone;
+      expect(clone.classList.contains('lightbox')).toBe(true);
+      expect(clone.classList.contains('is-closing')).toBe(false);
+
+      pressEscape();
+      expect(clone.isConnected).toBe(true);
+      expect(clone.classList.contains('is-closing')).toBe(true);
+    });
+  });
+
   it('cancels the running close and tears down at once, restoring the source only once', () => {
     const { embed } = buildScrubCard();
     const restores: string[] = [];

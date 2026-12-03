@@ -2500,11 +2500,7 @@ export abstract class CardViewShared extends BasesView {
       this.scrollEl,
       this.containerEl,
       plugin,
-      (c) => this.register(c),
-      // Undefined while the plugin is disabled, which leaves the image viewer's default
-      () =>
-        this.plugin?.persistenceManager.getPluginSettings()
-          .disableImageViewer ?? false
+      (c) => this.register(c)
     );
   }
 

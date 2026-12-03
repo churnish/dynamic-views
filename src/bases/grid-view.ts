@@ -1751,6 +1751,8 @@ export class DynamicViewsGridView extends CardViewShared {
         // After the scroll restore above, so nothing overwrites it.
         if (searchGroupTarget)
           this.scrollToSearchGroupTarget(searchGroupTarget);
+        // The restore above is the view's own move, not a scroll down to hide the bars for
+        this.fullScreen?.noteViewScroll();
 
         if (windowedRender) {
           this.hasUserScrolled = true;
