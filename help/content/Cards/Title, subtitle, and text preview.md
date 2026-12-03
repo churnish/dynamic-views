@@ -62,7 +62,7 @@ To show a label with the file extension, such as `PDF`, before the title of card
 
 ## Add line breaks
 
-The title, subtitle, and text preview keep the line breaks in the value of a [text property](https://obsidian.md/help/properties#Text). To add line breaks to a value, edit the note's properties in [Source mode](https://obsidian.md/help/edit-and-read#Source+mode). After the property name, enter `|` or `|-`, and then write each line of the value on its own indented line below it:
+The title, subtitle, and text preview keep the line breaks in the value of a [text property](https://obsidian.md/help/properties#Text). To add line breaks to a value, edit the note's properties in [Source view](https://obsidian.md/help/edit-and-read#Source+mode). After the property name, enter `|` or `|-`, and then write each line of the value on its own indented line below it:
 
 ```yaml
 ---

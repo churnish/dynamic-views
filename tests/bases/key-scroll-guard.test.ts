@@ -311,7 +311,7 @@ describe('tab stop placed at the Tab press', () => {
     expect(placed).not.toHaveBeenCalled();
   });
 
-  /** A base in a Live Preview note: the leaf's editor holds the base, toolbar search included, in a contenteditable="false" widget. */
+  /** A base in a note in Edit view: the leaf's editor holds the base, toolbar search included, in a contenteditable="false" widget. */
   function embedView() {
     const leaf = document.body.appendChild(document.createElement('div'));
     leaf.className = 'workspace-leaf';

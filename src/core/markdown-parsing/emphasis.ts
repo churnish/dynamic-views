@@ -1,16 +1,16 @@
 /**
  * Emphasis that opens before a code span, wikilink, autolink or Markdown link and closes inside it, found so the text preview can leave that span's text as written.
  *
- * Reading view lets whichever construct opens first take the text (Obsidian 1.16.0): `*x [[b|c*]] y*` shows italic `x [[b|c`, then `]] y*`, `` *x `a*` y `` shows italic `` x `a ``, then `` ` y ``, `*x [a*](u) y*` shows italic `x [a`, then `](u) y*`, and `*x <http://a.b/c*> y*` shows italic `x <http://a.b/c`, then `> y*`, while `[[b|*c]] x* y` keeps its wikilink and shows `*c x* y`.
+ * Read view lets whichever construct opens first take the text (Obsidian 1.16.0): `*x [[b|c*]] y*` shows italic `x [[b|c`, then `]] y*`, `` *x `a*` y `` shows italic `` x `a ``, then `` ` y ``, `*x [a*](u) y*` shows italic `x [a`, then `](u) y*`, and `*x <http://a.b/c*> y*` shows italic `x <http://a.b/c`, then `> y*`, while `[[b|*c]] x* y` keeps its wikilink and shows `*c x* y`.
  *
- * The delimiters are the ones the text preview's patterns pair, read as Reading view reads them:
+ * The delimiters are the ones the text preview's patterns pair, read as Read view reads them:
  * - A run of `*` or `_` up to three long, `~~` or `==` opens, and closes at the next run of the same character and length on its line, whatever lies between: a closer may sit inside a code span, wikilink, autolink or link. A run of another length neither closes it nor stops the search, so `*x [[b|c**]] y*` keeps its wikilink.
  * - A single `_` with an ASCII letter or digit after it closes nothing, so `_x [[b|c_d]] y_` keeps its wikilink, though one opens anywhere, as in `a_x [[b|c_]] y`.
  * - `==` opens only before a character other than whitespace and closes only after one.
  * - A backslash escapes a delimiter, inside a code span too: `*x [[b|c\*]] y*` keeps its wikilink.
  * - Emphasis nests: an opener inside another's content closes before the outer closer or not at all.
  *
- * Accepted differences: Reading view pairs `*` runs as a leftmost-first scan does, where `*a**b*` is italic `a**b` and `*x [[b|c***]] y*` holds no emphasis, which runs of one length pairing do not read; emphasis across lines is not read either, as the patterns pair on one line.
+ * Accepted differences: Read view pairs `*` runs as a leftmost-first scan does, where `*a**b*` is italic `a**b` and `*x [[b|c***]] y*` holds no emphasis, which runs of one length pairing do not read; emphasis across lines is not read either, as the patterns pair on one line.
  */
 
 import {
@@ -175,7 +175,7 @@ function findBrokenSpansOnLine<S extends BreakableRange>(
 }
 
 /**
- * `spans` without those an emphasis opened before them closes inside, whose text Reading view shows as written within and after the emphasis.
+ * `spans` without those an emphasis opened before them closes inside, whose text Read view shows as written within and after the emphasis.
  *
  * `spans` ascend by start, an outer one before a span nested in it, and otherwise do not overlap: a code span, wikilink or autolink may sit whole inside a Markdown link's text. An emphasis is read on the line its span starts on.
  */

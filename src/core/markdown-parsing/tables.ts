@@ -1,7 +1,7 @@
 /**
- * Tables, which Reading view renders cell by cell: found so the text preview can drop them whole, so the hidden element scan can end an element with its cell, and so the image extractor can skip an embed a cell's end splits or a cell Reading view drops.
+ * Tables, which Read view renders cell by cell: found so the text preview can drop them whole, so the hidden element scan can end an element with its cell, and so the image extractor can skip an embed a cell's end splits or a cell Read view drops.
  *
- * A table is a header row, a delimiter row right below it, and every row below that up to the first line that is no row. The rules follow Reading view as observed at runtime (Obsidian 1.16.0):
+ * A table is a header row, a delimiter row right below it, and every row below that up to the first line that is no row. The rules follow Read view as observed at runtime (Obsidian 1.16.0):
  * - A header row holds a pipe past its optional leading pipe, an escaped one or one inside a code span included, so `a \| b` can head a table while `| a` cannot. A heading or callout title line heads none, and neither does a line that opens a raw HTML block, such as `<div>a | b</div>`.
  * - A table does not interrupt a paragraph: the line above its header holds no paragraph text, or sits in a shallower quote, or is a callout title, or the header opens a list item. An empty list item such as `-` holds no paragraph text, and neither does a setext underline (`isSetextUnderline` in `blocks.ts`), while a run of `=` under a paragraph of two lines is paragraph text. The line that ends a table may head the next one.
  * - A delimiter row holds cells of `-`, `:`, spaces and tabs, each with a `-` or `:`, all but the last ended by a pipe, so `-|` and `|:|` are delimiter rows while `|-` and `| -` are not. Its cell count need not match the header's: it sets the table's column count, and every row, the header included, drops the cells past it.
@@ -57,7 +57,7 @@ export interface TableHeader {
 /** A table, from its header row's line start to the end of its last row's line. */
 export interface Table extends TextRange {
   header: TableHeader;
-  /** Cells in the delimiter row, past which Reading view drops a row's cells */
+  /** Cells in the delimiter row, past which Read view drops a row's cells */
   columns: number;
 }
 
@@ -208,7 +208,7 @@ function continuesParagraphAbove(
   );
 }
 
-/** Whether `position`, on a row of `table`, sits in a cell past its column count, which Reading view drops, as it drops `c` from `| a |` over `| - |` over `| b | c |`. A cell ends at every pipe no backslash escapes, one inside a code span included. */
+/** Whether `position`, on a row of `table`, sits in a cell past its column count, which Read view drops, as it drops `c` from `| a |` over `| - |` over `| b | c |`. A cell ends at every pipe no backslash escapes, one inside a code span included. */
 export function isInDroppedCell(
   content: string,
   table: Table,
@@ -359,7 +359,7 @@ export function cutTables(text: string): string {
   return result + text.slice(cursor);
 }
 
-/** Where the table cell holding `position` ends: at its first pipe no backslash escapes, one inside a code span included, as in Reading view, else at the end of its line. */
+/** Where the table cell holding `position` ends: at its first pipe no backslash escapes, one inside a code span included, as in Read view, else at the end of its line. */
 export function findCellEnd(content: string, position: number): number {
   const lineEnd = lineEndAt(content, position);
   for (

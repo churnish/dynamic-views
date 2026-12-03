@@ -486,7 +486,7 @@ $embed-fade-distance: 28px;
     position: static;
   }
 
-  /* Keep the fold chevron in flow. Obsidian's Reading view absolutely positions
+  /* Keep the fold chevron in flow. Obsidian's Read view absolutely positions
      every .collapse-indicator (app.css `.markdown-preview-view
      .collapse-indicator`) to hang heading and list folds in the left gutter, and
      it catches the group header chevron in an embed too. Out of flow it takes

@@ -35,9 +35,9 @@ export interface CardlinkBlock {
 export interface OpaqueScan {
   /** Whether syntax at the position renders nothing: inside code, block math, a raw HTML block (hidden or shown, since neither parses Markdown) or a comment. A cardlink fence's body is not opaque, so an `![[...]]` written there is extracted as an embed, which is long-standing behavior; its `image:` field is read from the block's own body and never consults this. */
   isOpaque(position: number): boolean;
-  /** Whether the text from `start` to `end` sits in a table row and runs past the end of its cell, which splits it, so Reading view shows its syntax as text: `![[a.png|100]]` in a cell, where the pipe needs a backslash. Tables are found the first time such text holds a pipe or a line break. */
+  /** Whether the text from `start` to `end` sits in a table row and runs past the end of its cell, which splits it, so Read view shows its syntax as text: `![[a.png|100]]` in a cell, where the pipe needs a backslash. Tables are found the first time such text holds a pipe or a line break. */
   crossesTableCell(start: number, end: number): boolean;
-  /** Whether the position sits in a table row's cell past the table's column count, which Reading view drops (`isInDroppedCell` in `tables.ts`). Tables are found the first time a position has a pipe before it on its line. */
+  /** Whether the position sits in a table row's cell past the table's column count, which Read view drops (`isInDroppedCell` in `tables.ts`). Tables are found the first time a position has a pipe before it on its line. */
   isInDroppedTableCell(position: number): boolean;
   /** The content with every hidden block (fenced, indented, math, block comment, raw HTML) replaced by one empty line, and every inline comment and the content `findHiddenElementRanges` finds hidden cut out. */
   cutHidden(): string;
@@ -81,7 +81,7 @@ function hasCommentDelimiter(content: string): boolean {
 }
 
 /**
- * Where an inline `<!--` comment whose text starts at `textStart` ends, past its `-->`, or -1 when it is no comment. Reading view reads a comment in Markdown in CommonMark 0.30's shape (Obsidian 1.16.0): its text may not start with `>` or `->`, end with `-` or hold `--`, so it ends at its first `--`, which must be `-->`.
+ * Where an inline `<!--` comment whose text starts at `textStart` ends, past its `-->`, or -1 when it is no comment. Read view reads a comment in Markdown in CommonMark 0.30's shape (Obsidian 1.16.0): its text may not start with `>` or `->`, end with `-` or hold `--`, so it ends at its first `--`, which must be `-->`.
  *
  * So `<!-- a -- b -->`, `<!--a--->`, `<!-->` and `<!--->` show as text, while `<!---->` and `<!---a-->` are comments.
  */
@@ -107,7 +107,7 @@ function findInlineCommentEnd(content: string, textStart: number): number {
  *
  * Closers are deliberately neither code-aware nor escape-aware. Verified against Obsidian's renderer: ``Alpha %% hidden `%%` still hidden %% Beta`` renders as ``Alpha ` still hidden %% Beta``, and `a %% x \%% y %% b` as `a y %% b`: each comment closes at its first closer, leaving the trailing `%%` as an unclosed inline opener that stays literal.
  *
- * Accepted difference: Reading view's sanitizer drops an element whose children are all text and comments when its text shows a `<` before a letter, `/` or `!` (Obsidian 1.16.0), so a paragraph holding a kept comment beside a literal one, as `a <!-- x -- y --> b <!-- z --> c` does, shows nothing, while the preview shows its text.
+ * Accepted difference: Read view's sanitizer drops an element whose children are all text and comments when its text shows a `<` before a letter, `/` or `!` (Obsidian 1.16.0), so a paragraph holding a kept comment beside a literal one, as `a <!-- x -- y --> b <!-- z --> c` does, shows nothing, while the preview shows its text.
  *
  * @param blockRanges - Every hidden block, ascending, as `HiddenBlocks.all`
  * @param inlineCode - Every inline code span outside the blocks, ascending

@@ -121,8 +121,8 @@ describe('hover keyboard navigation guards', () => {
     expect(document.activeElement).toBe(hovered);
   });
 
-  it('lets the hovered card take a press on a focused card in a Live Preview widget, which edits nothing', () => {
-    // A base in a note in Live Preview: a contenteditable="false" widget inside the editor's content
+  it('lets the hovered card take a press on a focused card in an Edit view widget, which edits nothing', () => {
+    // A base in a note in Edit view: a contenteditable="false" widget inside the editor's content
     const widget = document.body
       .createDiv('cm-editor')
       .createDiv({ cls: 'cm-content', attr: { contenteditable: 'true' } })

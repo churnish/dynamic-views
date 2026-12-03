@@ -1,7 +1,7 @@
 /**
- * Inline math (`$…$`, `$$…$$`) as Obsidian's Reading view renders it, found so the text preview can cut it: a card shows prose, not TeX source.
+ * Inline math (`$…$`, `$$…$$`) as Obsidian's Read view renders it, found so the text preview can cut it: a card shows prose, not TeX source.
  *
- * The rules follow Reading view as observed at runtime (Obsidian 1.16.0), with these accepted limitations:
+ * The rules follow Read view as observed at runtime (Obsidian 1.16.0), with these accepted limitations:
  * - Emphasis, highlight or strikethrough around an unbalanced `$` does not shield it: `a **$x** y$ b` cuts `$x** y$`.
  * - A comment interrupting a `$` pair is cut before the pair is read.
  * - An ordered marker other than 1, or an indented marker with no list open, ends the search, though Obsidian continues the paragraph.

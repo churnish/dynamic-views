@@ -276,7 +276,7 @@ const masonryLeaf = leaves.find(l =>
 );
 ```
 
-**An embed can build several views, and only one is live.** A base embedded in a note open in Reading view had three Grid instances in its `_children` tree: two hidden, never initialized and without `data`, and the visible one. Reach an embed's views by walking `_children` (see "Finding every controller" in `odkb/undocumented-obsidian-apis.md`), and check `view.data` before trusting what a probe reads from one.
+**An embed can build several views, and only one is live.** A base embedded in a note open in Read view had three Grid instances in its `_children` tree: two hidden, never initialized and without `data`, and the visible one. Reach an embed's views by walking `_children` (see "Finding every controller" in `odkb/undocumented-obsidian-apis.md`), and check `view.data` before trusting what a probe reads from one.
 
 ## Platform-specific probing
 

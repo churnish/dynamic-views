@@ -190,7 +190,7 @@ export async function extractImageEmbeds(
       MAX_IMAGE_EXTRACTION_CONTENT_SIZE
     );
 
-    // Code, block math, raw HTML block and comment regions: an embed inside any of them never renders, and neither does one a table cell's end splits or one in a cell Reading view drops, so none is a card image
+    // Code, block math, raw HTML block and comment regions: an embed inside any of them never renders, and neither does one a table cell's end splits or one in a cell Read view drops, so none is a card image
     const scan = scanOpaque(content);
     const renders = (start: number, end: number) =>
       !scan.isOpaque(start) &&

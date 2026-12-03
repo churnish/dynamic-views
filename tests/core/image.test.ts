@@ -125,7 +125,7 @@ describe('image', () => {
       expect(stripWikilinkSyntax(undefined)).toBe('');
     });
 
-    // As Obsidian's metadata cache, Properties panel and Reading view read it (Obsidian 1.16.0), though native Cards keeps the backslash and draws no cover
+    // As Obsidian's metadata cache, Properties panel and Read view read it (Obsidian 1.16.0), though native Cards keeps the backslash and draws no cover
     it('should read an escaped pipe as the alias separator, its backslash left out of the path', () => {
       expect(stripWikilinkSyntax('[[image.png\\|100]]')).toBe('image.png');
       expect(stripWikilinkSyntax('![[image.png\\|100]]')).toBe('image.png');

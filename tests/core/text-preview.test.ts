@@ -102,7 +102,7 @@ Content here`;
       ).toBe('use myvar and _emphasis here');
       expect(sanitizeForTextPreview('x _a_b_ y', 'never')).toBe('x a_b y');
       expect(sanitizeForTextPreview('_foo_bar', 'never')).toBe('_foo_bar');
-      // ASCII letters only shield an underscore, as in Reading view
+      // ASCII letters only shield an underscore, as in Read view
       expect(sanitizeForTextPreview('é_x_é', 'never')).toBe('éxé');
     });
 
@@ -287,7 +287,7 @@ Content here`;
       expect(result).toBe('Image: shown');
     });
 
-    it('should show a wikilink heading reference as Reading view does', () => {
+    it('should show a wikilink heading reference as Read view does', () => {
       const input = 'See [[Note#Heading]] for details';
       const result = sanitizeForTextPreview(input);
       expect(result).toBe('See Note > Heading for details');
@@ -421,7 +421,7 @@ More content`;
       expect(result).toBe('Cancelled');
     });
 
-    // A checkbox with nothing after it, not even a space, is text, as Reading view shows it
+    // A checkbox with nothing after it, not even a space, is text, as Read view shows it
     it('should keep a checkbox with nothing after it', () => {
       expect(sanitizeForTextPreview('- [ ]')).toBe('[ ]');
       expect(sanitizeForTextPreview('- [x]')).toBe('[x]');
@@ -577,7 +577,7 @@ After table`;
       expect(result).toBe('Text with inline here');
     });
 
-    // Reading view reads a definition directly under a paragraph line as that paragraph's text, showing `1: Footnote definition`, and the preview drops the reference number as it does elsewhere
+    // Read view reads a definition directly under a paragraph line as that paragraph's text, showing `1: Footnote definition`, and the preview drops the reference number as it does elsewhere
     it('should strip the marker of a footnote line that follows text', () => {
       const input = `Content
 [^1]: Footnote definition
@@ -1372,7 +1372,7 @@ Tail text.`;
       expect(result).not.toContain('\uFFFD');
     });
 
-    // Rows whose hidden code, math and comments match Obsidian 1.16.0 Reading view; a comment names the preview pattern behind any other difference in the text
+    // Rows whose hidden code, math and comments match Obsidian 1.16.0 Read view; a comment names the preview pattern behind any other difference in the text
     describe('Obsidian rendering parity', () => {
       it.each<[string, string]>([
         // Blank lines, and a quote inside a list item
@@ -1704,7 +1704,7 @@ Tail text.`;
         // A tab-only line where no paragraph is open
         ['para\n\n\t\n    X\n\nAFTER', 'para AFTER'],
         ['\t\n    X\nAFTER', 'AFTER'],
-        // HTML elements whose content Reading view hides: a closed `<details>` shows only its first `<summary>`, and an element with no end tag ends with its block
+        // HTML elements whose content Read view hides: a closed `<details>` shows only its first `<summary>`, and an element with no end tag ends with its block
         ['a <details><summary>S</summary>x</details> b', 'a S b'],
         ['a <details>x</details> b', 'a b'],
         ['a <DETAILS>x</DETAILS> b', 'a b'],
@@ -1771,7 +1771,7 @@ Tail text.`;
         ['<iframe>\nbody\n</iframe>\n\nAFTER', 'AFTER'],
         ['a <noframes>x</noframes> b', 'a b'],
         ['<noframes>\nbody\n</noframes>\n\nAFTER', 'AFTER'],
-        // Reading view renders each top-level block on its own, so an element never runs past its block: the blocks after it show
+        // Read view renders each top-level block on its own, so an element never runs past its block: the blocks after it show
         [
           'Before\n\n<details><summary>Sum</summary>\n\nHidden body\n\n</details>\n\nAfter',
           'Before Sum Hidden body After',
@@ -2106,7 +2106,7 @@ Tail text.`;
         ['```\nc\n```\n<noscript>\nx\n</noscript>\n\nAFTER', 'x AFTER'],
         // The heading pattern drops the heading line `H`
         ['# H\n<noscript>\nx\n</noscript>\n\nAFTER', 'x AFTER'],
-        // An element in a table cell ends with its cell, so the blocks after the table show; the table pattern drops the table's rows, which Reading view shows
+        // An element in a table cell ends with its cell, so the blocks after the table show; the table pattern drops the table's rows, which Read view shows
         ['| a <details>x | b |\n| - | - |\n| c | d |\n\nAFTER', 'AFTER'],
         ['| h | h2 |\n| - | - |\n| a <video>x | b |\n\nAFTER', 'AFTER'],
         ['| a <noscript>x | b |\n| - | - |\n\nAFTER', 'AFTER'],
@@ -2134,7 +2134,7 @@ Tail text.`;
         // The heading pattern drops the heading lines `H`
         ['# H\n| a <details>x | b |\n| - | - |\n\nAFTER', 'AFTER'],
         ['| a <details>x | b |\n| - | - |\n# H\nmore\n\nAFTER', 'more AFTER'],
-        // Reading view shows `a`, hiding the rest of the table, and the table pattern drops its rows
+        // Read view shows `a`, hiding the rest of the table, and the table pattern drops its rows
         ['| a <script>x | b |\n| - | - |\n\nAFTER', 'AFTER'],
         // A tag that closes the paragraph closes the element inside it, while a `<table>` or an inline element does not
         ['a <video>x <div>y</div> z</video> w', 'a y z w'],
@@ -2598,7 +2598,7 @@ Tail text.`;
       });
     });
 
-    // Each row previews differently from Obsidian 1.16.0 Reading view; the comment says what Obsidian shows
+    // Each row previews differently from Obsidian 1.16.0 Read view; the comment says what Obsidian shows
     describe('Accepted differences from Obsidian', () => {
       it.each<[string, string]>([
         // Obsidian shows `X` as code

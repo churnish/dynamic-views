@@ -345,7 +345,7 @@ Bases YAML stores dropdown values as strings (`"one"`, `"two"`), but `ViewDefaul
 
 - **A 3s cooldown follows each save** (`TEMPLATE_TOGGLE_COOLDOWN_MS`). Bases' debounced config write racing a file-watcher reload can fire the toggle again with the settings just saved, so a toggle inside the cooldown saves only when the extracted settings differ from the snapshot the cooldown began with — a real "Enable again to update". A save starts a fresh cooldown, and a failed save ends its own, since there is no saved snapshot for a phantom re-fire to reproduce: the retry the failure notice invites is saved.
 - **The first call resets a stale toggle without saving.** A toggle left ON by an earlier run of the app, or carried in by a duplicated file, is cleared on the view's first visible update, and that reset's cooldown carries no snapshot, so it suppresses every toggle until it ends.
-- **No write from a hidden pane or a code block.** With the toggle ON, a hidden pane returns before any write, since an embed's hidden Live Preview instance holds its own copy of the query and a write would flush it. A ` ```base ` code block returns first of all — its settings panel hides the toggle, and it has no `.base` file for the write to land in.
+- **No write from a hidden pane or a code block.** With the toggle ON, a hidden pane returns before any write, since an embed's hidden Edit view instance holds its own copy of the query and a write would flush it. A ` ```base ` code block returns first of all — its settings panel hides the toggle, and it has no `.base` file for the write to land in.
 
 ### Applying a template to new views
 

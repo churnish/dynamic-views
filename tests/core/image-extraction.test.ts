@@ -432,7 +432,7 @@ key: value
       });
     });
 
-    // Obsidian hides comment contents in Reading view, so embeds inside them
+    // Obsidian hides comment contents in Read view, so embeds inside them
     // are not note images (#379). Verified against Obsidian's own renderer.
     describe('comment exclusions', () => {
       beforeEach(() => {
@@ -494,7 +494,7 @@ key: value
         expect(await extractUrls(mockFile, mockApp)).toEqual([]);
       });
 
-      // The rest of the line after a `<!--` block's closer is raw HTML, where Reading view renders no embed
+      // The rest of the line after a `<!--` block's closer is raw HTML, where Read view renders no embed
       it.each([
         '<!-- a --> ![[image.jpg]] t',
         '<!--\nx\n--> ![[image.jpg]]',
@@ -882,7 +882,7 @@ image: https://example.com/cover.png
         );
       });
 
-      // Reading view renders an image whose alt text runs onto the next line of its paragraph
+      // Read view renders an image whose alt text runs onto the next line of its paragraph
       it('should extract a Markdown image whose alt text spans lines', async () => {
         mockApp.vault.cachedRead = vi
           .fn()
@@ -893,7 +893,7 @@ image: https://example.com/cover.png
         );
       });
 
-      // Reading view reads a destination and title across one line break of the paragraph
+      // Read view reads a destination and title across one line break of the paragraph
       it.each([
         'x ![a](https://example.org/a.png\n"t") y',
         'x ![a](\nhttps://example.org/a.png) y',
@@ -908,14 +908,14 @@ image: https://example.com/cover.png
         }
       );
 
-      // Reading view shows each as text: a blank line ends the alt text or the gap before a title, and a bare destination holds no space
+      // Read view shows each as text: a blank line ends the alt text or the gap before a title, and a bare destination holds no space
       it.each([
         'x ![a\n\nb](https://example.org/a.png) y',
         'x ![a](https://example.org/a.png\n\n"t") y',
         'x ![a](https://example.org/my image.png) y',
         'x ![a](https://example.org/a.png q) y',
       ])(
-        'should not extract the image Reading view shows as text in %j',
+        'should not extract the image Read view shows as text in %j',
         async (text) => {
           mockApp.vault.cachedRead = vi.fn().mockResolvedValue(text);
 
@@ -1146,7 +1146,7 @@ favicon: https://example.com/f.ico
         expect(getDest).toHaveBeenCalledWith('a.png', 'note.md');
       });
 
-      // Reading view shows nothing for it (Obsidian 1.16.0): the backslash stays in the target
+      // Read view shows nothing for it (Obsidian 1.16.0): the backslash stays in the target
       it('keeps the backslash before a fragment, so the embed names no image', async () => {
         expect((await extractFrom('x ![[a.png\\#h]] y')).urls).toEqual([]);
         expect(getDest).toHaveBeenCalledWith('a.png\\', 'note.md');
@@ -1217,7 +1217,7 @@ favicon: https://example.com/f.ico
       });
     });
 
-    // Reading view splits a table row at each unescaped pipe, so an embed a cell's end cuts shows as text, while one whose pipe is escaped renders
+    // Read view splits a table row at each unescaped pipe, so an embed a cell's end cuts shows as text, while one whose pipe is escaped renders
     describe('table cells', () => {
       const URL = 'app://local/a.png';
 
@@ -1246,7 +1246,7 @@ favicon: https://example.com/f.ico
         expect(await extractFrom(content)).toEqual([]);
       });
 
-      // Reading view drops every cell past the delimiter row's count, the header's included
+      // Read view drops every cell past the delimiter row's count, the header's included
       it.each([
         '| a |\n| - |\n| b | ![[a.png]] |',
         '| a | b |\n| - |\n| c | ![[a.png]] |',

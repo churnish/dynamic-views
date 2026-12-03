@@ -19,13 +19,13 @@ export const BRACKET_FREE_LABEL = String.raw`${LINK_LABEL_CHAR}+`;
 /** A line break inside a paragraph with the next line's indentation, and its quote prefixes while the text still holds them. */
 const LINK_LINE_BREAK = String.raw`\r?${PARAGRAPH_LINE_BREAK}[ \t>]*`;
 
-/** Spaces and tabs with at most one line break among them: the gap Reading view allows inside a link's parentheses. */
+/** Spaces and tabs with at most one line break among them: the gap Read view allows inside a link's parentheses. */
 const LINK_GAP = String.raw`[ \t]*(?:${LINK_LINE_BREAK})?`;
 
 /** A gap of at least one space, tab or line break, which must separate a destination from its title. */
 const LINK_TITLE_SEPARATOR = String.raw`(?:[ \t]+(?:${LINK_LINE_BREAK})?|${LINK_LINE_BREAK})`;
 
-/** A destination: in angle brackets, or a run without spaces that does not open with `<`, its parentheses balanced one level deep. Reading view reads `[a](my file.md)` as text, so a space ends a bare destination. */
+/** A destination: in angle brackets, or a run without spaces that does not open with `<`, its parentheses balanced one level deep. Read view reads `[a](my file.md)` as text, so a space ends a bare destination. */
 const DESTINATION = String.raw`(?:<[^<>\n]*>|(?!<)(?:[^\s()]|\([^\s()]*\))+)`;
 
 /** A link title in double quotes, single quotes or parentheses, which may run across the lines of its paragraph. */

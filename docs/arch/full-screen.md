@@ -62,7 +62,7 @@ On phone, Bases card views have a fixed header, a static toolbar (`.bases-header
 
 ### Bases vs Markdown constraint
 
-Obsidian's own Full screen moves only the header and navbar, by transform: measured, the Reading view scroller's top stays at 0 while the bars are hidden, and the note scrolls under the header. A Bases view also lays out two things in flow above the list:
+Obsidian's own Full screen moves only the header and navbar, by transform: measured, the Read view scroller's top stays at 0 while the bars are hidden, and the note scrolls under the header. A Bases view also lays out two things in flow above the list:
 
 1. **Toolbar and search row** — `.bases-header` and `.bases-search-row` are static flex siblings above `.bases-view`
 2. **Top margin** — `.view-content` has a `margin-top` of the safe area, the header height and an 8px gap (measured), compensating for the fixed header
@@ -587,7 +587,7 @@ onResize() (window resize)
 
 ## Scroll-past-end
 
-`--dynamic-views-scroll-past-end` on the container sets room below the last card, so a short list can still scroll the bars away. `setScrollPastEnd(scrollerHeight)` writes `round(0.5 × scrollerHeight)`, only when the value changes. Measured: Obsidian's Reading view pads half the pane below a note's end (`.markdown-preview-sizer` `padding-bottom` 206px at a 411px pane).
+`--dynamic-views-scroll-past-end` on the container sets room below the last card, so a short list can still scroll the bars away. `setScrollPastEnd(scrollerHeight)` writes `round(0.5 × scrollerHeight)`, only when the value changes. Measured: Obsidian's Read view pads half the pane below a note's end (`.markdown-preview-sizer` `padding-bottom` 206px at a 411px pane).
 
 | Platform | Height | Written |
 |---|---|---|
@@ -818,7 +818,7 @@ All in `src/bases/full-screen/tuning.ts`. "Measured" values follow Obsidian's ow
 | `SCROLL_RULES.cooldownMs` | 300ms | Plugin's own | No toggle within it of the last one; also the iOS `topZoneTimer` delay |
 | `SCROLL_RULES.topZonePx` | 50px | Plugin's own | Top zone (iOS widens it to SHIFT while hidden and moving up) |
 | `BAND_TAP.revealDelayMs` | 100ms | Plugin's own | Band tap's delayed reveal |
-| `BAND_TAP.flingStepPx` | 3px | Plugin's own, near a measured step | A step down past it cancels a pending reveal and refuses the next band tap. Measured: a Reading view step of about an eighth of a line toggles Obsidian's own bars (2.5px at 21px lines) |
+| `BAND_TAP.flingStepPx` | 3px | Plugin's own, near a measured step | A step down past it cancels a pending reveal and refuses the next band tap. Measured: a Read view step of about an eighth of a line toggles Obsidian's own bars (2.5px at 21px lines) |
 | `BAND_TAP.flingRecentMs` | 200ms | Plugin's own | How recent a fling step refuses a band tap |
 | `SETTLE.iosIdleMs` | 2000ms | Plugin's own | iOS settle wait |
 | `SETTLE.androidIdleMs` | 500ms | Plugin's own | Android settle wait, past the slide |

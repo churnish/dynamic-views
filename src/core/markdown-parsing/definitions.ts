@@ -1,7 +1,7 @@
 /**
- * Footnote and link reference definitions, which Reading view never shows where they are written: a footnote's text moves to the end of the note, and a link reference definition renders nothing, while the reference links it defines render as links.
+ * Footnote and link reference definitions, which Read view never shows where they are written: a footnote's text moves to the end of the note, and a link reference definition renders nothing, while the reference links it defines render as links.
  *
- * The rules follow Reading view as observed at runtime (Obsidian 1.16.0). A definition starts only where no paragraph is open, so one written directly under a line of text is that paragraph's text; a list marker opens an item, so a definition may follow one, and so may a list item with no text or a setext underline, which closes the paragraph above it as a heading. A footnote definition takes the lines that continue its paragraph, lazy lines included. A link reference definition's label runs to its `]` across every line of its quote or list item, blank lines and block starts included, and so does the space before its destination and before its title. A title itself stops at a blank line, and once a title opens, the definition holds only if the title closes with nothing after it on its line: `[a]: url` over a line `"t" junk` is no definition at all.
+ * The rules follow Read view as observed at runtime (Obsidian 1.16.0). A definition starts only where no paragraph is open, so one written directly under a line of text is that paragraph's text; a list marker opens an item, so a definition may follow one, and so may a list item with no text or a setext underline, which closes the paragraph above it as a heading. A footnote definition takes the lines that continue its paragraph, lazy lines included. A link reference definition's label runs to its `]` across every line of its quote or list item, blank lines and block starts included, and so does the space before its destination and before its title. A title itself stops at a blank line, and once a title opens, the definition holds only if the title closes with nothing after it on its line: `[a]: url` over a line `"t" junk` is no definition at all.
  */
 
 import {
@@ -40,7 +40,7 @@ const REFERENCE_LINK_REGEX = new RegExp(
   'g'
 );
 
-/** A link reference label as Reading view matches it: case and runs of whitespace do not matter. */
+/** A link reference label as Read view matches it: case and runs of whitespace do not matter. */
 export function normalizeReferenceLabel(label: string): string {
   return label.trim().replace(/\s+/g, ' ').toLowerCase();
 }
@@ -60,7 +60,7 @@ interface Cursor {
 /** Line `index`'s text inside a definition's container, without the container's prefix, or null once a line has ended the container. */
 type ContainerLines = (index: number) => string | null;
 
-/** The lines of one container's text, read the way Reading view reads a quote's or list item's content on its own; asked for in order, so each line looks back one step. */
+/** The lines of one container's text, read the way Read view reads a quote's or list item's content on its own; asked for in order, so each line looks back one step. */
 function readContainerLines(
   lines: readonly string[],
   first: number,
@@ -276,7 +276,7 @@ export function cutDefinitions(text: string): {
   return { text: kept.join('\n'), referenceLabels };
 }
 
-/** `text` with each reference link whose label `isDefined` accepts replaced by its text, passed through `showText`, and each such image removed; an undefined one stays as written, as Reading view shows it. */
+/** `text` with each reference link whose label `isDefined` accepts replaced by its text, passed through `showText`, and each such image removed; an undefined one stays as written, as Read view shows it. */
 export function resolveReferenceLinks(
   text: string,
   isDefined: (label: string) => boolean,

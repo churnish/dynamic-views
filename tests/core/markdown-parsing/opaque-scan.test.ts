@@ -75,7 +75,7 @@ describe('opaque-scan', () => {
       expect(cut('<div>\nx<!-->y<!--->z\n</div>')).toBe('<div>\nxyz\n</div>');
     });
 
-    // Reading view's reading of a comment in Markdown (Obsidian 1.16.0): its text may not start with `>` or `->`, end with `-` or hold `--`
+    // Read view's reading of a comment in Markdown (Obsidian 1.16.0): its text may not start with `>` or `->`, end with `-` or hold `--`
     it.each([
       ['a <!-- x -- y --> b', 'a <!-- x -- y --> b'],
       ['a <!-- x --- y --> b', 'a <!-- x --- y --> b'],
@@ -89,7 +89,7 @@ describe('opaque-scan', () => {
       ['a <!-- x- --> b', 'a  b'],
       ['a <!-- x <!-- y --> b', 'a <!-- x  b'],
     ])(
-      'should read the inline comment in %j as Reading view does',
+      'should read the inline comment in %j as Read view does',
       (input, expected) => {
         expect(cut(input)).toBe(expected);
       }
@@ -100,7 +100,7 @@ describe('opaque-scan', () => {
       expect(cut('<!-- x -- y --> b\nc')).toBe('\n b\nc');
     });
 
-    // `a <!-- x` is a heading's text under the fence in Reading view (Obsidian 1.16.0), so the comment cannot reach its `-->` past the underline
+    // `a <!-- x` is a heading's text under the fence in Read view (Obsidian 1.16.0), so the comment cannot reach its `-->` past the underline
     it('should stop an inline comment at the underline of a paragraph a block above leaves one line long', () => {
       expect(cut('```\nc\n```\na <!-- x\n===\n-->\nb')).toBe(
         '\na <!-- x\n===\n-->\nb'
@@ -161,7 +161,7 @@ describe('opaque-scan', () => {
     });
   });
 
-  describe('cutHidden in an element Reading view hides', () => {
+  describe('cutHidden in an element Read view hides', () => {
     it('should cut the hidden content and keep the tags and the summary', () => {
       expect(cut('a <details><summary>S</summary>x</details> b')).toBe(
         'a <details><summary>S</summary></details> b'
@@ -211,7 +211,7 @@ describe('opaque-scan', () => {
       );
     });
 
-    // The browser reads a list or quote as one piece of HTML, where Reading view writes a `-->` as typed, in code included
+    // The browser reads a list or quote as one piece of HTML, where Read view writes a `-->` as typed, in code included
     it('should run an unclosed HTML comment in a list to the first later closer, else the end of the list', () => {
       expect(cut('- <div>\n  <!-- x\n\n  P1 --> P2\n- next\n\nAFTER')).toBe(
         '- <div>\n   P2\n- next\n\nAFTER'
@@ -315,7 +315,7 @@ describe('opaque-scan', () => {
       expect(scan.isOpaque(input.indexOf('after'))).toBe(false);
     });
 
-    // Reading view parses no Markdown inside a block shown as text, so an embed there renders nothing
+    // Read view parses no Markdown inside a block shown as text, so an embed there renders nothing
     it('should treat a shown raw HTML block as opaque', () => {
       const input = '<div>\n![[a.png]] x\n</div>\n\nafter';
       const scan = scanOpaque(input);
@@ -350,7 +350,7 @@ describe('opaque-scan', () => {
   });
 
   describe('isInDroppedTableCell', () => {
-    /** Whether `part`, the first time it occurs in `content`, sits in a table cell Reading view drops. */
+    /** Whether `part`, the first time it occurs in `content`, sits in a table cell Read view drops. */
     const dropped = (content: string, part: string) =>
       scanOpaque(content).isInDroppedTableCell(content.indexOf(part));
 

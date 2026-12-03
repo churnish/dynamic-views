@@ -1712,7 +1712,7 @@ export abstract class CardViewShared extends BasesView {
   private readonly onScrollKey = (e: KeyboardEvent): void => {
     const isEdge = isEdgeKey(e);
     if (!isEdge && !SCROLL_KEYS.has(e.key)) return;
-    // A key aimed at another pane — the file explorer, a Reading view, another Grid or Masonry view — scrolls nothing here
+    // A key aimed at another pane — the file explorer, a Read view, another Grid or Masonry view — scrolls nothing here
     if (!this.isOwnKeyTarget(e.target)) return;
     if (isEdge) this.edgeKeyAt = performance.now();
     else this.scrollInputAt = performance.now();
@@ -2401,7 +2401,7 @@ export abstract class CardViewShared extends BasesView {
     const saveAsDefaultSettings =
       this.config.get('saveAsDefaultSettings') === true;
 
-    // Every write below needs the toggle ON, and an embed's hidden Live Preview instance holds its own copy of the query, which a write would flush — the reason repairConfig runs only from a visible render. Measured only once a write is pending, since the pane test reads layout and most updates carry no toggle.
+    // Every write below needs the toggle ON, and an embed's hidden Edit view instance holds its own copy of the query, which a write would flush — the reason repairConfig runs only from a visible render. Measured only once a write is pending, since the pane test reads layout and most updates carry no toggle.
     if (saveAsDefaultSettings && this.isPaneHidden()) return;
 
     // First call: reset stale toggles from previous sessions or duplicated files. Start cooldown to suppress phantom re-fires from the debounced-write/file-reload race.

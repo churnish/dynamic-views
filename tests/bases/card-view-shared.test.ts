@@ -4678,7 +4678,7 @@ describe('findGroupFirstIndex', () => {
 });
 
 // ---------------------------------------------------------------------------
-// handleTemplateToggle on a hidden pane — an embed's hidden Live Preview instance holds its own copy of the query, and a write would flush that copy
+// handleTemplateToggle on a hidden pane — an embed's hidden Edit view instance holds its own copy of the query, and a write would flush that copy
 // ---------------------------------------------------------------------------
 
 describe('handleTemplateToggle — hidden pane', () => {

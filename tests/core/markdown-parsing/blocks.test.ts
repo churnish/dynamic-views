@@ -492,7 +492,7 @@ describe('findHiddenBlocks', () => {
       ).toEqual(['> > <!--\n> > x\n>\n> b\n']);
     });
 
-    // Reading view writes a `-->` as typed, so one anywhere later in the list or quote closes the comment, in code included
+    // Read view writes a `-->` as typed, so one anywhere later in the list or quote closes the comment, in code included
     it('should close a comment past its list item at the first later closer', () => {
       expect(hidden('- a\n  <!--\n- b -->\n- c\n\nAFTER', 'comments')).toEqual([
         '  <!--\n- b -->',
@@ -736,7 +736,7 @@ describe('findHiddenBlocks', () => {
     });
   });
 
-  // A block-level tag or a lone tag opens a block Reading view shows as raw text, parsing no Markdown inside it, until a line of spaces
+  // A block-level tag or a lone tag opens a block Read view shows as raw text, parsing no Markdown inside it, until a line of spaces
   describe('shown raw HTML blocks', () => {
     it('should open nothing inside the block', () => {
       const input = '<div>\n```\n</div>\n\nAFTER';
@@ -915,7 +915,7 @@ describe('inline span line tests', () => {
     }
 
     it.each([
-      // Under a paragraph of two lines Reading view shows the run as text, and math or a comment spans it (Obsidian 1.16.0)
+      // Under a paragraph of two lines Read view shows the run as text, and math or a comment spans it (Obsidian 1.16.0)
       'a $x\nb\n===\nc$',
       'a $x\nb\n--\nc$',
       '> a $x\n> b\n> ===\n> c$',
@@ -934,7 +934,7 @@ describe('inline span line tests', () => {
       }
     );
 
-    // Reading view shows `a <!-- x` as a heading under each block (Obsidian 1.16.0): the block ends any paragraph above it, so `a` is its paragraph's only line, which `===` underlines
+    // Read view shows `a <!-- x` as a heading under each block (Obsidian 1.16.0): the block ends any paragraph above it, so `a` is its paragraph's only line, which `===` underlines
     it.each([
       '```\nc\n```\na <!-- x\n===\n-->',
       '```\nx\n\ny\n```\na <!-- x\n===\n-->',
@@ -1076,7 +1076,7 @@ describe('isSetextUnderlineShaped', () => {
     expect(isSetextUnderlineShaped('=-')).toBe(false);
   });
 
-  it('should not match a run with a space or tab after it, which Reading view shows as text', () => {
+  it('should not match a run with a space or tab after it, which Read view shows as text', () => {
     expect(isSetextUnderlineShaped('== ')).toBe(false);
     expect(isSetextUnderlineShaped('--\t')).toBe(false);
   });

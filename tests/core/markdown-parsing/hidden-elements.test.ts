@@ -304,7 +304,7 @@ describe('findHiddenElementRanges', () => {
       ]);
     });
 
-    // Reading view shows `a <video>x` as a heading under the fence, the video ending with it (Obsidian 1.16.0)
+    // Read view shows `a <video>x` as a heading under the fence, the video ending with it (Obsidian 1.16.0)
     it('should end with a paragraph a block above leaves one line long, at its underline', () => {
       expect(hidden('```\nc\n```\na <video>x\n===\nb')).toEqual(['x']);
       expect(hidden('$$\nm\n$$\na <video>x\n===\nb')).toEqual(['x']);

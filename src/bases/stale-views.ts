@@ -172,7 +172,7 @@ export function rebuildStaleCardViews(app: App): void {
     if (!current || typeof current !== 'object' || seen.has(current)) continue;
     seen.add(current);
 
-    // Hidden and disconnected controllers count too: Bases feeds a hidden view no data until it's revealed, so one sitting behind Reading view is just as stale.
+    // Hidden and disconnected controllers count too: Bases feeds a hidden view no data until it's revealed, so one sitting behind Read view is just as stale.
     if (isStaleCardViewController(current)) stale.push(current);
     // Mutually exclusive with the above: a stale controller's view is a live object; an unknown-view-type controller's view is null.
     else if (isUnknownViewTypeController(current)) unhealed.push(current);

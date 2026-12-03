@@ -1,11 +1,11 @@
 /**
- * HTML elements whose content Obsidian's Reading view hides, found so the text preview can cut it: a `<details>` without `open` shows only its first `<summary>`, and a `<dialog>` without `open`, the elements that sit inside a paragraph (`IN_PARAGRAPH_ELEMENTS`, such as `<video>`) and the raw text elements (`RAW_TEXT_ELEMENTS`) show none of their text. A `<noscript>` that is the first node of a top-level shown raw HTML block shows its content, a `<noscript>` nested in it included.
+ * HTML elements whose content Obsidian's Read view hides, found so the text preview can cut it: a `<details>` without `open` shows only its first `<summary>`, and a `<dialog>` without `open`, the elements that sit inside a paragraph (`IN_PARAGRAPH_ELEMENTS`, such as `<video>`) and the raw text elements (`RAW_TEXT_ELEMENTS`) show none of their text. A `<noscript>` that is the first node of a top-level shown raw HTML block shows its content, a `<noscript>` nested in it included.
  *
- * Reading view renders each top-level block on its own, a whole list or quote being one, so an element ends at its end tag or, with none, at the end of its block. An element in a table cell (`findTables` in `tables.ts`) ends with its cell; a raw text element does not end there in Reading view, but the text preview drops the whole table. Inside a list or quote, a raw text element runs to the end of the whole list or quote, and a `<details>` or `<dialog>` to the end of its list item or quote, across blank lines and the code between. Elsewhere an element ends with the shown raw HTML block it sits in, else with its paragraph (`findParagraphEnd`), and never past the next hidden block; an end tag in a later block, past a blank line, ends nothing.
+ * Read view renders each top-level block on its own, a whole list or quote being one, so an element ends at its end tag or, with none, at the end of its block. An element in a table cell (`findTables` in `tables.ts`) ends with its cell; a raw text element does not end there in Read view, but the text preview drops the whole table. Inside a list or quote, a raw text element runs to the end of the whole list or quote, and a `<details>` or `<dialog>` to the end of its list item or quote, across blank lines and the code between. Elsewhere an element ends with the shown raw HTML block it sits in, else with its paragraph (`findParagraphEnd`), and never past the next hidden block; an end tag in a later block, past a blank line, ends nothing.
  *
- * An element that sits inside a paragraph ends with the paragraph wherever Reading view wraps it in a `<p>`: in a quote, a loose list's item or a paragraph of its own, but not in a tight list's item, where it runs to the end of the item, nor on a heading or callout title line. There a tag that closes the paragraph (`PARAGRAPH_CLOSER_SOURCE`) ends it too, and inside a `<ruby>` an `<rp>` ends at the next annotation's open tag or the ruby's end. A `<details>`, `<dialog>`, `<template>` or element that sits inside a paragraph nested inside one of its own kind is counted, so the outer one ends at its own end tag.
+ * An element that sits inside a paragraph ends with the paragraph wherever Read view wraps it in a `<p>`: in a quote, a loose list's item or a paragraph of its own, but not in a tight list's item, where it runs to the end of the item, nor on a heading or callout title line. There a tag that closes the paragraph (`PARAGRAPH_CLOSER_SOURCE`) ends it too, and inside a `<ruby>` an `<rp>` ends at the next annotation's open tag or the ruby's end. A `<details>`, `<dialog>`, `<template>` or element that sits inside a paragraph nested inside one of its own kind is counted, so the outer one ends at its own end tag.
  *
- * The rules follow Reading view as observed at runtime (Obsidian 1.16.0), with these accepted differences:
+ * The rules follow Read view as observed at runtime (Obsidian 1.16.0), with these accepted differences:
  * - A `<summary>` inside another element of the `<details>` counts as its summary, where Obsidian shows the default label instead.
  * - A list item counts as loose only when a blank line follows the element's paragraph before more of the item or the next item of its list, so in a list loose for another blank line, an element that sits inside a paragraph runs to the end of its item, past a tag that closes the paragraph, where Obsidian ends it at either.
  * - Inside a shown raw HTML block, the end tag of an element open around the element does not end it, where Obsidian ends it there.
@@ -28,7 +28,7 @@ import {
 import { isEscaped } from './inline-code';
 import { findCellEnd, findTables } from './tables';
 
-/** Elements whose content the browser reads as raw text, or Reading view drops whole, so with no end tag one runs to the end of its top-level list or quote: a list item's or quote's end does not close it. */
+/** Elements whose content the browser reads as raw text, or Read view drops whole, so with no end tag one runs to the end of its top-level list or quote: a list item's or quote's end does not close it. */
 const RAW_TEXT_ELEMENTS: ReadonlySet<string> = new Set([
   'title',
   'iframe',
@@ -42,7 +42,7 @@ const RAW_TEXT_ELEMENTS: ReadonlySet<string> = new Set([
   'template',
 ]);
 
-/** Elements that sit inside the paragraph holding them rather than close it, so the paragraph's end closes them too; Reading view shows none of their content, the fallback text of a `<video>`, `<audio>` or `<canvas>` included, save a `<ruby>`, which shows its content and is read only to tell whether an `<rp>` sits inside one. */
+/** Elements that sit inside the paragraph holding them rather than close it, so the paragraph's end closes them too; Read view shows none of their content, the fallback text of a `<video>`, `<audio>` or `<canvas>` included, save a `<ruby>`, which shows its content and is read only to tell whether an `<rp>` sits inside one. */
 const IN_PARAGRAPH_ELEMENTS: ReadonlySet<string> = new Set([
   'noscript',
   'video',
@@ -70,12 +70,12 @@ const ATTRIBUTE_REGEX = new RegExp(
   'g'
 );
 
-/** A complete open tag of one of `names`, the name in the first group and the attributes in the second; a tag that does not parse is text in Reading view and hides nothing. */
+/** A complete open tag of one of `names`, the name in the first group and the attributes in the second; a tag that does not parse is text in Read view and hides nothing. */
 function openTagSource(names: string): string {
   return String.raw`<(${names})((?:\s+${ATTRIBUTE_NAME}${ATTRIBUTE_VALUE})*)\s*\/?>`;
 }
 
-/** An end tag of one of `names`, the name in the first group; one with attributes, such as `</title x>`, is text in Reading view. */
+/** An end tag of one of `names`, the name in the first group; one with attributes, such as `</title x>`, is text in Read view. */
 function endTagSource(names: string): string {
   return String.raw`<\/(${names})\s*>`;
 }
@@ -84,7 +84,7 @@ const OPEN_TAG_SOURCE = openTagSource(
   'details|dialog|noscript|video|audio|canvas|meter|progress|datalist|rp|ruby|title|iframe|noframes|script|style|textarea|xmp|noembed|plaintext|template'
 );
 
-/** A tag that closes the paragraph it sits in and every element open inside it: an open tag of a block-level element, or `</p>`. A `<table>` leaves the paragraph open in Reading view. */
+/** A tag that closes the paragraph it sits in and every element open inside it: an open tag of a block-level element, or `</p>`. A `<table>` leaves the paragraph open in Read view. */
 const PARAGRAPH_CLOSER_SOURCE = `${openTagSource(
   'address|article|aside|blockquote|center|details|dialog|dir|div|dl|fieldset|figcaption|figure|footer|header|hgroup|main|menu|nav|ol|p|search|section|summary|ul|h[1-6]|pre|listing|form|li|dd|dt|plaintext|hr|xmp'
 )}|${endTagSource('p')}`;
@@ -238,7 +238,7 @@ function isBlankAtDepth(
 }
 
 /**
- * Whether the list item `item` sits in a loose list, whose items Reading view wraps in a `<p>`, judged from its paragraph that ends at `paragraphEnd`, at quote depth `depth`: a blank line follows the paragraph, and after it more of the item or the next item of its list.
+ * Whether the list item `item` sits in a loose list, whose items Read view wraps in a `<p>`, judged from its paragraph that ends at `paragraphEnd`, at quote depth `depth`: a blank line follows the paragraph, and after it more of the item or the next item of its list.
  *
  * The next item belongs to the list when its marker, the first on its line, sits at the item's own offset and is of its type. A list loose only for a blank line elsewhere counts as tight.
  */
@@ -278,11 +278,11 @@ function isInLooseItem(
   );
 }
 
-/** Raw HTML that adds no node Reading view counts before a `<noscript>`: whitespace, end tags and comments. */
+/** Raw HTML that adds no node Read view counts before a `<noscript>`: whitespace, end tags and comments. */
 const NODELESS_HTML_REGEX =
   /^(?:\s|<\/[a-zA-Z][a-zA-Z0-9-]*\s*>|<!--[\s\S]*?-->)*$/;
 
-/** Whether the `<noscript>` at `start` is the first node of the top-level shown raw HTML block `shown`, which Reading view shows the content of; a block that starts mid-line, after the closer of the hidden block `hiddenBefore`, starts with that block. */
+/** Whether the `<noscript>` at `start` is the first node of the top-level shown raw HTML block `shown`, which Read view shows the content of; a block that starts mid-line, after the closer of the hidden block `hiddenBefore`, starts with that block. */
 function isFirstNodeOfShownBlock(
   content: string,
   shown: TextRange,
@@ -299,7 +299,7 @@ function isFirstNodeOfShownBlock(
 }
 
 /**
- * Every range of `content` Reading view hides inside one of the elements, ascending and non-overlapping; the elements' own tags stay, for the text preview's tag sweep.
+ * Every range of `content` Read view hides inside one of the elements, ascending and non-overlapping; the elements' own tags stay, for the text preview's tag sweep.
  *
  * A tag inside inline code, a comment or a hidden block, or one a backslash escapes, is text.
  * @param blocks - The note's hidden blocks, shown raw HTML blocks, list items and quotes, and top-level lists and quotes, as `findHiddenBlocks` finds them
@@ -329,10 +329,10 @@ export function findHiddenElementRanges(
   let shownIndex = 0;
   // Where the paragraph the last element sat in ends: an element before it shares that paragraph, so each paragraph is read once, however many elements it holds
   let paragraphEnd = -1;
-  // Whether that paragraph is a heading or callout title line, which ends an element on it, and whether Reading view wraps it in a `<p>`
+  // Whether that paragraph is a heading or callout title line, which ends an element on it, and whether Read view wraps it in a `<p>`
   let paragraphConfined = false;
   let paragraphWrapped = false;
-  // Where the `<noscript>` Reading view shows the content of ends, and where the furthest `<ruby>` read so far ends
+  // Where the `<noscript>` Read view shows the content of ends, and where the furthest `<ruby>` read so far ends
   let shownNoscriptEnd = -1;
   let rubyEnd = -1;
   // `holder` is the list item or quote around the paragraph, null at the top level

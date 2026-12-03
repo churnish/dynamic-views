@@ -1,7 +1,7 @@
 /**
- * Block-level regions of Markdown source that Obsidian's Reading view does not show as prose: fenced code, indented code, block math (`$$`), block comments (`%%`, `<!--`) and the raw HTML blocks whose text it hides, opened by `<pre>`, `<script>`, `<style>`, `<textarea>`, a processing instruction (`<?`), a declaration (`<!` and a letter) or a CDATA section.
+ * Block-level regions of Markdown source that Obsidian's Read view does not show as prose: fenced code, indented code, block math (`$$`), block comments (`%%`, `<!--`) and the raw HTML blocks whose text it hides, opened by `<pre>`, `<script>`, `<style>`, `<textarea>`, a processing instruction (`<?`), a declaration (`<!` and a letter) or a CDATA section.
  *
- * The scan also finds the raw HTML blocks Reading view shows as text, opened by a block-level tag or a lone tag, and the text after a hidden raw HTML block's or `<!--` comment's closer on its line, which is raw HTML too: no Markdown inside one is parsed, so no block opens inside it, though it hides nothing itself.
+ * The scan also finds the raw HTML blocks Read view shows as text, opened by a block-level tag or a lone tag, and the text after a hidden raw HTML block's or `<!--` comment's closer on its line, which is raw HTML too: no Markdown inside one is parsed, so no block opens inside it, though it hides nothing itself.
  *
  * One forward pass over the lines, aware of quotes, lists and comments, finds each region and where an unclosed one ends: with its quote or list item, else at the end of the note. An unclosed `<!--`, `<script>`, `<style>` or `<textarea>` inside a quote or list runs on past the end of its item or quote, to its first later closer or the end of the whole top-level quote or list, since the browser reads that as one piece of HTML. The same pass records where each list item and quote ends, and each top-level list or quote, which Reading view renders as one block. The rules follow Obsidian's Reading view as observed at runtime (Obsidian 1.16.0), with these accepted differences:
  * - Lines indented 4 or more columns after an unclosed block ends at a lower quote depth, after a one-line comment with text after its closer, or right after a table row show as text, where Obsidian shows code.
@@ -82,24 +82,24 @@ export interface HiddenBlocks {
   indented: TextRange[];
   math: TextRange[];
   comments: TextRange[];
-  /** Raw HTML blocks whose text Reading view hides: it parses no Markdown inside one, and shows a `<pre>`'s text only as a code block and the text of the others not at all */
+  /** Raw HTML blocks whose text Read view hides: it parses no Markdown inside one, and shows a `<pre>`'s text only as a code block and the text of the others not at all */
   html: TextRange[];
-  /** Raw HTML blocks Reading view shows as text with no Markdown parsed, each ending at a blank line, and the text after a hidden raw HTML block's or `<!--` comment's closer on its line; not hidden, so not in `all` */
+  /** Raw HTML blocks Read view shows as text with no Markdown parsed, each ending at a blank line, and the text after a hidden raw HTML block's or `<!--` comment's closer on its line; not hidden, so not in `all` */
   shownHtml: TextRange[];
   /** Every list item and quote, ascending by start, one opened inside another after it; an item starts at its marker and a quote at its `>` */
   containers: TextRange[];
   /** The list items among `containers`, in the same order */
   listItems: ListItemRange[];
-  /** Every top-level list or quote, ascending and disjoint: the block Reading view renders on its own that holds the containers inside it */
+  /** Every top-level list or quote, ascending and disjoint: the block Read view renders on its own that holds the containers inside it */
   sections: TextRange[];
   /** Every range of the five hidden kinds, ordered by `start`, for callers that cut them */
   all: TextRange[];
 }
 
 /**
- * Comment delimiters whose contents Obsidian hides in Reading view, read by both the block scan here and the inline comment scan in `opaque-scan.ts`.
+ * Comment delimiters whose contents Obsidian hides in Read view, read by both the block scan here and the inline comment scan in `opaque-scan.ts`.
  *
- * Observed in Reading view: embeds inside either form render nothing, an unclosed block comment hides content to the end of its quote or list item, a `<!--` one on to its first later `-->` or the end of the whole top-level quote or list, else to the end of the note, and a delimiter inside code is literal text.
+ * Observed in Read view: embeds inside either form render nothing, an unclosed block comment hides content to the end of its quote or list item, a `<!--` one on to its first later `-->` or the end of the whole top-level quote or list, else to the end of the note, and a delimiter inside code is literal text.
  */
 export const COMMENT_DELIMITERS = [
   { form: 'percent', open: '%%', close: '%%' },
@@ -111,19 +111,19 @@ export type CommentDelimiter = (typeof COMMENT_DELIMITERS)[number];
 const HEADING_REGEX = /^#{1,6}(?:[ \t]|$)/;
 const THEMATIC_BREAK_REGEX = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const LIST_MARKER_REGEX = /^(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/;
-/** A checkbox needs a space or tab after it, even at the line's end: Reading view shows `- [ ]` as `[ ]`, while `- [ ] ` is an empty task. */
+/** A checkbox needs a space or tab after it, even at the line's end: Read view shows `- [ ]` as `[ ]`, while `- [ ] ` is an empty task. */
 const TASK_CHECKBOX_REGEX = /^\[[^\]]\][ \t]+/;
 /** A list marker with nothing after it, read from the marker on. */
 const EMPTY_ITEM_TEXT_REGEX = /^\S+[ \t]*$/;
 const FENCE_OPENER_REGEX = /^(`{3,}|~{3,})(.*)$/;
 const MATH_OPENER_REGEX = /^\${2,}/;
 const MATH_CLOSER_REGEX = /(\$+)[ \t]*$/;
-/** No space or tab may follow the run: Reading view shows `a` over `== ` as text, and `- ` there opens a list item. */
+/** No space or tab may follow the run: Read view shows `a` over `== ` as text, and `- ` there opens a list item. */
 const SETEXT_UNDERLINE_REGEX = /^(?:=+|-+)$/;
 const CALLOUT_TITLE_REGEX = /^\[![\w-]+\]/;
 const WHITESPACE_ONLY_REGEX = /^[ \t]*$/;
 
-/** Raw HTML block starts whose text Reading view hides, each with the closer that ends the block, whatever lines come between. Any of the four end tags closes a `<pre>`, `<script>`, `<style>` or `<textarea>` block, whichever tag opened it. */
+/** Raw HTML block starts whose text Read view hides, each with the closer that ends the block, whatever lines come between. Any of the four end tags closes a `<pre>`, `<script>`, `<style>` or `<textarea>` block, whichever tag opened it. */
 const HIDDEN_HTML_BLOCKS: readonly { open: RegExp; close: RegExp }[] = [
   {
     open: /^<(?:pre|script|style|textarea)(?=[ \t>]|$)/i,
@@ -327,7 +327,7 @@ export function isInlineSpanStopLine(
   return interruptsParagraphText(body);
 }
 
-/** Whether a line, past its quote prefix and up to 3 columns, opens a list item with no text, as `-` and `1. -` do, which Reading view opens even under paragraph text; a task checkbox, as in `- [ ]`, is text. */
+/** Whether a line, past its quote prefix and up to 3 columns, opens a list item with no text, as `-` and `1. -` do, which Read view opens even under paragraph text; a task checkbox, as in `- [ ]`, is text. */
 function isEmptyListItem(text: string, quoteEnd: number): boolean {
   const marker = readListMarker(text, quoteEnd);
   return (
@@ -361,7 +361,7 @@ export function isSetextUnderlineShaped(line: string): boolean {
 }
 
 /**
- * Whether `underline` makes `text`, the line above it and the only line of its paragraph, a setext heading. The rules follow Reading view as observed at runtime (Obsidian 1.16.0), where a paragraph of two or more lines takes no underline, `a\nb\n===` showing `===` as text:
+ * Whether `underline` makes `text`, the line above it and the only line of its paragraph, a setext heading. The rules follow Read view as observed at runtime (Obsidian 1.16.0), where a paragraph of two or more lines takes no underline, `a\nb\n===` showing `===` as text:
  * - The underline sits in no deeper quote than the text, and indented no further than the text's column: its item's content offset on a list marker's line, else the text's own indentation, so `a\n ==` and `- a\n   ==` are text.
  * - An underline left of that column or in a shallower quote continues the text lazily, as `===` under `> a` or `- a` does, unless it is a thematic break or a list item with no text, which `---` and `-` there are.
  */
@@ -639,7 +639,7 @@ function interruptsParagraph(opener: BlockOpener): boolean {
   return opener.kind !== 'shownHtml' || opener.interruptsParagraph;
 }
 
-/** Whether text starting at `at` opens a raw HTML block, shown or hidden, inside which Reading view parses no Markdown. Indentation limits are the caller's to apply. */
+/** Whether text starting at `at` opens a raw HTML block, shown or hidden, inside which Read view parses no Markdown. Indentation limits are the caller's to apply. */
 export function opensRawHtmlBlock(text: string, at: number): boolean {
   const kind = readBlockOpener(text, at)?.kind;
   return kind === 'html' || kind === 'shownHtml';
@@ -740,7 +740,7 @@ function isPercentComment(opener: BlockOpener): boolean {
   return opener.kind === 'comment' && opener.delimiter.form === 'percent';
 }
 
-/** Whether Reading view parses a block as raw HTML, so the text after its closer on the closing line is raw HTML too: a hidden raw HTML block or a `<!--` comment. */
+/** Whether Read view parses a block as raw HTML, so the text after its closer on the closing line is raw HTML too: a hidden raw HTML block or a `<!--` comment. */
 function closesAsRawHtml(opener: BlockOpener): boolean {
   return (
     opener.kind === 'html' ||
@@ -969,7 +969,7 @@ function endsOpenBlock(
   return readListClose(list, shape, marker, text, previous) !== 'stays';
 }
 
-/** Whether a line ends the top-level list or quote a block opened in, which Reading view renders as one piece of HTML, so an unclosed comment or raw text element inside it runs to its end. */
+/** Whether a line ends the top-level list or quote a block opened in, which Read view renders as one piece of HTML, so an unclosed comment or raw text element inside it runs to its end. */
 function endsSection(
   block: OpenBlock,
   shape: LineShape,
@@ -1044,7 +1044,7 @@ function extendIndentedCode(
   return true;
 }
 
-/** Whether an HTML block opener continues a list item's paragraph below the innermost item's content offset, where Reading view holds the block to its own line. */
+/** Whether an HTML block opener continues a list item's paragraph below the innermost item's content offset, where Read view holds the block to its own line. */
 function isLazyListLine(
   list: ListState | null,
   shape: LineShape,

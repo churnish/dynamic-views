@@ -32,8 +32,8 @@ Runtime measurements of Obsidian's own Full screen, the Interface setting that h
 
 ### When the bars hide and show
 
-- **Each step judged alone, no accumulation**: in Reading view with plain 21px lines, a single step of 2.5px down hides and 2.5px up shows; 2px does neither (about an eighth of a line). Twelve 10px steps in a row never hid where a single step had to reach 32px.
-- **Step size depends on the content**: where tall blocks (embeds, pictures) sit at the top, the step must be larger: 32px down to hide (31px no) and 27px up to show (26px no) in a note with embeds. Live Preview needed steps of 25–60px, and programmatic steps near that size gave inconsistent results.
+- **Each step judged alone, no accumulation**: in Read view with plain 21px lines, a single step of 2.5px down hides and 2.5px up shows; 2px does neither (about an eighth of a line). Twelve 10px steps in a row never hid where a single step had to reach 32px.
+- **Step size depends on the content**: where tall blocks (embeds, pictures) sit at the top, the step must be larger: 32px down to hide (31px no) and 27px up to show (26px no) in a note with embeds. Edit view needed steps of 25–60px, and programmatic steps near that size gave inconsistent results.
 - **Top**: at `scrollTop` 0 the bars are never hidden; a jump from hidden to 2px or to 0 shows them.
 - **Soft keyboard up** (`--keyboard-height` 261px): no hide. The same steps hid once the keyboard closed.
 
@@ -47,7 +47,7 @@ Runtime measurements of Obsidian's own Full screen, the Interface setting that h
 
 ### Taps during a fling
 
-Real taps over adb, in Reading view: a tap 0.1s or 0.4s after a flick stops the fling, fires no `mousedown` and leaves the bars hidden. A tap 1.0s or 2.0s after (the fling had ended at about 1.06s) fires `mousedown` and shows them. A tap that stops a fling leaves the bars hidden because it fires no `mousedown`.
+Real taps over adb, in Read view: a tap 0.1s or 0.4s after a flick stops the fling, fires no `mousedown` and leaves the bars hidden. A tap 1.0s or 2.0s after (the fling had ended at about 1.06s) fires `mousedown` and shows them. A tap that stops a fling leaves the bars hidden because it fires no `mousedown`.
 
 ### Status bar
 
@@ -63,12 +63,12 @@ Real taps over adb, in Reading view: a tap 0.1s or 0.4s after a flick stops the 
 | `.mobile-navbar` | `opacity 0.2s ease-in-out, margin-bottom 0.25s ease-in-out, transform 0.3s ease-out` | `translateY(76px)` (`--navbar-height` 52px + `--navbar-bottom-offset` `max(24px, 12px)`), opacity 0 |
 
 - **Navbar on 1.16.0**: `.mobile-navbar` transitions `translate` over 0.3s ease-out, and no `transform`. Hidden, it sits at `translate: 0 calc(var(--navbar-height) + var(--navbar-bottom-offset))`, 76px with the default variables.
-- **Content**: the Reading view scroller's top stays at 0 while the bars are hidden; the note scrolls under the header.
+- **Content**: the Read view scroller's top stays at 0 while the bars are hidden; the note scrolls under the header.
 
 ### Scroll past end
 
-- **Reading view**: `.markdown-preview-sizer` `padding-bottom` 206px at a 411px pane (half the pane).
-- **Live Preview**: 241px of space below the last line at the bottom.
+- **Read view**: `.markdown-preview-sizer` `padding-bottom` 206px at a 411px pane (half the pane).
+- **Edit view**: 241px of space below the last line at the bottom.
 
 ### Soft keyboard and the navbar
 
@@ -160,7 +160,7 @@ Obsidian's own Full screen as measured (see [Native behavior](#native-behavior))
 
 | Aspect | Native (measured) | Dynamic Views |
 |---|---|---|
-| When the bars toggle | Each step judged alone: 2.5px in Reading view at 21px lines, more where tall blocks sit at the top | A run: more than 30px down hides, more than 20px up shows; nothing within 300ms of a toggle; on iOS a direction holds 80ms before it toggles |
+| When the bars toggle | Each step judged alone: 2.5px in Read view at 21px lines, more where tall blocks sit at the top | A run: more than 30px down hides, more than 20px up shows; nothing within 300ms of a toggle; on iOS a direction holds 80ms before it toggles |
 | Top | Never hidden at `scrollTop` 0; a jump to 2px or 0 shows them | Hidden, a step that does not move down within 50px of the top shows them (iOS: within SHIFT while moving up); iOS hides only past SHIFT |
 | Soft keyboard up | No hide | No hide; with the base search focused, the input keeps focus |
 | Press | Any `mousedown` shows them | Any `mousedown` in the leaf shows them, and the press still acts: a tap on a card shows the bars and opens the card. Under Native interface a press outside the leaf too, through Obsidian's own restore (measured on 1.16.0) |
@@ -171,8 +171,8 @@ Obsidian's own Full screen as measured (see [Native behavior](#native-behavior))
 | Drawer opened with no touch inside | The bars come back | The bars stay hidden |
 | Status bar | `hide()`; `show({ animation: 'FADE' })` | The same calls; on Android the show waits one frame after the show frame. Under Native interface, Obsidian's navigation hide and restore instead (see [Native interface (1.16.0)](#native-interface-1160)) |
 | Motion | Header: transform 0.3s ease-in-out, opacity 0.2s ease-in-out, 56px. Navbar: transform 0.3s ease-out (`translate` on 1.16.0), opacity 0.2s ease-in-out, 76px | The same durations and curves, and distances built from the same variables. The iOS header lifts by SHIFT with the toolbar; the iOS navbar is pinned by `translate`, which Obsidian's own transition animates on 1.16.0 |
-| Content under the bars | The Reading view scroller stays at top 0; the note scrolls under the header | Android: the bars' block collapses and a spacer stands in for it; iOS: the lift layout |
-| Scroll past end | Half the pane in Reading view | Half the list's height (Android) or of PANE − SHIFT (iOS) |
+| Content under the bars | The Read view scroller stays at top 0; the note scrolls under the header | Android: the bars' block collapses and a spacer stands in for it; iOS: the lift layout |
+| Scroll past end | Half the pane in Read view | Half the list's height (Android) or of PANE − SHIFT (iOS) |
 
 ### Remaining differences
 
@@ -854,7 +854,7 @@ The spacer + overflow-anchor architecture eliminated the false top structurally.
 
 ### Native reference
 
-Measured (Obsidian 1.15.1, Pixel 8a): native has no space to reclaim — the Reading view scroller's top stays at 0 while the bars are hidden and the note scrolls under the fixed header, so it needs no bridge and no unwind (see [Native behavior § Motion](#motion)). For Android's own app bars, see [Android scroll coordination](#android-scroll-coordination).
+Measured (Obsidian 1.15.1, Pixel 8a): native has no space to reclaim — the Read view scroller's top stays at 0 while the bars are hidden and the note scrolls under the fixed header, so it needs no bridge and no unwind (see [Native behavior § Motion](#motion)). For Android's own app bars, see [Android scroll coordination](#android-scroll-coordination).
 
 ### Key constraint confirmed
 

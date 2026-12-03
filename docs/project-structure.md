@@ -110,9 +110,9 @@ dynamic-views/
 │   │   ├── markdown-parsing/         # Markdown syntax scanning the embed extractor and the text preview stripper share
 │   │   │   ├── blocks.ts             # Quote-, list- and comment-aware line scan for hidden blocks (fenced and indented code, block math, block comments, hidden raw HTML blocks), shown raw HTML blocks, list item and quote extents, and where an unclosed block ends; comment delimiters and the line and paragraph tests the inline scans share
 │   │   │   ├── definitions.ts        # Footnote and link reference definitions cut for the text preview, and reference links resolved to their text
-│   │   │   ├── emphasis.ts           # Code spans and wikilinks an emphasis opened before them closes inside, which the text preview leaves in place so its patterns pair that emphasis as Reading view does
+│   │   │   ├── emphasis.ts           # Code spans and wikilinks an emphasis opened before them closes inside, which the text preview leaves in place so its patterns pair that emphasis as Read view does
 │   │   │   ├── headings.ts           # Setext headings (a line of paragraph text over a run of = or -) cut for the text preview, as # headings are
-│   │   │   ├── hidden-elements.ts    # Content Reading view hides inside a closed <details> or <dialog>, an element that sits inside a paragraph (<video>, <audio>, <canvas>, <noscript>…) or a raw text element (<title>, <iframe>, <script>, <style>…), cut for the text preview, list-, quote-, paragraph- and block-aware
+│   │   │   ├── hidden-elements.ts    # Content Read view hides inside a closed <details> or <dialog>, an element that sits inside a paragraph (<video>, <audio>, <canvas>, <noscript>…) or a raw text element (<title>, <iframe>, <script>, <style>…), cut for the text preview, list-, quote-, paragraph- and block-aware
 │   │   │   ├── inline-code.ts        # Inline code spans (backtick runs paired by length, escape-aware openers), shared by every inline scan
 │   │   │   ├── inline-math.ts        # Inline math ($…$, $$…$$) cut for the text preview, quote- and list-aware
 │   │   │   ├── inline-syntax.ts      # Regex atoms for inline syntax (link labels, wikilinks, inline footnotes, HTML tags, autolinks) shared by the inline math cut and the text preview stripper

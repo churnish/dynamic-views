@@ -1,7 +1,7 @@
 /**
- * Inline code spans as Obsidian's Reading view reads them, found by one scanner so the embed extractor, the comment scan, the inline math cut and the text preview stripper classify inline code identically.
+ * Inline code spans as Obsidian's Read view reads them, found by one scanner so the embed extractor, the comment scan, the inline math cut and the text preview stripper classify inline code identically.
  *
- * The rules follow Reading view as observed at runtime (Obsidian 1.16.0):
+ * The rules follow Read view as observed at runtime (Obsidian 1.16.0):
  * - A run of backticks opens a span that closes at the next run of exactly its length: `` ``a`b`` `` is one span holding `` a`b ``.
  * - A run with no such closer gives up its first backtick as text and the rest of the run is read again as a shorter opener: ```` ```a` ```` shows two backticks, then code `a`.
  * - A backslash escapes an opening backtick but not a closing one, since a backslash inside code is literal: `` \`a` `` holds no span, and `` `a\` `` is code `a\`.

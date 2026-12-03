@@ -3,7 +3,7 @@ import {
   isEscaped,
 } from '../../../src/core/markdown-parsing/inline-code';
 
-/** Each span's whole source and its code text, so a fixture reads as what Reading view shows. */
+/** Each span's whole source and its code text, so a fixture reads as what Read view shows. */
 function spans(text: string, from?: number, to?: number): string[][] {
   return findInlineCodeSpans(text, from, to).map((span) => [
     text.slice(span.start, span.end),
@@ -23,7 +23,7 @@ describe('findInlineCodeSpans', () => {
     ]);
   });
 
-  // Every expected value below matches Obsidian 1.16.0's Reading view
+  // Every expected value below matches Obsidian 1.16.0's Read view
   it('should close a run only at a run of exactly its length', () => {
     expect(spans('``a`b`` c')).toEqual([['``a`b``', 'a`b']]);
     expect(spans('`a``b`')).toEqual([['`a``b`', 'a``b']]);

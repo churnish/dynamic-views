@@ -1,5 +1,5 @@
 /**
- * Text previews: a note's prose as a card shows it, with Markdown syntax stripped to the text Reading view renders.
+ * Text previews: a note's prose as a card shows it, with Markdown syntax stripped to the text Read view renders.
  */
 
 import { App, TFile } from 'obsidian';
@@ -79,16 +79,16 @@ interface MarkdownPattern {
   replacement: string | ((match: string) => string);
 }
 
-/** A run of list markers opening a line, each with any task checkbox after it, as in `- - [ ] x` or `1. - x`: Reading view opens one nested item per marker. A marker needs a space or tab after it, or the line's end, and a checkbox a space or tab even at the line's end, so `-[ ] x`, `- [ ]x` and `- [ ]` show `[ ]` while `- [ ] ` is an empty task. */
+/** A run of list markers opening a line, each with any task checkbox after it, as in `- - [ ] x` or `1. - x`: Read view opens one nested item per marker. A marker needs a space or tab after it, or the line's end, and a checkbox a space or tab even at the line's end, so `-[ ] x`, `- [ ]x` and `- [ ]` show `[ ]` while `- [ ] ` is an empty task. */
 const LIST_MARKER_RUN = String.raw`(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)(?:\[[^\]]\][ \t]+)?)+`;
 
 const ORDERED_MARKER_REGEX = /\d{1,9}[.)]/g;
 
-/** Elements Reading view lays out on lines of their own, so the text on either side of one of their tags never runs together: `<div>a</div><div>b</div>` shows `a` and `b` apart. A `<hr>` has no end tag. */
+/** Elements Read view lays out on lines of their own, so the text on either side of one of their tags never runs together: `<div>a</div><div>b</div>` shows `a` and `b` apart. A `<hr>` has no end tag. */
 const SEPARATING_ELEMENTS =
   'address|article|aside|blockquote|br|caption|center|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hgroup|legend|li|main|menu|nav|ol|optgroup|option|p|search|section|summary|table|tbody|td|tfoot|th|thead|tr|ul';
 
-/** A wikilink's text between its brackets as Reading view shows it, every character as written, escapes, emphasis and code included: the alias after the first pipe, escaped or not, so `[[a\|b]]` shows `b` and `[[a|b\|c]]` shows `b\|c`, else the target. */
+/** A wikilink's text between its brackets as Read view shows it, every character as written, escapes, emphasis and code included: the alias after the first pipe, escaped or not, so `[[a\|b]]` shows `b` and `[[a|b\|c]]` shows `b\|c`, else the target. */
 function showWikilinkText(inner: string): string {
   const pipe = inner.indexOf('|');
   return pipe === -1 ? showWikilinkTarget(inner) : inner.slice(pipe + 1);
@@ -116,7 +116,7 @@ function keepOrderedMarkers(run: string): string {
  * Each entry carries its own replacement rather than inferring one from the match, because capture-group counts differ per pattern and a shared heuristic silently mis-substitutes when a pattern has no groups.
  */
 const markdownPatterns: MarkdownPattern[] = [
-  // Same marker each time, as Reading view requires: `-_-` is text
+  // Same marker each time, as Read view requires: `-_-` is text
   { pattern: /^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm, replacement: '' }, // Thematic breaks
   {
     pattern: new RegExp(String.raw`!\[${LINK_LABEL}\]${LINK_DESTINATION}`, 'g'),
@@ -130,7 +130,7 @@ const markdownPatterns: MarkdownPattern[] = [
     replacement: '$1', // Links
   },
   {
-    // Bare task checkboxes at the start of a line, a choice of the plugin's own, since Reading view shows `[x] text` as written; a digit is a citation such as `[1] Smith 2020`, and one mid-line is prose
+    // Bare task checkboxes at the start of a line, a choice of the plugin's own, since Read view shows `[x] text` as written; a digit is a citation such as `[1] Smith 2020`, and one mid-line is prose
     pattern: /^[ \t]*\[[^\]\d]\](?=[ \t]|$)/gm,
     replacement: '',
   },
@@ -176,7 +176,7 @@ const markdownPatterns: MarkdownPattern[] = [
     replacement: '',
   },
   {
-    // A space, which the preview's whitespace collapse keeps one of, where Reading view breaks the line
+    // A space, which the preview's whitespace collapse keeps one of, where Read view breaks the line
     pattern: new RegExp(
       String.raw`<(?:\/?(?:${SEPARATING_ELEMENTS})|hr)(?![a-zA-Z0-9-])[^>]*>`,
       'gi'
@@ -242,7 +242,7 @@ interface Escape extends TextRange {
 /** Only ASCII punctuation is escapable in Markdown, so a backslash before any other character stays: `C:\dir\file` keeps both backslashes. */
 const ESCAPE_REGEX = /\\([!-/:-@[-`{-~])/g;
 
-/** `ESCAPE_REGEX` without the pipe, since the table cut reads an escaped pipe as a pipe, as Reading view does: `a \| b` can head a table. */
+/** `ESCAPE_REGEX` without the pipe, since the table cut reads an escaped pipe as a pipe, as Read view does: `a \| b` can head a table. */
 const ESCAPE_EXCEPT_PIPE_REGEX = /\\([!-/:-@[-`{}~])/g;
 
 /** Every backslash escape `escapeRegex` matches in `text` outside the literal spans, where a backslash is shown as written. */
@@ -287,13 +287,13 @@ interface BreakableSpan extends BreakableRange {
   breakShield: string | null;
 }
 
-/** An autolink, `<scheme:...>` or `<address@host>`; group 1 is an email address, with any `mailto:` dropped as Reading view drops it, and group 2 a URI. */
+/** An autolink, `<scheme:...>` or `<address@host>`; group 1 is an email address, with any `mailto:` dropped as Read view drops it, and group 2 a URI. */
 const AUTOLINK_REGEX = new RegExp(
   String.raw`<(?:(?:mailto:)?(${AUTOLINK_EMAIL})|(${AUTOLINK_URI}))>`,
   'gi'
 );
 
-/** Code span text as Reading view shows it: one space comes off each end when both ends hold one and the code is not all spaces, so `` x` y `z `` shows `xyz` while `` x` y`z `` shows `x yz`. */
+/** Code span text as Read view shows it: one space comes off each end when both ends hold one and the code is not all spaces, so `` x` y `z `` shows `xyz` while `` x` y`z `` shows `x yz`. */
 function trimCodeSpanPadding(code: string): string {
   return code.startsWith(' ') && code.endsWith(' ') && code.trim() !== ''
     ? code.slice(1, -1)
@@ -306,7 +306,7 @@ const WIKILINK_REGEX = new RegExp(
   'g'
 );
 
-/** Every wikilink, which Reading view shows as `showWikilinkText` reads it, and every embed, which shows no text here. A backslash before `[[` makes it text, and one before an embed's `!` leaves a wikilink, so `\![[a]]` shows `!a`. */
+/** Every wikilink, which Read view shows as `showWikilinkText` reads it, and every embed, which shows no text here. A backslash before `[[` makes it text, and one before an embed's `!` leaves a wikilink, so `\![[a]]` shows `!a`. */
 function findWikilinkSpans(text: string): BreakableSpan[] {
   if (!text.includes('[[')) return [];
   const spans: BreakableSpan[] = [];
@@ -338,7 +338,7 @@ function findAutolinkSpans(text: string): BreakableSpan[] {
   }));
 }
 
-/** A link, its text in group 1, in which Reading view shows a `#tag` as written, not as a tag. */
+/** A link, its text in group 1, in which Read view shows a `#tag` as written, not as a tag. */
 const LINK_TEXT_REGEX = new RegExp(
   String.raw`\[(${LINK_LABEL})\]${LINK_DESTINATION}`,
   'g'
@@ -386,9 +386,9 @@ function findLinkSpans(
 }
 
 /**
- * Every span whose text Reading view shows as written, never as syntax, ascending: inline code, which shows its code, autolinks, which show their address, and wikilinks and embeds. A backslash inside any of them is literal.
+ * Every span whose text Read view shows as written, never as syntax, ascending: inline code, which shows its code, autolinks, which show their address, and wikilinks and embeds. A backslash inside any of them is literal.
  *
- * Where spans overlap, the one that starts first wins, as in Reading view: `` `[[a` b]] `` is code, `` [[a`b]] c` `` a wikilink. Emphasis takes part too: a code span, wikilink, autolink, Markdown link or image that an emphasis opened before it closes inside is broken, so `*x [[b|c*]] y*` shows `x [[b|c]] y*` and `*x [a*](u) y*` shows `x [a](u) y*` (`dropSpansBrokenByEmphasis`). A broken autolink or link leaves its opening `<` or `[` as a one-character span, which no pattern reads. Each kind is found on its own, so a backtick inside a wikilink or autolink still pairs with a later one, and the code span that pairing makes is dropped whole, its closing backtick shown as text, even where emphasis then breaks the wikilink; rare enough not to model.
+ * Where spans overlap, the one that starts first wins, as in Read view: `` `[[a` b]] `` is code, `` [[a`b]] c` `` a wikilink. Emphasis takes part too: a code span, wikilink, autolink, Markdown link or image that an emphasis opened before it closes inside is broken, so `*x [[b|c*]] y*` shows `x [[b|c]] y*` and `*x [a*](u) y*` shows `x [a](u) y*` (`dropSpansBrokenByEmphasis`). A broken autolink or link leaves its opening `<` or `[` as a one-character span, which no pattern reads. Each kind is found on its own, so a backtick inside a wikilink or autolink still pairs with a later one, and the code span that pairing makes is dropped whole, its closing backtick shown as text, even where emphasis then breaks the wikilink; rare enough not to model.
  */
 function findLiteralSpans(text: string): LiteralSpan[] {
   const code: BreakableSpan[] = findInlineCodeSpans(text).map((span) => ({
@@ -441,7 +441,7 @@ function keepFirstStarting<S extends TextRange>(spans: S[]): S[] {
   return kept;
 }
 
-/** Named character references Reading view decodes: the HTML syntax characters and the typographic ones notes use. Any other name stays as written. */
+/** Named character references Read view decodes: the HTML syntax characters and the typographic ones notes use. Any other name stays as written. */
 const NAMED_ENTITIES = new Map<string, string>([
   ['amp', '&'],
   ['lt', '<'],
@@ -471,7 +471,7 @@ const NAMED_ENTITIES = new Map<string, string>([
   ['sect', '§'],
 ]);
 
-/** A character reference: group 1 holds a decimal code point, group 2 a hexadecimal one, group 3 a name. Legacy references without the `;`, which Reading view also decodes, stay as written. */
+/** A character reference: group 1 holds a decimal code point, group 2 a hexadecimal one, group 3 a name. Legacy references without the `;`, which Read view also decodes, stay as written. */
 const ENTITY_SOURCE = String.raw`&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,31}));`;
 const ENTITY_REGEX = new RegExp(ENTITY_SOURCE, 'g');
 
@@ -564,7 +564,7 @@ const BLOCK_ID_REGEX = /(^|[ \t])\^[a-zA-Z0-9-]+$/gm;
 const HARD_BREAK_REGEX = /\\$/gm;
 
 /**
- * `text` without the block IDs Reading view hides, those that end a paragraph, and without the backslash of each hard line break, which Reading view shows as the break alone.
+ * `text` without the block IDs Read view hides, those that end a paragraph, and without the backslash of each hard line break, which Read view shows as the break alone.
  *
  * An ID mid-paragraph shows as text, and so does one alone on the note's first line, which has no block before it to name. A backslash where the paragraph ends shows as written.
  */
@@ -636,7 +636,7 @@ const QUOTE_AFTER_LIST_MARKERS_REGEX = new RegExp(
   'gm'
 );
 
-/** Elements Reading view draws something for with no text inside them: a picture, a rule, a player, a frame, a canvas, which takes up its box though blank, or a form control. An `<audio>` draws a player only with `controls`, so `SELF_DRAWN_NAME` reads it apart; a `<datalist>` draws nothing. */
+/** Elements Read view draws something for with no text inside them: a picture, a rule, a player, a frame, a canvas, which takes up its box though blank, or a form control. An `<audio>` draws a player only with `controls`, so `SELF_DRAWN_NAME` reads it apart; a `<datalist>` draws nothing. */
 const SELF_DRAWN_ELEMENTS =
   'img|hr|video|iframe|canvas|input|select|button|meter|progress';
 

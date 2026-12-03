@@ -99,7 +99,7 @@ const WIKILINK_PATH_PATTERN = new RegExp(
 /**
  * A wikilink's file path from its link text between the brackets: the text before any `|` alias, read by `readWikilinkTarget`, then before any `#` fragment, trimmed. So `x.png\|100` names `x.png`, while `x.png\#h` names `x.png\`, which resolves to no file, as in Reading view.
  *
- * Native Cards keeps the backslash in an image property's `[[x.png\|100]]` and draws no cover; the card follows Obsidian's metadata cache, Properties panel and Reading view, which all link `x.png`, so its image agrees with its own property row.
+ * Native Cards keeps the backslash in an image property's `[[x.png\|100]]` and draws no cover; the card follows Obsidian's metadata cache, Properties panel and Read view, which all link `x.png`, so its image agrees with its own property row.
  */
 export function readWikilinkPath(linkText: string): string {
   return readWikilinkTarget(linkText.split('|')[0]).split('#')[0].trim();

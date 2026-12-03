@@ -3941,7 +3941,7 @@ export class SharedCardRenderer {
       animationDuration: animDurationFor(context, slideCoverEl),
     });
 
-    // Reset to slide 1 when view becomes visible (reading/editing views are separate DOMs)
+    // Reset to slide 1 when view becomes visible (Read and Edit views are separate DOMs)
     observeVisibilityReset(slideCoverEl, reset);
     signal.addEventListener(
       'abort',

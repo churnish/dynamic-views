@@ -49,7 +49,7 @@ describe('dropSpansBrokenByEmphasis', () => {
     expect(keptTexts(text, [spanOf(text, '[[b|c**]]')])).toEqual([]);
   });
 
-  // Reading view (Obsidian 1.16.0): `*x <http://a/c*> [[b|c*]] y` shows italic `x <http://a/c`, then `> c* y`
+  // Read view (Obsidian 1.16.0): `*x <http://a/c*> [[b|c*]] y` shows italic `x <http://a/c`, then `> c* y`
   it('should break an autolink, the emphasis then closed before a later span', () => {
     const text = '*x <http://a/c*> [[b|c*]] y';
     expect(
@@ -66,7 +66,7 @@ describe('dropSpansBrokenByEmphasis', () => {
     ).toEqual([]);
   });
 
-  // Reading view (Obsidian 1.16.0): `*x [a `b*` c](u) y*` shows italic ``x [a `b``, then `` ` c](u) y* ``
+  // Read view (Obsidian 1.16.0): `*x [a `b*` c](u) y*` shows italic ``x [a `b``, then `` ` c](u) y* ``
   it('should break a link and the code span in its text holding the closer', () => {
     const text = '*x [a `b*` c](u) y*';
     expect(
@@ -81,7 +81,7 @@ describe('dropSpansBrokenByEmphasis', () => {
     ).toEqual(['`c`']);
   });
 
-  // Reading view (Obsidian 1.16.0): `[a *b `c*` d](u) e*` links `a b `c` d`, its emphasis breaking the code span
+  // Read view (Obsidian 1.16.0): `[a *b `c*` d](u) e*` links `a b `c` d`, its emphasis breaking the code span
   it('should read emphasis inside an intact link’s text there, breaking a span nested in it', () => {
     const text = '[a *b `c*` d](u) e*';
     expect(

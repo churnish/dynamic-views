@@ -185,7 +185,7 @@ describe('link-parser', () => {
       expect(firstLink(text)).toMatchObject({ url, caption });
     });
 
-    // As Reading view shows them in the text and in the Properties panel (Obsidian 1.16.0): a heading or block path joined by ` > `, each part trimmed and an empty one dropped
+    // As Read view shows them in the text and in the Properties panel (Obsidian 1.16.0): a heading or block path joined by ` > `, each part trimmed and an empty one dropped
     it.each([
       ['[[x.jpg#h]]', 'x.jpg#h', 'x.jpg > h'],
       ['[[note#a#b]]', 'note#a#b', 'note > a > b'],

@@ -87,7 +87,7 @@ export function readWikilinkTarget(target: string): string {
   return target.endsWith('\\') ? target.slice(0, -1) : target;
 }
 
-/** A wikilink's target as Reading view shows it with no alias, in the text and in the Properties panel alike (Obsidian 1.16.0): the parts of a heading or block path trimmed and joined by ` > `, so `[[a#b#^c]]` shows `a > b > ^c`, and an empty part dropped, so `[[#h]]` shows `h`. */
+/** A wikilink's target as Read view shows it with no alias, in the text and in the Properties panel alike (Obsidian 1.16.0): the parts of a heading or block path trimmed and joined by ` > `, so `[[a#b#^c]]` shows `a > b > ^c`, and an empty part dropped, so `[[#h]]` shows `h`. */
 export function showWikilinkTarget(target: string): string {
   return target
     .split('#')

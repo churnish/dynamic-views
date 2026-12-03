@@ -34,8 +34,8 @@ describe('isEditableKeyTarget', () => {
     expect(isEditableKeyTarget(island.createSpan())).toBe(false);
   });
 
-  it('is false for a card of a base shown in Live Preview, a widget inside the editor', () => {
-    // The chain measured in Live Preview: card → … → .bases-embed → .cm-embed-block[contenteditable=false] → .cm-content[contenteditable=true] → … → .cm-editor
+  it('is false for a card of a base shown in Edit view, a widget inside the editor', () => {
+    // The chain measured in Edit view: card → … → .bases-embed → .cm-embed-block[contenteditable=false] → .cm-content[contenteditable=true] → … → .cm-editor
     const card = document
       .createElement('div')
       .createDiv('cm-editor')
@@ -76,7 +76,7 @@ describe('isInEditableRegion', () => {
     expect(isInEditableRegion(document.createElement('input'))).toBe(false);
   });
 
-  it("is false for a field in a base's toolbar inside a Live Preview note", () => {
+  it("is false for a field in a base's toolbar inside a note in Edit view", () => {
     const search = document
       .createElement('div')
       .createDiv({ cls: 'cm-content', attr: { contenteditable: 'true' } })
