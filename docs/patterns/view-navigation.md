@@ -2,7 +2,7 @@
 title: View navigation
 description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, probe preconditions (mount state, popout realms, which window makes a request and which CDP target holds it, which leaves a click opened, the current build, preload probes, computed colors and shadows mid-transition, image fixtures, pending external pictures), probe recipes (phone emulation, base creation, vault read attribution, card drops, stripped cards, memory), and which interactions synthetic events cannot drive.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 # View navigation
 
@@ -196,7 +196,7 @@ These classes are applied by the full screen backends during bar hide/show trans
 | Class | Element | When applied | Platform |
 |---|---|---|---|
 | `dynamic-views-tap-shield` | `.view-header` | At the hide's settle, removed on show | Android only |
-| `dynamic-views-navbar-animated` | `.mobile-navbar` | At mount, removed at unmount | Android only |
+| `dynamic-views-navbar-animated` | `.mobile-navbar` | At mount, removed with the document's last mounted view: the navbar is shared by every view | Android only |
 | `dynamic-views-navbar-hidden` | `.mobile-navbar` | In the hide frame, removed by `clearNavbarHidden()` | Android only |
 
 ## Embed wrappers

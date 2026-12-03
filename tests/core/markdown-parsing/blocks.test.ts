@@ -2,10 +2,11 @@ import {
   confinesInlineSpanToLine,
   findHiddenBlocks,
   isInlineSpanStopLine,
+  isParagraphContinued,
   type HiddenBlocks,
 } from '../../../src/core/markdown-parsing/blocks';
 
-type RangeKind = Exclude<keyof HiddenBlocks, 'fenced'> | 'fenced';
+type RangeKind = keyof HiddenBlocks;
 
 /** The source text of each range of one kind, so a fixture reads as what it hides. */
 function hidden(content: string, kind: RangeKind = 'all'): string[] {
@@ -158,6 +159,42 @@ describe('findHiddenBlocks', () => {
 
     it('should close the list at a fall in depth', () => {
       expect(hidden('> - item\n\n    code', 'indented')).toEqual(['    code']);
+    });
+  });
+
+  // A non-marker line back at a parent item's indent belongs to that item, so a block it opens ends only with the parent
+  describe('block at a parent item indent', () => {
+    it('should keep a blank line inside a fence opened after a nested item', () => {
+      expect(
+        hidden(
+          '1. Install deps\n   - note: needs node 20\n   ```bash\n   npm install\n\n   npm run build\n   ```\n2. Next\n\nAFTER',
+          'fenced'
+        )
+      ).toEqual(['   ```bash\n   npm install\n\n   npm run build\n   ```\n']);
+    });
+
+    it('should keep marker-like body lines inside the fence', () => {
+      expect(
+        hidden(
+          '- a\n  - b\n  ```yaml\n  - key: value\n  - other: thing\n  ```\n- next\n\nAFTER',
+          'fenced'
+        )
+      ).toEqual(['  ```yaml\n  - key: value\n  - other: thing\n  ```\n']);
+    });
+
+    it('should tie a fence after parent text to the parent item', () => {
+      expect(
+        hidden(
+          '- a\n  - b\n\n  parent text\n\n  ```js\n  const x = 1;\n\n  const y = 2;\n  ```\n- next',
+          'fenced'
+        )
+      ).toEqual(['  ```js\n  const x = 1;\n\n  const y = 2;\n  ```\n']);
+    });
+
+    it('should keep the list open for a quote at the parent item offset after a blank line', () => {
+      expect(
+        hidden('- a\n  - b\n\n  > quote\n\n    X\n\nAFTER', 'indented')
+      ).toEqual([]);
     });
   });
 
@@ -350,8 +387,21 @@ describe('findHiddenBlocks', () => {
       ]);
     });
 
-    it('should not open after a tab-only line', () => {
+    it('should not open after a tab-only line that continues a paragraph', () => {
       expect(hidden('para\n\t\n    X', 'indented')).toEqual([]);
+    });
+
+    it('should open after a tab-only line where no paragraph is open', () => {
+      expect(hidden('para\n\n\t\n    X\n\nAFTER', 'indented')).toEqual([
+        '    X\n',
+      ]);
+      expect(hidden('\t\n    X\nAFTER', 'indented')).toEqual(['    X\n']);
+    });
+
+    it('should end at a change of quote depth', () => {
+      expect(hidden('    code\n>     x\nafter', 'indented')).toEqual([
+        '    code\n',
+      ]);
     });
 
     it('should continue through blank lines and exclude trailing ones', () => {
@@ -441,12 +491,146 @@ describe('findHiddenBlocks', () => {
     });
   });
 
+  // Nothing inside `<pre>`, `<script>`, `<style>` or `<textarea>` is Markdown, and the block runs to the first line holding any of their closing tags
+  describe('raw HTML blocks', () => {
+    it('should open nothing inside the block', () => {
+      const input =
+        '<pre><code>```js\ncode\n```</code></pre>\n\nProse after the example.';
+      expect(hidden(input, 'html')).toEqual([
+        '<pre><code>```js\ncode\n```</code></pre>',
+      ]);
+      expect(hidden(input, 'fenced')).toEqual([]);
+      expect(hidden('<style>\n%%\n</style>\n\nAFTER', 'comments')).toEqual([]);
+    });
+
+    it('should run across blank lines to the closing tag', () => {
+      expect(
+        hidden('<pre>\n```\n\nstill pre\n</pre> tail\n\nAFTER', 'html')
+      ).toEqual(['<pre>\n```\n\nstill pre\n</pre>']);
+    });
+
+    it('should close at any of the four closing tags, in any case', () => {
+      expect(hidden('<script>\n```\n</textarea>\nAFTER', 'html')).toEqual([
+        '<script>\n```\n</textarea>',
+      ]);
+      expect(hidden('<PRE>\n```\n</Pre> tail\n\nAFTER', 'html')).toEqual([
+        '<PRE>\n```\n</Pre>',
+      ]);
+    });
+
+    it('should close on its own line', () => {
+      expect(hidden('<pre>x</pre> tail\n```\ncode\n```', 'html')).toEqual([
+        '<pre>x</pre>',
+      ]);
+    });
+
+    it('should interrupt a paragraph', () => {
+      expect(hidden('para\n<pre>\n```\n</pre>\nAFTER', 'html')).toEqual([
+        '<pre>\n```\n</pre>',
+      ]);
+    });
+
+    it('should not open on a longer tag name', () => {
+      expect(hidden('<prefix>\n```\ncode', 'html')).toEqual([]);
+    });
+
+    // Obsidian holds a block opened on a lazy line of a list item to that line, so the fence after it opens
+    it('should hold a block on a lazy list line to that line', () => {
+      const input = '- item\n<pre>\n```\n</pre>\n\n    X\nAFTER';
+      expect(hidden(input, 'html')).toEqual(['<pre>\n']);
+      expect(hidden(input, 'fenced')).toEqual(['```\n</pre>\n\n    X\nAFTER']);
+    });
+
+    it('should hide a processing instruction, declaration or CDATA section through its closer', () => {
+      expect(hidden('para\n<?php\n```\n?> tail\n\nAFTER', 'html')).toEqual([
+        '<?php\n```\n?>',
+      ]);
+      expect(hidden('<!X y\n```\nz> tail\n\nAFTER', 'html')).toEqual([
+        '<!X y\n```\nz>',
+      ]);
+      expect(hidden('<![CDATA[ a\n```\nb ]]> tail', 'html')).toEqual([
+        '<![CDATA[ a\n```\nb ]]>',
+      ]);
+      expect(hidden('<? a\n\nb ?> c', 'html')).toEqual(['<? a\n\nb ?>']);
+      expect(hidden('a\n<!DOCTYPE html> tail\nb', 'html')).toEqual([
+        '<!DOCTYPE html>',
+      ]);
+    });
+
+    it('should not open a declaration without a letter after `<!`', () => {
+      expect(hidden('a\n<!1>\nb', 'html')).toEqual([]);
+    });
+  });
+
+  // A block-level tag or a lone tag opens a block Reading view shows as raw text, parsing no Markdown inside it, until a line of spaces
+  describe('shown raw HTML blocks', () => {
+    it('should open nothing inside the block', () => {
+      const input = '<div>\n```\n</div>\n\nAFTER';
+      expect(hidden(input, 'shownHtml')).toEqual(['<div>\n```\n</div>\n']);
+      expect(hidden(input, 'fenced')).toEqual([]);
+      expect(hidden('<div>\n%%\nx\n\nAFTER', 'comments')).toEqual([]);
+    });
+
+    it('should leave the block out of `all`', () => {
+      expect(findHiddenBlocks('<div>\nx\n</div>').all).toEqual([]);
+    });
+
+    it('should run through a tab-only line', () => {
+      expect(hidden('<div>\nx\t\n\t\n```\n\nAFTER', 'shownHtml')).toEqual([
+        '<div>\nx\t\n\t\n```\n',
+      ]);
+    });
+
+    it('should interrupt a paragraph at a block-level tag, opening or closing', () => {
+      expect(hidden('para\n<div>\n```\n\nAFTER', 'fenced')).toEqual([]);
+      expect(hidden('para\n</pre>\n```\n\nAFTER', 'fenced')).toEqual([]);
+      expect(hidden('para\n<meta>\n```\n\nAFTER', 'fenced')).toEqual([]);
+    });
+
+    it('should not interrupt a paragraph at a lone tag', () => {
+      expect(hidden('para\n<span>\n```\nAFTER', 'fenced')).toEqual([
+        '```\nAFTER',
+      ]);
+      expect(hidden('para\n</script>\n```\nAFTER', 'fenced')).toEqual([
+        '```\nAFTER',
+      ]);
+    });
+
+    it('should open a lone tag where no paragraph is open', () => {
+      expect(hidden('<span>\n```\n\nAFTER', 'shownHtml')).toEqual([
+        '<span>\n```\n',
+      ]);
+      expect(hidden('</script>\n```\n\nAFTER', 'shownHtml')).toEqual([
+        '</script>\n```\n',
+      ]);
+      expect(hidden('- <span>\n  ```\n\nAFTER', 'shownHtml')).toEqual([
+        '<span>\n  ```\n',
+      ]);
+      expect(
+        hidden('<custom-tag a="1" b=\'2\' c=3 d>\n```\n\nAFTER', 'shownHtml')
+      ).toHaveLength(1);
+    });
+
+    it('should not read a tag with text after it as a lone tag', () => {
+      expect(hidden('<span>x</span>\n```\nAFTER', 'fenced')).toEqual([
+        '```\nAFTER',
+      ]);
+    });
+
+    it('should end a quoted block at a lower-depth block-level tag, while a lone tag is lazy content', () => {
+      expect(hidden('> ```\n> code\n<div>\nAFTER', 'fenced')).toEqual([
+        '> ```\n> code\n',
+      ]);
+      expect(hidden('> ```\n> code\n<span>\nAFTER', 'fenced')).toEqual([
+        '> ```\n> code\n<span>\nAFTER',
+      ]);
+    });
+  });
+
   it('should order `all` by start across kinds', () => {
-    expect(hidden('    code\n\n```\nf\n```\n\n$$\nm\n$$')).toEqual([
-      '    code\n',
-      '```\nf\n```\n',
-      '$$\nm\n$$',
-    ]);
+    expect(
+      hidden('    code\n\n```\nf\n```\n\n<pre>\np\n</pre>\n\n$$\nm\n$$')
+    ).toEqual(['    code\n', '```\nf\n```\n', '<pre>\np\n</pre>', '$$\nm\n$$']);
   });
 
   describe('cardlink content', () => {
@@ -510,6 +694,11 @@ describe('inline span line tests', () => {
     ['--', 0],
     ['<div>', 0],
     ['</details>', 0],
+    ['<meta>', 0],
+    ['</pre>', 0],
+    ['<?php', 0],
+    ['<!DOCTYPE html>', 0],
+    ['<![CDATA[', 0],
   ] as const)('should stop a search at %j from depth %i', (line, depth) => {
     expect(isInlineSpanStopLine(line, depth)).toBe(true);
   });
@@ -518,6 +707,9 @@ describe('inline span line tests', () => {
     ['\t', 0],
     ['text', 0],
     ['<span>y</span>', 0],
+    ['<span>', 0],
+    ['</script>', 0],
+    ['<search>', 0],
     ['<b>bold</b>', 0],
     ['<https://x.com>', 0],
     ['```js`', 0],
@@ -529,6 +721,45 @@ describe('inline span line tests', () => {
       expect(isInlineSpanStopLine(line, depth)).toBe(false);
     }
   );
+
+  describe('isParagraphContinued', () => {
+    /** Whether the paragraph holding the first line of `text` goes on past it. */
+    function firstLineContinues(text: string): boolean {
+      const newline = text.indexOf('\n');
+      return isParagraphContinued(
+        text,
+        0,
+        newline === -1 ? text.length : newline
+      );
+    }
+
+    it.each([
+      'a\nb',
+      '> a\nb',
+      '> a\n> b',
+      '- a\n  b',
+      'a\n\tb',
+      'a\n    b',
+      'a\r\nb',
+    ])('should continue the first line of %j', (text) => {
+      expect(firstLineContinues(text)).toBe(true);
+    });
+
+    it.each([
+      'a',
+      'a\n',
+      'a\n\nb',
+      'a\n- b',
+      'a\n> b',
+      'a\n# H',
+      '# H\nb',
+      '---\nb',
+      '\nb',
+      'a\n<div>',
+    ])('should end the paragraph at the first line of %j', (text) => {
+      expect(firstLineContinues(text)).toBe(false);
+    });
+  });
 
   it('should confine a span opened on a heading or callout title line', () => {
     expect(confinesInlineSpanToLine('# H $x')).toBe(true);

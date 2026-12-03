@@ -1,5 +1,7 @@
 /**
- * Block-level regions of Markdown source that Obsidian's Reading view does not show as prose: fenced code, indented code, block math (`$$`) and block comments (`%%`, `<!--`).
+ * Block-level regions of Markdown source that Obsidian's Reading view does not show as prose: fenced code, indented code, block math (`$$`), block comments (`%%`, `<!--`) and the raw HTML blocks whose text it hides, opened by `<pre>`, `<script>`, `<style>`, `<textarea>`, a processing instruction (`<?`), a declaration (`<!` and a letter) or a CDATA section.
+ *
+ * The scan also finds the raw HTML blocks Reading view shows as text, opened by a block-level tag or a lone tag: no Markdown inside one is parsed, so no block opens inside it, though it hides nothing itself.
  *
  * One forward pass over the lines, aware of quotes, lists and comments, finds each region and where an unclosed one ends: with its quote or list item, else at the end of the note. The rules follow Obsidian's Reading view as observed at runtime (Obsidian 1.16.0), with these accepted differences:
  * - Lines indented 4 or more columns after an unclosed block ends at a lower quote depth, after a one-line comment with text after its closer, or right after a table row show as text, where Obsidian shows code.
@@ -12,6 +14,9 @@
  * - An unclosed math opener followed only by whitespace at its item's content offset at the end of content stays text, where Obsidian renders math.
  * - Inside a list, an unclosed `<!--` ends with its list item, where Obsidian hides the rest of the note.
  * - The text after a block comment's closer is never read as a new block opener here.
+ * - A line starting with `>` inside a shown HTML block is read as a quote, so a `>` line holding nothing else ends the block.
+ *
+ * This module is also the home of the comment delimiters and of the line tests the inline span scans share (`isInlineSpanStopLine`, `confinesInlineSpanToLine`, `findInlineSearchEnd`): they need the block-level line rules here, and keeping them here means `opaque-scan.ts` and `inline-math.ts` never import each other.
  */
 
 /** A half-open span of the source: `start` inclusive, `end` exclusive. */
@@ -33,28 +38,25 @@ export interface HiddenBlocks {
   indented: TextRange[];
   math: TextRange[];
   comments: TextRange[];
-  /** Every range of the four, ordered by `start`, for callers that cut them */
+  /** Raw HTML blocks whose text Reading view hides: it parses no Markdown inside one, and shows a `<pre>`'s text only as a code block and the text of the others not at all */
+  html: TextRange[];
+  /** Raw HTML blocks Reading view shows as text with no Markdown parsed, each ending at a blank line; not hidden, so not in `all` */
+  shownHtml: TextRange[];
+  /** Every range of the five hidden kinds, ordered by `start`, for callers that cut them */
   all: TextRange[];
 }
 
 /**
- * Comment delimiters whose contents Obsidian hides in Reading view.
+ * Comment delimiters whose contents Obsidian hides in Reading view, read by both the block scan here and the inline comment scan in `opaque-scan.ts`.
  *
  * Observed in Reading view: embeds inside either form render nothing, an unclosed block comment hides content to the end of its quote or list item, else to the end of the note, and a delimiter inside code is literal text.
  */
 export const COMMENT_DELIMITERS = [
-  { open: '%%', close: '%%' },
-  { open: '<!--', close: '-->' },
+  { form: 'percent', open: '%%', close: '%%' },
+  { form: 'html', open: '<!--', close: '-->' },
 ] as const;
 
-/**
- * Match inline code: `` `...` ``, capturing the span's literal text.
- *
- * Deliberately line-bounded, which is stricter than Obsidian. A real code span does cross a soft line break — `` `a\nb` `` renders as one `<code>` element — but it cannot cross a *block* boundary, and modeling where blocks begin is a far larger job than this buys. Line-bounded fails safe: the worst case is a multi-line span whose backticks stay visible, whereas allowing line breaks lets one unpaired backtick swallow the headings, lists, and tables after it.
- *
- * Module-level to avoid recreation on each call, and shared so the extractor, the preview stripper and the inline math cut classify inline code identically.
- */
-export const INLINE_CODE_REGEX = /`([^`\n]+)`/g;
+export type CommentDelimiter = (typeof COMMENT_DELIMITERS)[number];
 
 const HEADING_REGEX = /^#{1,6}(?:[ \t]|$)/;
 const THEMATIC_BREAK_REGEX = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
@@ -65,13 +67,33 @@ const MATH_OPENER_REGEX = /^\${2,}/;
 const MATH_CLOSER_REGEX = /(\$+)[ \t]*$/;
 const SETEXT_UNDERLINE_REGEX = /^(?:=+|-+)[ \t]*$/;
 const CALLOUT_TITLE_REGEX = /^\[![\w-]+\]/;
+const WHITESPACE_ONLY_REGEX = /^[ \t]*$/;
 
-/** HTML block starts that end a paragraph: a block-level tag name, opening or closing. Inline tags such as `span` or `img` continue it. */
-const HTML_BLOCK_REGEX =
-  /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?=[\s/>]|$)/i;
+/** Raw HTML block starts whose text Reading view hides, each with the closer that ends the block, whatever lines come between. Any of the four end tags closes a `<pre>`, `<script>`, `<style>` or `<textarea>` block, whichever tag opened it. */
+const HIDDEN_HTML_BLOCKS: readonly { open: RegExp; close: RegExp }[] = [
+  {
+    open: /^<(?:pre|script|style|textarea)(?=[ \t>]|$)/i,
+    close: /<\/(?:pre|script|style|textarea)>/i,
+  },
+  { open: /^<\?/, close: /\?>/ },
+  { open: /^<!\[CDATA\[/, close: /\]\]>/ },
+  { open: /^<![a-zA-Z]/, close: />/ },
+];
+
+/** A shown HTML block start that ends a paragraph: a block-level tag name, opening or closing. Inline tags such as `span` or `img` continue it, and a `<pre>` opener is a hidden block, matched first. */
+const BLOCK_TAG_REGEX =
+  /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|pre|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t]|\/?>|$)/i;
+
+/** One attribute of an HTML open tag: a name, and optionally `=` and an unquoted, single-quoted or double-quoted value. */
+const HTML_ATTRIBUTE = String.raw`[ \t]+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^\s"'=<>\x60]+|'[^']*'|"[^"]*"))?`;
+
+/** A shown HTML block start that cannot interrupt a paragraph: one complete open or end tag of any name, with nothing after it on the line. */
+const LONE_TAG_REGEX = new RegExp(
+  String.raw`^(?:<[a-zA-Z][a-zA-Z0-9-]*(?:${HTML_ATTRIBUTE})*[ \t]*\/?>|<\/[a-zA-Z][a-zA-Z0-9-]*[ \t]*>)[ \t]*$`
+);
 
 /** A line's text without the trailing `\r` of a CRLF ending. */
-function withoutCarriageReturn(line: string): string {
+export function withoutCarriageReturn(line: string): string {
   return line.endsWith('\r') ? line.slice(0, -1) : line;
 }
 
@@ -98,7 +120,14 @@ export function readQuotePrefix(
   return { depth, end };
 }
 
-/** The leading spaces and tabs from `from`: the column reached (a tab advances to the next multiple of 4) and the index after them. */
+/** The column after `char` at `column`: a space advances one, a tab to the next multiple of 4; -1 for any other character. */
+function nextColumn(char: string | undefined, column: number): number {
+  if (char === ' ') return column + 1;
+  if (char === '\t') return column + 4 - (column % 4);
+  return -1;
+}
+
+/** The leading spaces and tabs from `from`: the column reached and the index after them. */
 export function measureIndent(
   text: string,
   from: number,
@@ -107,9 +136,9 @@ export function measureIndent(
   let column = startColumn;
   let end = from;
   for (; end < text.length; end++) {
-    if (text[end] === ' ') column++;
-    else if (text[end] === '\t') column += 4 - (column % 4);
-    else break;
+    const next = nextColumn(text[end], column);
+    if (next === -1) break;
+    column = next;
   }
   return { column, end };
 }
@@ -150,7 +179,7 @@ export function readListMarker(text: string, from: number): ListMarker | null {
 /**
  * Whether a line ends the paragraph an inline span opened in at quote depth `depth`, so the span's closer search stops before it.
  *
- * Stops: a blank line (only spaces after the quote prefix: a tab-only line continues the paragraph), a line of another depth, a list marker at any indent (the inline scans keep no list state), and a heading, fence, thematic break, setext underline or block-level HTML tag at up to 3 columns.
+ * Stops: a blank line (only spaces after the quote prefix: a tab-only line continues the paragraph), a line of another depth, a list marker at any indent (the inline scans keep no list state), and a heading, fence, thematic break, setext underline or raw HTML block start other than a lone tag at up to 3 columns.
  */
 export function isInlineSpanStopLine(line: string, depth: number): boolean {
   const text = withoutCarriageReturn(line);
@@ -165,8 +194,45 @@ export function isInlineSpanStopLine(line: string, depth: number): boolean {
     HEADING_REGEX.test(body) ||
     THEMATIC_BREAK_REGEX.test(body) ||
     SETEXT_UNDERLINE_REGEX.test(body) ||
-    HTML_BLOCK_REGEX.test(body) ||
+    BLOCK_TAG_REGEX.test(body) ||
+    HIDDEN_HTML_BLOCKS.some(({ open }) => open.test(body)) ||
     isFenceOpener(body)
+  );
+}
+
+/** Whether a line holds paragraph text: something after its quote prefix and indentation, and not a heading or thematic break. */
+export function holdsParagraphText(line: string): boolean {
+  const text = withoutCarriageReturn(line);
+  const lead = measureIndent(text, readQuotePrefix(text).end);
+  const body = text.slice(lead.end);
+  return (
+    body !== '' &&
+    !(
+      lead.column <= 3 &&
+      (HEADING_REGEX.test(body) || THEMATIC_BREAK_REGEX.test(body))
+    )
+  );
+}
+
+/** Whether a line continues a paragraph open at quote depth `depth`: it neither ends the paragraph (`isInlineSpanStopLine`) at its own depth nor opens a deeper quote, so a lower-depth line of text continues it lazily. */
+export function continuesParagraph(line: string, depth: number): boolean {
+  const lineDepth = readQuotePrefix(withoutCarriageReturn(line)).depth;
+  return lineDepth <= depth && !isInlineSpanStopLine(line, lineDepth);
+}
+
+/** Whether the paragraph holding the line `[lineStart, lineEnd)` of `text` goes on past it, so the line's end is not the paragraph's end. */
+export function isParagraphContinued(
+  text: string,
+  lineStart: number,
+  lineEnd: number
+): boolean {
+  if (lineEnd >= text.length) return false;
+  const line = text.slice(lineStart, lineEnd);
+  if (!holdsParagraphText(line)) return false;
+  const nextNewline = text.indexOf('\n', lineEnd + 1);
+  return continuesParagraph(
+    text.slice(lineEnd + 1, nextNewline === -1 ? text.length : nextNewline),
+    readQuotePrefix(line).depth
   );
 }
 
@@ -207,23 +273,30 @@ export function findInlineSearchEnd(
   return limit;
 }
 
+/** Whether a fence opener match is refused: a backtick fence's info string may not hold a backtick. */
+function isRefusedFence(fence: RegExpExecArray): boolean {
+  return fence[1][0] === '`' && fence[2].includes('`');
+}
+
 /** Whether text opens a fenced code block: 3 or more backticks or tildes, and for backticks an info string without one. */
 function isFenceOpener(body: string): boolean {
   const fence = FENCE_OPENER_REGEX.exec(body);
-  return fence !== null && !(fence[1][0] === '`' && fence[2].includes('`'));
+  return fence !== null && !isRefusedFence(fence);
 }
 
 type BlockOpener =
   | { kind: 'fence'; char: string; runLength: number; isCardlink: boolean }
   | { kind: 'math'; runLength: number }
-  | { kind: 'comment'; close: '%%' | '-->' };
+  | { kind: 'comment'; delimiter: CommentDelimiter }
+  | { kind: 'html'; close: RegExp }
+  | { kind: 'shownHtml'; interruptsParagraph: boolean };
 
 /** The block that text starting at `at` opens, if any. Indentation limits are the caller's to apply. */
 function readBlockOpener(text: string, at: number): BlockOpener | null {
   const rest = text.slice(at);
   const fence = FENCE_OPENER_REGEX.exec(rest);
   if (fence) {
-    if (fence[1][0] === '`' && fence[2].includes('`')) return null;
+    if (isRefusedFence(fence)) return null;
     const language = fence[2].trim().split(/\s+/)[0].toLowerCase();
     return {
       kind: 'fence',
@@ -239,11 +312,30 @@ function readBlockOpener(text: string, at: number): BlockOpener | null {
       ? null
       : { kind: 'math', runLength: math[0].length };
   }
-  // A `%` later on the line makes `%%` an inline comment instead
-  if (rest.startsWith('%%')) {
-    return rest.includes('%', 2) ? null : { kind: 'comment', close: '%%' };
+  for (const delimiter of COMMENT_DELIMITERS) {
+    if (!rest.startsWith(delimiter.open)) continue;
+    // A `%` later on the line makes `%%` an inline comment instead
+    if (
+      delimiter.form === 'percent' &&
+      rest.includes('%', delimiter.open.length)
+    ) {
+      return null;
+    }
+    return { kind: 'comment', delimiter };
   }
-  return rest.startsWith('<!--') ? { kind: 'comment', close: '-->' } : null;
+  const hidden = HIDDEN_HTML_BLOCKS.find(({ open }) => open.test(rest));
+  if (hidden) return { kind: 'html', close: hidden.close };
+  if (BLOCK_TAG_REGEX.test(rest)) {
+    return { kind: 'shownHtml', interruptsParagraph: true };
+  }
+  return LONE_TAG_REGEX.test(rest)
+    ? { kind: 'shownHtml', interruptsParagraph: false }
+    : null;
+}
+
+/** Whether an opener may start a block in place of a paragraph's next line: every one but a lone HTML tag. */
+function interruptsParagraph(opener: BlockOpener): boolean {
+  return opener.kind !== 'shownHtml' || opener.interruptsParagraph;
 }
 
 interface ListItem {
@@ -256,6 +348,12 @@ interface ListState {
   depth: number;
   /** Open items, outermost first; never empty */
   items: readonly ListItem[];
+}
+
+interface IndentedCode {
+  start: number;
+  end: number;
+  depth: number;
 }
 
 interface ScanLine {
@@ -284,7 +382,7 @@ interface LineShape {
 interface PreviousLine {
   blank: boolean;
   containerBlank: boolean;
-  /** Start of content, a blank line, a heading, a thematic break, or the closing line of a block with nothing after its closer */
+  /** Start of content, a blank line, a tab-only line after a line that allows it, a heading, a thematic break, or the closing line of a block with nothing after its closer */
   allowsIndentedCode: boolean;
 }
 
@@ -300,12 +398,29 @@ const TEXT_LINE: PreviousLine = {
   allowsIndentedCode: false,
 };
 
+/** The state a line leaves for the next. */
+function lineState(
+  shape: LineShape,
+  allowsIndentedCode: boolean
+): PreviousLine {
+  return {
+    blank: shape.blank,
+    containerBlank: shape.containerBlank,
+    allowsIndentedCode,
+  };
+}
+
+/** The state a block's closing line leaves: indented code may follow only when nothing but whitespace follows the closer. */
+function afterCloser(rest: string): PreviousLine {
+  return { ...TEXT_LINE, allowsIndentedCode: WHITESPACE_ONLY_REGEX.test(rest) };
+}
+
 interface OpenBlock {
   opener: BlockOpener;
   start: number;
   depth: number;
   lineIndex: number;
-  /** The list and its innermost item when the block opened inside one */
+  /** The list and the item the block sits in when the block opened inside one */
   list: ListState | null;
   item: ListItem | null;
   /** Columns of the opener's indentation, removed from each cardlink body line */
@@ -334,10 +449,18 @@ function innermostItem(list: ListState): ListItem {
   return list.items[list.items.length - 1];
 }
 
+/** The open item a line indented `column` columns sits in: the innermost whose content offset the column reaches, else the outermost. */
+function itemAtColumn(list: ListState, column: number): ListItem {
+  for (let index = list.items.length - 1; index > 0; index--) {
+    if (list.items[index].contentOffset <= column) return list.items[index];
+  }
+  return list.items[0];
+}
+
 /**
  * A line's quote depth, indentation and blankness.
  *
- * Inside a list, a `>` the plain prefix read skips (past 3 spaces or after a tab) still opens a quote in the item when it sits at or past the item's content offset or continues a paragraph.
+ * Inside a list, a `>` the plain prefix read skips (past 3 spaces or after a tab) still opens a quote in an item when it sits at or past that item's content offset or continues a paragraph.
  */
 function readLineShape(
   text: string,
@@ -354,7 +477,8 @@ function readLineShape(
       quoteIndent = gap.column;
     } else if (
       text[gap.end] === '>' &&
-      (gap.column >= innermostItem(list).contentOffset || !previousBlank)
+      // At any open item's content offset the quote sits inside that item
+      (gap.column >= list.items[0].contentOffset || !previousBlank)
     ) {
       quoteIndent = gap.column;
       const afterMarker = gap.end + (text[gap.end + 1] === ' ' ? 2 : 1);
@@ -394,8 +518,8 @@ function readListClose(
 ): ListClose {
   if (shape.depth < list.depth) return 'closed';
   if (shape.depth > list.depth) {
-    return previous.blank &&
-      shape.quoteIndent < innermostItem(list).contentOffset
+    // A quote after a blank line stays in the list when it sits at any open item's content offset
+    return previous.blank && shape.quoteIndent < list.items[0].contentOffset
       ? 'closed'
       : 'stays';
   }
@@ -406,7 +530,7 @@ function readListClose(
   // A one-line `%% c %%` is no opener, and `<!--` never closes a list
   const opener = readBlockOpener(text, shape.bodyStart);
   return opener?.kind === 'fence' ||
-    (opener?.kind === 'comment' && opener.close === '%%')
+    (opener?.kind === 'comment' && opener.delimiter.form === 'percent')
     ? 'closedByOpener'
     : 'stays';
 }
@@ -429,16 +553,30 @@ function withItem(
   return { depth, items: [...list.items.slice(0, kept), item] };
 }
 
-/** Whether a lower-depth line ends a block opened inside a quote. Any other lower-depth line is lazy content of the block. */
+/** The list without the nested items a line indented `column` columns after a blank line ends: those whose content offset it does not reach. The outermost stays, since the list-close rules decide whether the list ends. */
+function closeItemsPast(list: ListState, column: number): ListState {
+  let kept = list.items.length;
+  while (kept > 1 && column < list.items[kept - 1].contentOffset) kept--;
+  return kept === list.items.length
+    ? list
+    : { depth: list.depth, items: list.items.slice(0, kept) };
+}
+
+/** The column that decides which item a line sits in: the first `>` of a quote opened in the list, else the line's own indentation. */
+function columnInList(shape: LineShape, list: ListState): number {
+  return shape.depth > list.depth ? shape.quoteIndent : shape.indent;
+}
+
+/** Whether a lower-depth line ends a block opened inside a quote. Any other lower-depth line, a lone HTML tag included, is lazy content of the block. */
 function endsQuote(
   shape: LineShape,
   marker: ListMarker | null,
   text: string
 ): boolean {
   if (shape.containerBlank || shape.indent >= 4 || marker) return true;
-  return (
-    isHeadingOrBreak(shape) || readBlockOpener(text, shape.bodyStart) !== null
-  );
+  if (isHeadingOrBreak(shape)) return true;
+  const opener = readBlockOpener(text, shape.bodyStart);
+  return opener !== null && interruptsParagraph(opener);
 }
 
 /**
@@ -454,18 +592,19 @@ function endsOpenBlock(
   previous: PreviousLine
 ): boolean {
   if (shape.depth < block.depth && endsQuote(shape, marker, text)) return true;
+  // Only a line of spaces ends a shown HTML block: a tab-only line is part of it
+  if (
+    block.opener.kind === 'shownHtml' &&
+    shape.depth === block.depth &&
+    shape.blank
+  ) {
+    return true;
+  }
   const { list, item } = block;
   if (!list || !item) return false;
   if (shape.depth === list.depth) {
     // A marker at or past the item's content offset is nested and stays inside
     if (marker && marker.indent < item.contentOffset) return true;
-    if (
-      !shape.containerBlank &&
-      shape.indent === 0 &&
-      previous.containerBlank
-    ) {
-      return true;
-    }
     if (
       !shape.blank &&
       !marker &&
@@ -475,19 +614,26 @@ function endsOpenBlock(
       return true;
     }
   }
+  // A line that closes the list ends the item too: a fall in quote depth, text at rel indent 0 after a blank line, a heading or break, or a fence or `%%` opener
   return readListClose(list, shape, marker, text, previous) !== 'stays';
 }
 
-/** Where the line closes the block, as an index past the closer, or -1. A fence or math closer takes its line's newline with it. */
+/** Where the line closes the block, as an index past the closer, or -1. A fence or math closer takes its line's newline with it, and a shown HTML block has no closer: only `endsOpenBlock` ends it. */
 function findCloseEnd(
   block: OpenBlock,
   line: ScanLine,
   shape: LineShape
 ): number {
   const { opener } = block;
+  if (opener.kind === 'shownHtml') return -1;
   if (opener.kind === 'comment') {
-    const at = line.text.indexOf(opener.close);
-    return at === -1 ? -1 : line.start + at + opener.close.length;
+    const { close } = opener.delimiter;
+    const at = line.text.indexOf(close);
+    return at === -1 ? -1 : line.start + at + close.length;
+  }
+  if (opener.kind === 'html') {
+    const closer = opener.close.exec(line.text);
+    return closer ? line.start + closer.index + closer[0].length : -1;
   }
   if (shape.depth !== block.depth) return -1;
   if (opener.kind === 'math') {
@@ -497,9 +643,54 @@ function findCloseEnd(
   if (shape.indent > 3 && !block.list) return -1;
   let run = 0;
   while (shape.body[run] === opener.char) run++;
-  return run >= opener.runLength && /^[ \t]*$/.test(shape.body.slice(run))
+  return run >= opener.runLength &&
+    WHITESPACE_ONLY_REGEX.test(shape.body.slice(run))
     ? line.next
     : -1;
+}
+
+/** Where a comment or hidden raw HTML block closes on its opener's own line, as an index into the line past the closer, or -1. A `%%` opener never does: a later `%` makes it inline. */
+function findSameLineClose(
+  opener: BlockOpener,
+  text: string,
+  openerAt: number
+): number {
+  if (opener.kind === 'html') {
+    const closer = opener.close.exec(text.slice(openerAt));
+    return closer ? openerAt + closer.index + closer[0].length : -1;
+  }
+  if (opener.kind !== 'comment' || opener.delimiter.form !== 'html') return -1;
+  const { close } = opener.delimiter;
+  // The search starts two characters in, so `<!-->` and `<!--->` close on their own line
+  const at = text.indexOf(close, openerAt + 2);
+  return at === -1 ? -1 : at + close.length;
+}
+
+/** Whether a line continues indented code, extending the code past it when it holds text. */
+function extendIndentedCode(
+  code: IndentedCode,
+  shape: LineShape,
+  line: ScanLine
+): boolean {
+  if (shape.depth !== code.depth) return false;
+  if (shape.containerBlank) return true;
+  if (shape.indent < 4) return false;
+  code.end = line.next;
+  return true;
+}
+
+/** Whether an HTML block opener continues a list item's paragraph below the innermost item's content offset, where Reading view holds the block to its own line. */
+function isLazyListLine(
+  list: ListState | null,
+  shape: LineShape,
+  previous: PreviousLine
+): boolean {
+  return (
+    list !== null &&
+    shape.depth === list.depth &&
+    !previous.containerBlank &&
+    shape.indent < innermostItem(list).contentOffset
+  );
 }
 
 /**
@@ -539,13 +730,8 @@ function readCardlinkBodyLine(
   let column = 0;
   let index = prefixEnd;
   while (index < text.length) {
-    const next =
-      text[index] === ' '
-        ? column + 1
-        : text[index] === '\t'
-          ? column + 4 - (column % 4)
-          : Infinity;
-    if (next > block.indentColumns) break;
+    const next = nextColumn(text[index], column);
+    if (next === -1 || next > block.indentColumns) break;
     column = next;
     index++;
   }
@@ -553,28 +739,45 @@ function readCardlinkBodyLine(
 }
 
 /**
- * Find every fenced code block, indented code block, block math and block comment in `content`.
+ * Find every fenced code block, indented code block, block math, block comment and raw HTML block in `content`.
  *
- * A range starts at its opener's line start, or for an opener after a list marker at the opener text, so the marker stays. A fence or math range runs through its closer's newline, a comment range through its closer, and an unclosed block to where it ends.
+ * A range starts at its opener's line start, or for an opener after a list marker at the opener text, so the marker stays. A fence or math range runs through its closer's newline, a comment or hidden raw HTML range through its closer, and an unclosed block, or a shown HTML block, to where it ends.
  */
 export function findHiddenBlocks(content: string): HiddenBlocks {
   const fenced: FencedCodeBlock[] = [];
   const indented: TextRange[] = [];
   const math: TextRange[] = [];
   const comments: TextRange[] = [];
+  const html: TextRange[] = [];
+  const shownHtml: TextRange[] = [];
 
-  const finish = (block: OpenBlock, end: number) => {
-    const range = { start: block.start, end };
-    if (block.opener.kind === 'fence') {
-      fenced.push({
-        ...range,
-        isCardlink: block.opener.isCardlink,
-        content: block.cardlinkBody?.map((line) => `${line}\n`).join('') ?? '',
-      });
-    } else if (block.opener.kind === 'math') {
-      math.push(range);
-    } else {
-      comments.push(range);
+  const finish = (
+    opener: BlockOpener,
+    start: number,
+    end: number,
+    cardlinkBody: string[] | null = null
+  ) => {
+    const range = { start, end };
+    switch (opener.kind) {
+      case 'fence':
+        fenced.push({
+          ...range,
+          isCardlink: opener.isCardlink,
+          content: cardlinkBody?.map((line) => `${line}\n`).join('') ?? '',
+        });
+        break;
+      case 'math':
+        math.push(range);
+        break;
+      case 'comment':
+        comments.push(range);
+        break;
+      case 'html':
+        html.push(range);
+        break;
+      case 'shownHtml':
+        shownHtml.push(range);
+        break;
     }
   };
 
@@ -582,73 +785,69 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
   let list: ListState | null = null;
   let previous = START_OF_CONTENT;
   let open: OpenBlock | null = null;
-  let code: { start: number; end: number; depth: number } | null = null;
+  let code: IndentedCode | null = null;
 
   // One pass past the last line, so an unclosed block meets the end of content the same way it meets a line that ends it
   for (let index = 0; index <= lines.length; index++) {
     const line = index < lines.length ? lines[index] : null;
     const shape = line ? readLineShape(line.text, list, previous.blank) : null;
-    const marker =
-      line && shape ? readListMarker(line.text, shape.prefixEnd) : null;
+    // Read only on the paths that use it: a block opened outside a list ends only at a lower quote depth, and continuing indented code reads none
+    let marker: ListMarker | null | undefined;
 
     if (open) {
+      if (line && shape && (open.list || shape.depth < open.depth)) {
+        marker = readListMarker(line.text, shape.prefixEnd);
+      }
       const ended =
         !line ||
         !shape ||
-        endsOpenBlock(open, shape, marker, line.text, previous);
+        endsOpenBlock(open, shape, marker ?? null, line.text, previous);
       if (ended) {
         if (
           open.opener.kind === 'math' &&
-          isTextMathOpener(open, shape, marker)
+          isTextMathOpener(open, shape, marker ?? null)
         ) {
-          // Read the opener line again as text; the lines between are all empty, so this re-reads only a few
-          index = open.lineIndex;
+          // Treat the opener line as text and read the lines after it again; they are all empty, so this re-reads only a few
+          index = open.lineIndex; // the loop's index++ resumes after the opener
           previous = TEXT_LINE;
           open = null;
           continue;
         }
-        finish(open, line ? line.start : content.length);
+        finish(
+          open.opener,
+          open.start,
+          line ? line.start : content.length,
+          open.cardlinkBody
+        );
         open = null;
       } else if (line && shape) {
         const closeEnd = findCloseEnd(open, line, shape);
         if (closeEnd !== -1) {
-          finish(open, closeEnd);
-          const after = line.text.slice(closeEnd - line.start);
-          previous = {
-            ...TEXT_LINE,
-            allowsIndentedCode: /^[ \t]*$/.test(after),
-          };
+          finish(open.opener, open.start, closeEnd, open.cardlinkBody);
+          previous = afterCloser(line.text.slice(closeEnd - line.start));
           open = null;
           continue;
         }
         open.linesAfterOpener++;
         if (!shape.containerBlank) open.hasContentLine = true;
         open.cardlinkBody?.push(readCardlinkBodyLine(line.text, shape, open));
-        previous = {
-          blank: shape.blank,
-          containerBlank: shape.containerBlank,
-          allowsIndentedCode: false,
-        };
+        previous = lineState(shape, false);
         continue;
       }
     }
     if (!line || !shape) break;
 
     if (code) {
-      if (
-        shape.depth === code.depth &&
-        (shape.containerBlank || shape.indent >= 4)
-      ) {
-        if (!shape.containerBlank) code.end = line.next;
-        previous = {
-          ...TEXT_LINE,
-          blank: shape.blank,
-          containerBlank: shape.containerBlank,
-        };
+      if (extendIndentedCode(code, shape, line)) {
+        previous = lineState(shape, false);
         continue;
       }
       indented.push({ start: code.start, end: code.end });
       code = null;
+    }
+
+    if (marker === undefined) {
+      marker = readListMarker(line.text, shape.prefixEnd);
     }
 
     // A line's effect on the list applies before any block it opens is classed as inside one
@@ -659,7 +858,16 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
     // With no list open, a marker must sit within 3 columns
     const lineMarker =
       marker && (nextList || marker.indent <= 3) ? marker : null;
-    if (lineMarker) nextList = withItem(nextList, shape.depth, lineMarker);
+    if (lineMarker) {
+      nextList = withItem(nextList, shape.depth, lineMarker);
+    } else if (
+      nextList &&
+      shape.depth === nextList.depth &&
+      !shape.containerBlank &&
+      previous.containerBlank
+    ) {
+      nextList = closeItemsPast(nextList, shape.indent);
+    }
     list = nextList;
 
     // While a list is open, a block opener may sit at any indent
@@ -668,21 +876,32 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
       : shape.indent <= 3 || list || close === 'closedByOpener'
         ? shape.bodyStart
         : -1;
-    const opener =
+    const candidate =
       openerAt === -1 ? null : readBlockOpener(line.text, openerAt);
+    // A lone HTML tag opens a block only where no paragraph is open
+    const opener =
+      candidate &&
+      (interruptsParagraph(candidate) ||
+        lineMarker !== null ||
+        previous.allowsIndentedCode)
+        ? candidate
+        : null;
     if (opener) {
       const start = line.start + (lineMarker ? openerAt : 0);
-      if (opener.kind === 'comment' && opener.close === '-->') {
-        // The search starts two characters in, so `<!-->` and `<!--->` close on their own line
-        const closeAt = line.text.indexOf('-->', openerAt + 2);
-        if (closeAt !== -1) {
-          comments.push({ start, end: line.start + closeAt + 3 });
-          previous = {
-            ...TEXT_LINE,
-            allowsIndentedCode: /^[ \t]*$/.test(line.text.slice(closeAt + 3)),
-          };
-          continue;
-        }
+      const closeAt = findSameLineClose(opener, line.text, openerAt);
+      if (closeAt !== -1) {
+        finish(opener, start, line.start + closeAt);
+        previous = afterCloser(line.text.slice(closeAt));
+        continue;
+      }
+      if (
+        (opener.kind === 'html' || opener.kind === 'shownHtml') &&
+        !lineMarker &&
+        isLazyListLine(list, shape, previous)
+      ) {
+        finish(opener, start, line.next);
+        previous = TEXT_LINE;
+        continue;
       }
       open = {
         opener,
@@ -690,7 +909,12 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
         depth: shape.depth,
         lineIndex: index,
         list,
-        item: list ? innermostItem(list) : null,
+        // A block on a marker line sits in that line's item, any other in the item its indentation reaches
+        item: list
+          ? lineMarker
+            ? innermostItem(list)
+            : itemAtColumn(list, columnInList(shape, list))
+          : null,
         indentColumns: lineMarker ? lineMarker.contentOffset : shape.indent,
         linesAfterOpener: 0,
         hasContentLine: false,
@@ -711,16 +935,24 @@ export function findHiddenBlocks(content: string): HiddenBlocks {
       continue;
     }
 
-    previous = {
-      blank: shape.blank,
-      containerBlank: shape.containerBlank,
-      allowsIndentedCode: shape.blank || isHeadingOrBreak(shape),
-    };
+    // A tab-only line keeps the permission the line before it gave: it continues an open paragraph, so it grants none of its own, but it does not take one away
+    previous = lineState(
+      shape,
+      shape.blank ||
+        (shape.containerBlank && previous.allowsIndentedCode) ||
+        isHeadingOrBreak(shape)
+    );
   }
   if (code) indented.push({ start: code.start, end: code.end });
 
-  const all: TextRange[] = [...fenced, ...indented, ...math, ...comments]
+  const all: TextRange[] = [
+    ...fenced,
+    ...indented,
+    ...math,
+    ...comments,
+    ...html,
+  ]
     .map(({ start, end }) => ({ start, end }))
     .sort((a, b) => a.start - b.start);
-  return { fenced, indented, math, comments, all };
+  return { fenced, indented, math, comments, html, shownHtml, all };
 }

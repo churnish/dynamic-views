@@ -20,7 +20,7 @@ describe('image-extraction', () => {
 
     beforeEach(() => {
       mockApp = new App();
-      mockFile = { path: 'note.md' } as TFile;
+      mockFile = { path: 'note.md', extension: 'md' } as TFile;
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue('');
     });
 
@@ -65,6 +65,17 @@ image: https://example.com/cover.png
     });
 
     describe('code syntax exclusions', () => {
+      // Every link resolves to an image of its own, so an embed wrongly kept fills a slot instead of landing in `unresolvedLinkPaths` or deduplicating into another
+      beforeEach(() => {
+        mockApp.metadataCache.getFirstLinkpathDest = vi.fn((path: string) => ({
+          extension: 'jpg',
+          path,
+        })) as any;
+        mockApp.vault.getResourcePath = vi.fn(
+          (file: TFile) => `app://local/${file.path}`
+        );
+      });
+
       it('should skip embeds in inline code (single backticks)', async () => {
         mockApp.vault.cachedRead = vi
           .fn()
@@ -199,8 +210,7 @@ image: https://example.com/cover.png
       });
 
       it('should only extract non-code-wrapped image from mixed content', async () => {
-        const mockImageFile = { extension: 'jpg' } as TFile;
-        // Note: indented code requires preceding blank line per CommonMark
+        // Each indented embed follows a blank line: indented code cannot interrupt a paragraph
         mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`
 \`![[image_1.jpg]]\`
 
@@ -218,23 +228,15 @@ image: https://example.com/cover.png
 
 ![[image_87.jpg]]
         `);
-        mockApp.metadataCache.getFirstLinkpathDest = vi
-          .fn()
-          .mockReturnValue(mockImageFile);
-        mockApp.vault.getResourcePath = vi
-          .fn()
-          .mockReturnValue('app://local/image_87.jpg');
 
         const result = await extractUrls(mockFile, mockApp);
 
-        expect(result).toHaveLength(1);
-        expect(result).toContain('app://local/image_87.jpg');
+        expect(result).toEqual(['app://local/image_87.jpg']);
       });
 
       it('should NOT skip indented embed without preceding blank line', async () => {
         const mockImageFile = { extension: 'jpg' } as TFile;
-        // Per CommonMark, indented code requires preceding blank line
-        // This embed is just indented text, not code
+        // Indented code cannot interrupt a paragraph, so this embed is indented paragraph text
         mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`Some text
     ![[image.jpg]]`);
         mockApp.metadataCache.getFirstLinkpathDest = vi
@@ -250,7 +252,7 @@ image: https://example.com/cover.png
       });
 
       it('should skip indented embed WITH preceding blank line', async () => {
-        // With blank line before, this IS indented code per CommonMark
+        // After a blank line the paragraph has ended, so this is indented code
         mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`Some text
 
     ![[image.jpg]]`);
@@ -261,7 +263,6 @@ image: https://example.com/cover.png
       });
 
       it('should handle nested fenced blocks (4 backticks containing 3)', async () => {
-        const mockImageFile = { extension: 'jpg' } as TFile;
         mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`
 \`\`\`\`
 \`\`\`
@@ -271,22 +272,15 @@ image: https://example.com/cover.png
 
 ![[valid.jpg]]
         `);
-        mockApp.metadataCache.getFirstLinkpathDest = vi
-          .fn()
-          .mockReturnValue(mockImageFile);
-        mockApp.vault.getResourcePath = vi
-          .fn()
-          .mockReturnValue('app://local/valid.jpg');
 
         const result = await extractUrls(mockFile, mockApp);
 
         // Only valid.jpg should be extracted, nested.jpg is inside outer block
-        expect(result).toHaveLength(1);
-        expect(result).toContain('app://local/valid.jpg');
+        expect(result).toEqual(['app://local/valid.jpg']);
       });
 
       it('should skip embeds in fenced block with complex info string', async () => {
-        // Per CommonMark, info strings can contain any characters
+        // An info string may hold any characters except, for a backtick fence, a backtick
         mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`
 \`\`\`python {.class title="example"}
 ![[image.jpg]]
@@ -528,7 +522,8 @@ description: a <!-- b
         );
       });
 
-      it('should skip cardlink blocks inside a comment', async () => {
+      // The block scan opens no fence inside a block comment, so the cardlink's image is never read
+      it('should open no cardlink block inside a block comment', async () => {
         mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`%%
 \`\`\`cardlink
 url: https://example.com
@@ -913,6 +908,242 @@ image: https://example.com/cover.png
         'Assets/missing.png',
         'missing two.png',
       ]);
+    });
+
+    describe('size cap and frontmatter', () => {
+      beforeEach(() => {
+        mockApp.metadataCache.getFirstLinkpathDest = vi.fn((path: string) => ({
+          extension: 'png',
+          path,
+        })) as any;
+        mockApp.vault.getResourcePath = vi.fn(
+          (file: TFile) => `app://local/${file.path}`
+        );
+      });
+
+      it('reads no embed past the 100 KB cap', async () => {
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue('padding line\n'.repeat(9000) + '![[late.png]]\n');
+
+        const { urls, unresolvedLinkPaths } = await extractImageEmbeds(
+          mockFile,
+          mockApp
+        );
+
+        expect(urls).toEqual([]);
+        expect(unresolvedLinkPaths).toEqual([]);
+      });
+
+      // Stripped before the cap, as the text preview does, so a frontmatter block longer than the cap is still closed and never read as body
+      it('counts the cap from the end of the frontmatter', async () => {
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue(
+            '---\nbanner: "![[hero.png]]"\n' +
+              'key: value\n'.repeat(10_000) +
+              '---\n![[body.png]]'
+          );
+
+        expect(await extractUrls(mockFile, mockApp)).toEqual([
+          'app://local/body.png',
+        ]);
+      });
+    });
+
+    describe('cardlink image field', () => {
+      it('drops the quotes around the value', async () => {
+        mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`\`\`\`cardlink
+url: https://example.com
+image: "https://example.com/c.png"
+\`\`\``);
+
+        expect(await extractUrls(mockFile, mockApp)).toEqual([
+          'https://example.com/c.png',
+        ]);
+      });
+
+      it('reads an empty field as no image, not the next line', async () => {
+        mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`\`\`\`cardlink
+url: https://example.com
+image:
+favicon: https://example.com/f.ico
+\`\`\``);
+
+        const { urls, unresolvedLinkPaths } = await extractImageEmbeds(
+          mockFile,
+          mockApp
+        );
+
+        expect(urls).toEqual([]);
+        expect(unresolvedLinkPaths).toEqual([]);
+      });
+    });
+
+    it('reads a Markdown destination as property links do: title, angle brackets, then encoding', async () => {
+      const getDest = vi.fn().mockReturnValue(null);
+      mockApp.metadataCache.getFirstLinkpathDest = getDest;
+      mockApp.vault.cachedRead = vi
+        .fn()
+        .mockResolvedValue("![](<my%20pic.png> 'Title')");
+
+      await extractUrls(mockFile, mockApp);
+
+      expect(getDest).toHaveBeenCalledWith('my pic.png', 'note.md');
+    });
+
+    // An embed whose link text ends in `#invert` is drawn inverted in a dark color scheme, so its URL carries the marker the stylesheet matches
+    describe('#invert embeds', () => {
+      const MARKED = 'app://local/a.png?1#dynamic-views-invert';
+      const PLAIN = 'app://local/a.png?1';
+      /** Link paths that name a file, and the file each names. */
+      const files: Record<string, string> = {
+        'a.png': 'a.png',
+        'Attachments/a.png': 'a.png',
+        'C# diagram.png': 'C# diagram.png',
+      };
+      let getDest: ReturnType<typeof vi.fn>;
+
+      beforeEach(() => {
+        getDest = vi.fn((path: string) =>
+          path in files
+            ? ({ extension: 'png', path: files[path] } as TFile)
+            : null
+        );
+        mockApp.metadataCache.getFirstLinkpathDest = getDest as any;
+        mockApp.vault.getResourcePath = vi.fn(
+          (file: TFile) => `app://local/${file.path}?1`
+        );
+      });
+
+      /** What extraction yields for a note holding `content`, beside the caller's own `seenUrls`. */
+      const extractFrom = (content: string, seenUrls?: string[]) => {
+        mockApp.vault.cachedRead = vi.fn().mockResolvedValue(content);
+        return extractImageEmbeds(
+          mockFile,
+          mockApp,
+          undefined,
+          undefined,
+          seenUrls
+        );
+      };
+
+      it('marks a wikilink embed ending in #invert', async () => {
+        expect((await extractFrom('![[a.png#invert]]')).urls).toEqual([MARKED]);
+      });
+
+      it.each([
+        '![[a.png#invert|100]]',
+        '![[a.png#x#invert]]',
+        '| ![[a.png#invert\\|100]] |',
+      ])(
+        'marks %s, whose link text before the pipe ends in #invert',
+        async (content) => {
+          expect((await extractFrom(content)).urls).toEqual([MARKED]);
+        }
+      );
+
+      it('resolves a sized embed in a table, whose escaped pipe leaves a backslash on the target', async () => {
+        expect((await extractFrom('| ![[a.png\\|100]] |')).urls).toEqual([
+          PLAIN,
+        ]);
+        expect(getDest).toHaveBeenCalledWith('a.png', 'note.md');
+      });
+
+      // Native inverts neither: the suffix sits after the pipe, or its case differs
+      it.each(['![[a.png|100#invert]]', '![[a.png#Invert]]'])(
+        'leaves %s unmarked',
+        async (content) => {
+          expect((await extractFrom(content)).urls).toEqual([PLAIN]);
+        }
+      );
+
+      it('resolves a Markdown embed without its #invert fragment, and marks it', async () => {
+        expect((await extractFrom('![](a.png#invert)')).urls).toEqual([MARKED]);
+        expect(getDest).toHaveBeenCalledWith('a.png', 'note.md');
+      });
+
+      it('resolves a Markdown embed with another fragment, unmarked', async () => {
+        expect((await extractFrom('![](a.png#page=2)')).urls).toEqual([PLAIN]);
+      });
+
+      // An encoded `#` is part of the file name, as native reads it
+      it('keeps an encoded #invert in the path, unmarked', async () => {
+        const { urls } = await extractFrom('![](a.png%23invert)');
+
+        expect(getDest).toHaveBeenCalledWith('a.png#invert', 'note.md');
+        expect(urls).toEqual([]);
+      });
+
+      it('decodes an encoded # in a file name', async () => {
+        await extractFrom('![](C%23%20diagram.png)');
+
+        expect(getDest).toHaveBeenCalledWith('C# diagram.png', 'note.md');
+      });
+
+      // Native does not invert an external image
+      it('leaves an external URL ending in #invert as written, unmarked', async () => {
+        expect(
+          (await extractFrom('![](https://x.com/a.png#invert)')).urls
+        ).toEqual(['https://x.com/a.png#invert']);
+      });
+
+      // One picture takes one slot, inverted or not; the first in document order decides which
+      it.each([
+        ['![[a.png]]\n![[a.png#invert]]', PLAIN],
+        ['![[a.png]]\n![](a.png#invert)', PLAIN],
+        ['![[a.png#invert]]\n![[a.png]]', MARKED],
+        ['![[a.png]]\n![[Attachments/a.png#invert]]', PLAIN],
+        ['![[Attachments/a.png#invert]]\n![[a.png]]', MARKED],
+      ])('gives %j one slot', async (content, url) => {
+        expect((await extractFrom(content)).urls).toEqual([url]);
+      });
+
+      it('skips an inverted embed repeating one of the caller’s own images', async () => {
+        const { urls, reserve } = await extractFrom('![[a.png#invert]]', [
+          PLAIN,
+        ]);
+
+        expect(urls).toEqual([]);
+        expect(reserve).toEqual([]);
+      });
+
+      it('reports an unresolved Markdown embed by its path without the fragment', async () => {
+        expect(
+          (await extractFrom('![](missing.png#invert)')).unresolvedLinkPaths
+        ).toEqual(['missing.png']);
+      });
+    });
+
+    describe('file types', () => {
+      // A PDF or video read as text costs a full read and decode for nothing
+      it.each(['pdf', 'mp4', 'zip'])('reads no .%s file', async (extension) => {
+        const file = { path: `doc.${extension}`, extension } as TFile;
+
+        expect(await extractImageEmbeds(file, mockApp)).toEqual({
+          urls: [],
+          reserve: [],
+          unresolvedLinkPaths: [],
+        });
+        expect(mockApp.vault.cachedRead).not.toHaveBeenCalled();
+      });
+
+      it('reads a canvas, whose text nodes hold Markdown', async () => {
+        mockApp.metadataCache.getFirstLinkpathDest = vi
+          .fn()
+          .mockReturnValue({ extension: 'png' });
+        mockApp.vault.getResourcePath = vi
+          .fn()
+          .mockReturnValue('app://local/a.png');
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue(
+            '{"nodes":[{"id":"1","type":"text","text":"![[a.png]]"}]}'
+          );
+        const file = { path: 'board.canvas', extension: 'canvas' } as TFile;
+
+        expect(await extractUrls(file, mockApp)).toEqual(['app://local/a.png']);
+      });
     });
   });
 });

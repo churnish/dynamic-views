@@ -2,7 +2,7 @@
 title: Image viewer
 description: Full screen image viewer architecture — why the card view stays rendered underneath, the gesture backend's modules and their routing by pointer type, the safe-area media box, keyboard handler map (hotkeys first), focus and Tab, history back, arrow and swipe navigation, touch gating, opening on a picture still downloading, the open/close animation, close-mid-gesture handling, the three-stage close, the session record and its one unwind, and invariants.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 # Image viewer
 
@@ -43,7 +43,7 @@ Two consequences worth stating outright:
 - **Verify native before claiming it.** Native's behavior is frequently not where you expect: the drag cursor comes from a body class added during the drag, not from a rule on the native image viewer's own elements; the titlebar name comes from `img.alt` for wikilink embeds rather than URL derivation; the close button's hover lightens via svg opacity while its color stays fixed. Claims about native behavior have been wrong on first inspection because only one likely place was checked. Measure it at runtime.
 - **Reproduce native's asymmetries too.** The close button is touch-sized and gets its background plate on `.is-phone` only, while its raised glass — blur, shadow and border — reaches tablets too under `.is-mobile.is-floating-nav`, and the titlebar reserves `--touch-size-m` of height across all of `.is-mobile` — so on tablets the titlebar reserves space the button never fills. That is native's inconsistency and it is mirrored deliberately. An earlier change extended the touch target to `.is-mobile` on accessibility grounds and was reverted under this principle.
 
-Genuine divergences are kept to a short, deliberate list, each noted where it appears below: the plugin's own settings toggles, which native has no equivalent for; the history-back entry pinning to the main window's stack rather than `activeWindow`, so this image viewer does not ignore back in a focused popout the way native's does; an animated close arriving mid-exit being ignored outright rather than fought; a hidden titlebar not being re-animated on close, where native pops every chrome element to full opacity first; and the chrome opening at once over a picture still downloading, where native shows nothing until the picture's `load`.
+Genuine divergences are kept to a short, deliberate list, each noted where it appears below: the plugin's own settings toggles, which native has no equivalent for; the history-back entry pinning to the main window's stack rather than `activeWindow`, so this image viewer does not ignore back in a focused popout the way native's does; an animated close arriving mid-exit being ignored outright rather than fought; a hidden titlebar not being re-animated on close, where native pops every chrome element to full opacity first; the chrome opening at once over a picture still downloading, where native shows nothing until the picture's `load`; and the clone inverting an `#invert` embed under a dark color scheme, where native's image viewer does not, so the clone matches the card it opens from (the marker rule in `styles/card/_image.scss`, see [image-loading.md](image-loading.md#processing-steps)).
 
 ## The single mount
 

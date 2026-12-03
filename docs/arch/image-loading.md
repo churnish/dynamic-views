@@ -2,7 +2,7 @@
 title: Image loading and caching pipeline
 description: Image URL resolution, two-tier dedup cache, YouTube thumbnails (the ladder's first rung, the missing-rung memo, the step-down past YouTube's stand-in, the per-rung time limit and the hidden-until-proven class), the reserve that refills a failed slot, broken URL tracking, the Icon property image's and property images' failure policy, aspect ratio caching, load handler wiring for both backends, pending external pictures (parked until proven, then the unpark pass), the downloads a view starts at open, and the release of a discarded card's downloads.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 # Image loading and caching pipeline
 
@@ -17,13 +17,15 @@ The image loading pipeline resolves property values and in-note embeds into rend
 | `src/core/content-loader.ts` | Async image/text loading through one cache path: caller cache, loads in flight, module results. |
 | `src/core/image-loader.ts`   | Image load/error handlers, aspect ratio caching, broken URL tracking, the park decision for an unproven external picture and its proof. |
 | `src/core/pending-picture.ts` | The imageless structure the failure path and parking share (`applyImagelessStructure()`), the per-document hidden holder, and the parked picture records. |
-| `src/core/image.ts`           | Image path processing, wikilink stripping, URL helpers (`isExternalUrl`, `isClearedImageSrc`, `toSerializedUrl`), and the inline image reference and its per-draw resolution (`toInlineImageReference`, `resolveInlineImageSrc`), shared by the Icon property's image and `image()` property values. |
+| `src/core/image.ts`           | Image path processing, wikilink stripping, URL helpers (`isExternalUrl`, `isClearedImageSrc`, `toSerializedUrl`), the `#invert` embed constants (`INVERT_EMBED_SUFFIX`, `INVERTED_IMAGE_URL_FRAGMENT`) and `stripInvertMarker()`, and the inline image reference and its per-draw resolution (`toInlineImageReference`, `resolveInlineImageSrc`), shared by the Icon property's image and `image()` property values. |
 | `src/core/visual-value.ts`    | `resolveVisualValue()`, the resolver the image property and the Icon property share: the value's Bases function decides first (`icon()`, `image()`, `html()`, a link), then a plain value tries color, icon, image reference and emoji or symbol text, and shows any other text unless it is a link or URL. |
-| `src/core/image-extraction.ts` | In-note embed extraction (`extractImageEmbeds()`).                                          |
+| `src/core/image-extraction.ts` | In-note embed extraction (`extractImageEmbeds()`), and which files can hold embeds at all (`canHoldImageEmbeds()`). |
 | `src/core/youtube-preview.ts` | YouTube video ID parsing, rung selection, ladder URLs (build, recognize, next rung), the stand-in check, the missing-rung memo, and the image viewer's thumbnail probes and their memo. |
 | `src/core/youtube-step-down.ts` | The step-down every element given a ladder URL carries, the per-rung time limit, and the hidden-until-proven class (`dynamic-views-rung-pending`). |
-| `src/core/markdown-parsing/blocks.ts` | Hidden block ranges (fenced and indented code, block math, block comments) and where an unclosed one ends, by quote and list item. |
-| `src/core/markdown-parsing/opaque-scan.ts` | Positions where Markdown syntax is literal — code, block math and comments — plus cardlink block bodies. |
+| `src/core/markdown-parsing/blocks.ts` | Hidden block ranges (fenced and indented code, block math, block comments, hidden raw HTML blocks), the raw HTML blocks shown as text, and where an unclosed one ends, by quote and list item. |
+| `src/core/markdown-parsing/inline-code.ts` | Inline code spans (`findInlineCodeSpans()`), read by the opaque scan, the inline math cut and the text preview stripper alike. |
+| `src/core/markdown-parsing/inline-syntax.ts` | Regex atoms for inline syntax (link labels and destinations, wikilinks, inline footnotes, HTML tags, autolinks) that the inline math cut and the text preview stripper share. |
+| `src/core/markdown-parsing/opaque-scan.ts` | Positions where Markdown syntax is literal — code, block math, raw HTML blocks and comments — plus cardlink block bodies, and the text with every hidden region cut out. |
 | `src/utils/image-release.ts`  | Strips `src`/`srcset` from a card's images as it unmounts, or after a grace delay once discarded. |
 | `src/bases/shared-renderer.ts` | Imperative image load handler setup.                                                         |
 
@@ -142,25 +144,29 @@ The first candidate decides for the whole list — a list led by a color, an ico
 
 **Self-image**: Image files (extension in `VALID_IMAGE_EXTENSIONS`, Obsidian's image formats plus `.ico`) use themselves as card image when no property images exist. Gated on `showFileImages !== 'never'` AND `imagePropertyValues.length === 0`. Synchronous (`getResourcePath`), bypasses in-flight dedup.
 
+**Files that hold no embeds**: a file that is neither Markdown nor a canvas, whose text nodes hold Markdown (`canHoldImageEmbeds()`), is never read: a PDF or video read as text costs a full read and decode for nothing. With no image property value it is answered empty at step 2, right after the self-image test, as a text preview answers a non-Markdown file; with property values they still resolve, and `extractImageEmbeds()` answers such a file empty without reading it.
+
 ## Embed extraction (`extractImageEmbeds()`)
 
 Parses file content to find image references not declared in properties.
 
 ### Processing steps
 
-1. Read file content via `vault.cachedRead()`, truncate at 100KB on line boundary
-2. Strip frontmatter (handles Unix `\n` and Windows `\r\n` line endings)
+1. Answer a file that cannot hold embeds (`canHoldImageEmbeds()`) empty, without reading it
+2. Read file content via `vault.cachedRead()`, strip frontmatter (handles Unix `\n` and Windows `\r\n` line endings), then truncate at 100KB on a line boundary: the text preview's order, so the cap counts body only and a frontmatter block longer than the cap is still closed
 3. Build an opaque scan of the content via `scanOpaque()` (see [Opaque regions](#opaque-regions))
-4. Extract three embed types sequentially (cardlink, wikilink, markdown), collect with document positions, then sort by position, so extraction order never decides image order
+4. Extract three embed types sequentially (cardlink, wikilink, markdown), collect with document positions, then sort by position, so extraction order never decides image order. A Markdown destination goes through `splitMarkdownDestination()` in `link-parser.ts`, which reads it as a property link's `normalizeMarkdownDestination()` does — title and angle brackets off, and a vault path's encoding decoded, a URL's never — and splits a vault path's fragment off first
 5. Sort by document position, deduplicate by path
-6. Resolve every embed to a URL — an internal path through the metadata cache, a YouTube video to its ladder's first rung — and deduplicate by resolved URL, against the caller's own property images too (`seenUrls`)
+6. Resolve every embed to a URL — an internal path through the metadata cache, a YouTube video to its ladder's first rung — and deduplicate by resolved URL, the invert marker ignored, against the caller's own property images too (`seenUrls`)
 7. Fill the first `maxImages` slots in document order; every image past them goes to the `reserve`, uncapped
+
+- **`#invert` embeds**: a wikilink whose link text before `|`, trimmed, ends in `#invert`, or a Markdown embed whose destination's fragment does, gets `INVERTED_IMAGE_URL_FRAGMENT` (`#dynamic-views-invert`) appended to its resource URL. A Markdown destination is split at its first literal `#` before decoding (`splitMarkdownDestination()`), so the fragment never reaches `getFirstLinkpathDest()` and an encoded `%23` stays in the file name. `styles/card/_image.scss` keys on the marker, inverting every img that draws the picture under a dark color scheme — card formats, multi-image frames and the image viewer clone — and the poster and backdrop overlay filters prepend the same value. External URLs, cardlink images and property images are never marked, as Obsidian inverts none of them.
 
 ### Reserve
 
 `ExtractedImageEmbeds.reserve` holds every image past the slots, so a slot whose picture fails at runtime takes the next picture the note holds. Extraction already reads every embed in the first 100,000 characters with no count cap; a 100KB link dump of 8,000 embeds resolves in 42ms on desktop (measured), and a typical note holds a handful.
 
-- **Deduplicated by URL**: two paths to one picture (`youtu.be/X` beside `watch?v=X`, `![[a.png]]` beside `![](a.png)`) take one slot, and an embed repeating a property image takes none, so the next picture takes the other slot instead of the renderer's own dedup showing one fewer. `resolveImageOutcome()` deduplicates the property images among themselves the same way.
+- **Deduplicated by URL**, the invert marker ignored: two paths to one picture (`youtu.be/X` beside `watch?v=X`, `![[a.png]]` beside `![](a.png)` or `![[a.png#invert]]`) take one slot, the first in document order deciding whether it is inverted, and an embed repeating a property image takes none, so the next picture takes the other slot instead of the renderer's own dedup showing one fewer. `resolveImageOutcome()` deduplicates the property images among themselves the same way.
 - **Unresolved links past the last slot are not reported**: an image created under such a name could only reach the reserve.
 - **The outcome's reserve** (`ImageOutcome.reserveImages`, null when empty): the property images past the cap first, then the embed reserve. With 10 or more property images under `'always'` extraction never runs, so the reserve holds property images only. It reaches the card as `CardData.reserveImageUrls`, set by `basesEntryToCardData()` and carried by every place that rebuilds `CardData` (`transformBasesEntries()`, both views' `updateCardsInPlace()`, the `mountVirtualItem()` back-fill and both views' `updatePropertyOrder()`).
 - **Not drawn**: neither the render hash nor `hasImageChanged()` reads it.
@@ -169,25 +175,28 @@ Parses file content to find image references not declared in properties.
 
 ### Opaque regions
 
-`src/core/markdown-parsing/opaque-scan.ts` answers a single question for both the extractor and the text preview stripper: does syntax at this position render at all? Regions where it does not are "opaque" — fenced code, indented code, block math, inline code, and comments (`%%` and `<!-- -->`, block and inline). Embeds inside one are skipped, because Obsidian renders nothing there.
+`src/core/markdown-parsing/opaque-scan.ts` answers a single question for both the extractor and the text preview stripper: does syntax at this position render at all? Regions where it does not are "opaque" — fenced code, indented code, block math, raw HTML blocks, inline code, and comments (`%%` and `<!-- -->`, block and inline). Embeds inside one are skipped, because Obsidian renders nothing there.
+
+- **Hidden raw HTML blocks** open at `<pre>`, `<script>`, `<style>` or `<textarea>` (to the line holding any of their closing tags), a processing instruction `<?` (to `?>`), a declaration `<!` and a letter (to `>`) or a CDATA section (to `]]>`). Reading view hides their text, so the text preview cuts them.
+- **Shown raw HTML blocks** open at a block-level tag such as `<div>`, or at a lone tag (`<span>`, `</script>`) where no paragraph is open, and end at a line of spaces. Reading view shows their text but parses no Markdown in it, so they are opaque without being cut: an embed there is skipped, and a `%%` there is literal text, while an HTML comment inside one is still cut.
 
 - **Block regions come from `findHiddenBlocks()` in `blocks.ts`**, which tracks quotes and list items: an unclosed fence or comment hides embeds to the end of its quote, list item or note.
+- **Inline code spans come from `findInlineCodeSpans()` in `inline-code.ts`**, the one reading of backtick runs the inline math cut and the text preview stripper share: a run closes only at a run of its own length, gives up one backtick at a time when none follows, and a backslash escapes an opener but not a closer.
 - **Accepted limitations**: inline math is not an opaque region for the extractor, so `a $$![[x.png]]$$ b` still yields the image; an embed after `-->` on its closing line is still extracted, though Obsidian shows that text raw.
 
 | Member | Used by | Purpose |
 | --- | --- | --- |
-| `isOpaque(position)` | `extractImageEmbeds()` | Skip a wikilink or Markdown embed found inside code, block math or a comment |
-| `cutBlocks()` | `stripMarkdownSyntax()` | Replace each hidden block with an empty line, so text on either side never joins |
-| `cutComments()` | `stripMarkdownSyntax()` | Drop comment spans before Markdown patterns run |
-| `cardlinkBlocks` | `extractImageEmbeds()` | Cardlink fence bodies to read `image:` from, minus any that are commented out |
+| `isOpaque(position)` | `extractImageEmbeds()` | Skip a wikilink or Markdown embed found inside code, block math, a raw HTML block or a comment |
+| `cutHidden()` | `stripMarkdownSyntax()` | Replace each hidden block with an empty line, so text on either side never joins, and drop each inline comment, before Markdown patterns run; a shown raw HTML block stays |
+| `cardlinkBlocks` | `extractImageEmbeds()` | Cardlink fence bodies to read `image:` from; the block scan opens none inside a block comment |
 
 Every pass is lazy and memoized — the scan runs per card, and most notes never need all of it.
 
 Three details are load-bearing:
 
-- **Cardlink fences are transparent to `isOpaque`, opaque to the comment scan.** The `image:` field is read from the block's own body by regex and never consults a position predicate, so transparency does not protect it — its only effect is that an `![[...]]` written in a cardlink body is extracted. The comment scan needs the opposite: a `%%` in a cardlink title or description is literal text, and reading it as an opener would start a comment that never closes and hide every image after it.
+- **Cardlink fences are transparent to `isOpaque` only.** The `image:` field is read from the block's own body by regex and never consults a position predicate, so transparency does not protect it — its only effect is that an `![[...]]` written in a cardlink body is extracted. The comment scan skips a cardlink fence as it skips every hidden block: a `%%` in a cardlink title or description is literal text, and reading it as an opener would start a comment that never closes and hide every image after it.
 - **Comments have a block form and an inline form.** A `<!--` at the start of a line's content, or a `%%` there with no `%` later on its line, opens a block comment from `blocks.ts`: it closes at the first later closer, or unclosed ends with its quote, list item or note. Any other opener is inline: an inline `%%` closes on its own line, an inline `<!--` within its paragraph, and one with no closer renders literally.
-- **`stripMarkdownSyntax()` cuts in a fixed order.** Hidden blocks go first, on the raw text, while `>` prefixes still mark quotes. Escapes then become placeholders, and inline comments are cut before code spans are set aside: openers respect inline code but closers do not, so the scan must see the real backticks. Cutting a comment that ends inside a span leaves that span's opening backtick unpaired and visible, which is what Obsidian shows too. Inline math is cut next, before the `>` prefixes are stripped, so a change of quote depth still ends a closer search.
+- **`stripMarkdownSyntax()` cuts in a fixed order.** Hidden blocks and inline comments go first, in one `cutHidden()` pass over the raw text — the scan the extractor reads, so the two consumers cannot disagree. The raw text keeps the `>` prefixes that mark quotes and the real backslashes and backticks the comment scan reads: an escaped opener is literal while a closer ignores escapes, and openers respect inline code while closers do not. Cutting a comment that ends inside a span leaves that span's opening backtick unpaired and visible, which is what Obsidian shows too. Escapes outside inline code and autolinks then become placeholders, so a backslash inside code stays literal; block IDs, hard-break backslashes and footnote and link reference definitions are cut while the `>` prefixes still mark quote depth; and inline math is cut next, before the `>` prefixes are stripped, so a change of quote depth still ends a closer search. The full order and the reason for each step are in the `stripMarkdownSyntax()` doc comment.
 
 ### Embed types
 
@@ -371,7 +380,7 @@ Native Cards view retries a failed cover only as a side effect of recycling its 
 | Aspect | Behavior |
 | --- | --- |
 | Storage | `app.saveLocalStorage()` / `app.loadLocalStorage()` under key `dynamic-views-aspect-ratios` (vault-namespaced by Obsidian) |
-| Key | Image src with its trailing pure-numeric mtime query stripped — vault resource URLs only. An external URL is never written or read, a `?<digits>` cache-buster included, and query-less srcs are not eligible |
+| Key | Image src with its trailing invert marker and pure-numeric mtime query stripped, so plain and inverted embeds of one file share an entry — vault resource URLs only. An external URL is never written or read, a `?<digits>` cache-buster included, and query-less srcs are not eligible |
 | Value | Aspect ratio rounded to 3 decimals |
 | Cap | 2000 entries; the serialized payload drops from the front (oldest first) |
 | Save | Trailing debounce of 2000 ms, so a burst of image loads produces one write. Only a changed ratio or a removed entry arms it: every load and remount re-measures a stored ratio, and an unchanged one only moves its key to the newest end of the recency order (`persistOrderDirty`). `flushAspectRatioPersistence()` on plugin unload writes a pending save, or a recency order that moved without one |
@@ -593,9 +602,9 @@ All reads come before all writes, with structure, clamp, clip and gradients in t
 3. Self-image short-circuits before property processing; `resolveVisualValue()` honors the value's function first, then tests a plain value for color, then icon, then image, then emoji or symbol text, then any text, and all of it precedes property images; property images checked before embed fallback
 4. Embeds appended after property images, never prepended (in `'always'` mode)
 5. YouTube URLs in properties skipped as non-images (thumbnails only extracted from embeds)
-6. Frontmatter stripped before embed parsing
+6. Frontmatter stripped before embed parsing, and before the size cap
 7. `aspectRatioSet` flag prevents aspect ratio updates during multi-image navigation after first successful load
-8. Embeds deduplicated by resolved URL, against the property images too -- no picture takes two slots, whichever paths or URL forms name it
+8. Embeds deduplicated by resolved URL with the invert marker ignored, against the property images too -- no picture takes two slots, whichever paths or URL forms name it, inverted or not
 9. `image-ready` class is the single source of truth for "image processing complete" -- both success and error paths set it. `image-has-pixels` is an earlier, partial signal from the first-rows watch (showing the picture and its ratio only) and never substitutes for it. A remount adds `image-ready` before any outcome arrives, so the load and error handlers key on the ratio (`image-ratio-known`) and on a measured load (`aspectRatioSet`) instead of on `image-ready` alone
 10. The broken URL set is never persisted, and no `brokenImageUrls` entry hides a picture past its card's next draw
 11. A card picture shows the moment its first rows or its load arrive, as Obsidian shows its own pictures: `image-has-pixels` and `image-ready` are added in the task that observes them, and no card picture's `img` transitions or animates its opacity -- not at load, not when it goes away, and not on a multi-image frame step, whose keyframes move only the transform. The image viewer's clone is not a card picture

@@ -580,6 +580,28 @@ describe('loadContentForEntries — property lists', () => {
     expect(lastTextPreviewEntries()[0].textPreviewData).toBe('Second wins');
   });
 
+  it.each([{ blank: '   ' }, { blank: [''] }, { blank: [] }])(
+    'moves past a blank text preview value ($blank) to the next property',
+    async ({ blank }) => {
+      vi.mocked(getBasesPropertyValue).mockReset();
+      vi.mocked(getBasesPropertyValue).mockImplementation(
+        (_app, _entry, name) =>
+          name === 'note.blurb' ? { data: blank } : { data: 'Second wins' }
+      );
+
+      await loadContentForEntries(
+        [makeLoaderEntry()],
+        makeLoaderSettings({ textPreviewProperty: 'note.blurb, note.summary' }),
+        makeLoaderApp('note.md'),
+        new WeakMap(),
+        new WeakMap(),
+        1
+      );
+
+      expect(lastTextPreviewEntries()[0].textPreviewData).toBe('Second wins');
+    }
+  );
+
   // The List separator property rows print, so a list reads the same in the text preview as in a row
   it.each([
     { listSeparator: ' · ', expected: 'First · Second' },

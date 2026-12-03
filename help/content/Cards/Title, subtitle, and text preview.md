@@ -44,7 +44,7 @@ When the text preview shows the beginning of the note's content, **Omit first li
 - **If matches title** — leaves out the first line when it's the same as the note name or the card's title, ignoring formatting such as bold. This is the default.
 - **Never** — keeps the first line.
 
-A code block, math block, or comment at the top of the note doesn't count as the first line.
+A code block, math block, comment, footnote or link reference definition, or HTML block such as `<pre>` or `<script>` at the top of the note doesn't count as the first line.
 
 A text preview that shows the value of **Text preview property** always keeps its first line.
 

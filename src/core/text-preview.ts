@@ -1,12 +1,29 @@
 /**
- * Text preview utilities
- * Extracts and sanitizes content for card previews
+ * Text previews: a note's prose as a card shows it, with Markdown syntax stripped to the text Reading view renders.
  */
 
 import { App, TFile } from 'obsidian';
-import { scanOpaque } from './markdown-parsing/opaque-scan';
-import { INLINE_CODE_REGEX } from './markdown-parsing/blocks';
+import {
+  isParagraphContinued,
+  type TextRange,
+} from './markdown-parsing/blocks';
+import {
+  cutDefinitions,
+  normalizeReferenceLabel,
+  resolveReferenceLinks,
+} from './markdown-parsing/definitions';
+import { findInlineCodeSpans } from './markdown-parsing/inline-code';
 import { cutInlineMath } from './markdown-parsing/inline-math';
+import {
+  AUTOLINK_EMAIL,
+  AUTOLINK_URI,
+  HTML_TAG,
+  INLINE_FOOTNOTE,
+  LINK_DESTINATION,
+  LINK_LABEL,
+  WIKILINK_CHAR,
+} from './markdown-parsing/inline-syntax';
+import { scanOpaque } from './markdown-parsing/opaque-scan';
 import { readNote } from '../utils/note-read';
 import {
   stripFrontmatter,
@@ -14,7 +31,7 @@ import {
 } from '../utils/note-content';
 import type { OmitFirstLineMode } from '../types';
 
-/** How a note's text preview is read — the one options object threaded from a view's settings through content-loader to `loadNotePreview`. */
+/** How a note's text preview is read: the one options object threaded from a view's settings through content-loader, which decides from it whether to read the note at all. */
 export interface TextPreviewOptions {
   /** Fall back to the note's own content when the text preview property holds nothing */
   showNoteContentIfPropertyUnavailable: boolean;
@@ -22,61 +39,23 @@ export interface TextPreviewOptions {
 }
 
 /**
- * Markdown patterns for syntax stripping
+ * Highlight color markers (Obsidian 1.14). The first code point inside `==...==` selects the highlight's color and is consumed by the parser rather than rendered, so a preview that keeps it shows a stray dot the reader never wrote. Obsidian renders both the circle and the square form of each color as a highlight color.
  *
- * ORDERING MATTERS - patterns are applied sequentially:
- * 1. Bold+italic (***) before bold (**) before italic (*) - longer patterns first
- * 2. Same for underscores: ___ before __ before _
- * 3. Wikilinks before Markdown links (a wikilink's inner brackets look like a label)
- * 4. Task markers before bare checkboxes (so "- [ ]" strips fully, not to "[ ]")
- * 5. Task markers before bullet markers (so "- [ ]" isn't just stripped to "[ ]")
- * 6. Raw-text HTML elements before the generic tag sweep (their text is not content)
- *
- * Seven steps run before this array, in `stripMarkdownSyntax`, in this order:
- * 1. Hidden blocks (fenced and indented code, block math, block comments) are cut from the raw text, while `>` prefixes still mark the quotes that end them; a line starting with a backslash opens nothing, so escapes need no protection yet.
- * 2. Escaped characters are protected, so no later step reads one as syntax.
- * 3. Inline comments are cut: the comment scan does its own code detection and needs the real backticks — see the call site.
- * 4. Leading blank lines are dropped, so a hidden block or comment opening the note does not count as its first line.
- * 5. Inline math is cut: after comments, so a `$` inside a comment opened first is never a delimiter; before the `>` passes, so a change of quote depth still ends a span; before inline code is set aside, so a closer can sit inside a code span.
- * 6. Callout titles and `>` quote markers are stripped.
- * 7. Inline code is set aside, so its literal text is never read as syntax.
- *
- * Each entry carries its own replacement rather than inferring one from the match,
- * because capture-group counts differ per pattern and a shared heuristic silently
- * mis-substitutes when a pattern has no groups.
- */
-/**
- * Bracket-balanced link label: plain characters, or one nested `[...]` group.
- * Obsidian renders `[[FR] Feature request](url)` as a link, so the label must be
- * allowed to contain brackets instead of terminating at the first `]`.
- */
-const LINK_LABEL = String.raw`(?:[^[\]\n]|\[[^[\]\n]*])*`;
-
-/**
- * Highlight color markers (Obsidian 1.14). The first code point inside `==...==`
- * selects the highlight's color and is consumed by the parser rather than
- * rendered, so a preview that keeps it shows a stray dot the reader never wrote.
- * Obsidian renders both the circle and the square form of each color as a
- * highlight color.
- *
- * Self-grouped like the content atoms below, so an interpolation cannot leak the
- * alternation into whatever surrounds it.
+ * Self-grouped like the content atoms below, so an interpolation cannot leak the alternation into whatever surrounds it.
  */
 const HIGHLIGHT_COLOR_MARKERS =
   '(?:\u{1F534}|\u{1F7E5}|\u{1F7E0}|\u{1F7E7}|\u{1F7E1}|\u{1F7E8}|\u{1F7E2}|\u{1F7E9}|\u{1F535}|\u{1F7E6}|\u{1F7E3}|\u{1F7EA})';
 
 /**
- * Highlight content characters. Obsidian disqualifies a highlight when whitespace
- * sits against either marker — `== x==`, `==x ==` and `== x ==` all render as
- * literal text with the equals signs showing — so the content has to be expressed
- * as solid-edged rather than as any run of characters.
+ * Highlight content characters. Obsidian disqualifies a highlight when whitespace sits against either marker — `== x==`, `==x ==` and `== x ==` all render as literal text with the equals signs showing — so the content has to be expressed as solid-edged rather than as any run of characters.
  *
- * Each is a self-contained group because both are interpolated under a `*`: a
- * bare `(?!==).` would bind the quantifier to the dot alone, and content would
- * run through the closing marks into the next highlight on the line.
+ * Each is a self-contained group because both are interpolated under a `*`: a bare `(?!==).` would bind the quantifier to the dot alone, and content would run through the closing marks into the next highlight on the line.
  */
 const HIGHLIGHT_CONTENT_SOLID_CHAR = String.raw`(?:(?!==)\S)`;
 const HIGHLIGHT_CONTENT_ANY_CHAR = String.raw`(?:(?!==).)`;
+
+/** One character of a tag after its `#`: a letter, mark, digit or pictographic emoji in any script, `_`, `-` or `/`. */
+const TAG_CHAR = String.raw`[\p{L}\p{M}\p{N}\p{Extended_Pictographic}_\-/]`;
 
 interface MarkdownPattern {
   pattern: RegExp;
@@ -84,25 +63,34 @@ interface MarkdownPattern {
   replacement: string;
 }
 
+/**
+ * Markdown patterns for syntax stripping, applied in order by `stripMarkdownSyntax` once its earlier steps have run.
+ *
+ * Ordering matters:
+ * 1. Thematic breaks first, so `* * *` and `- - -` lose no marker to emphasis or the bullet pattern before the break pattern sees them whole.
+ * 2. Bold and italic (`***`) before bold (`**`) before italic (`*`), longer runs first, and the same for underscores.
+ * 3. Wikilinks before Markdown links: a link label matches a wikilink's inner brackets, so `[[Some Note]](url)` would otherwise be read as a link and preview as `[Some Note]`.
+ * 4. Task markers before bare checkboxes and bullet markers, so `- [ ]` strips whole rather than to `[ ]`.
+ * 5. Raw-text HTML elements before the generic tag sweep, since their text is not content.
+ *
+ * Each entry carries its own replacement rather than inferring one from the match, because capture-group counts differ per pattern and a shared heuristic silently mis-substitutes when a pattern has no groups.
+ */
 const markdownPatterns: MarkdownPattern[] = [
+  // Same marker each time, as Reading view requires: `-_-` is text
+  { pattern: /^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm, replacement: '' }, // Thematic breaks
   { pattern: /\*\*\*((?:(?!\*\*\*).)+)\*\*\*/g, replacement: '$1' }, // Bold + italic asterisks (before ** and *)
   { pattern: /___((?:(?!___).)+)___/g, replacement: '$1' }, // Bold + italic underscores (before __ and _)
   { pattern: /\*\*((?:(?!\*\*).)+)\*\*/g, replacement: '$1' }, // Bold asterisks (before *)
   { pattern: /__((?:(?!__).)+)__/g, replacement: '$1' }, // Bold underscores (before _)
   { pattern: /\*((?:(?!\*).)+)\*/g, replacement: '$1' }, // Italic asterisks
-  { pattern: /_((?:(?!_).)+)_/g, replacement: '$1' }, // Italic underscores
+  {
+    // Italic underscores: an underscore with a letter or digit after it sits inside a word and neither closes nor ends the content, so `my_file_name` and `snake_case` keep theirs. ASCII only, as in Reading view, where `é_x_é` is italic
+    pattern: /_((?:[^_\n]|_(?=[A-Za-z0-9]))+?)_(?![A-Za-z0-9])/g,
+    replacement: '$1',
+  },
   { pattern: /~~((?:(?!~~).)+)~~/g, replacement: '$1' }, // Strikethrough
   {
-    // Highlight, in two arms because a color marker changes what an empty
-    // highlight means. Marked: the marker is syntax, not content, and what
-    // follows may be nothing — Obsidian renders `==<marker>==` as an empty
-    // `<mark>`, which is invisible, so the whole run must go. Unmarked: content
-    // is required and must open with a solid character, because `====` and
-    // `== x==` are not highlights at all and have to survive as literal text.
-    // Only one arm ever participates, so `$1$2` yields whichever matched. The
-    // `u` flag keeps each marker a single code point; it would only become
-    // load-bearing if the markers were rewritten as a character class, which
-    // without it splits surrogate pairs and leaves half an emoji in the preview.
+    // Highlight, in two arms because a color marker changes what an empty highlight means. Marked: the marker is syntax, not content, and what follows may be nothing — Obsidian renders `==<marker>==` as an empty `<mark>`, which is invisible, so the whole run must go. Unmarked: content is required and must open with a solid character, because `====` and `== x==` are not highlights at all and have to survive as literal text. Only one arm ever participates, so `$1$2` yields whichever matched. The `u` flag keeps each marker a single code point; it would only become load-bearing if the markers were rewritten as a character class, which without it splits surrogate pairs and leaves half an emoji in the preview.
     pattern: new RegExp(
       String.raw`==${HIGHLIGHT_COLOR_MARKERS}((?:${HIGHLIGHT_CONTENT_ANY_CHAR}*${HIGHLIGHT_CONTENT_SOLID_CHAR})?)==` +
         String.raw`|==(${HIGHLIGHT_CONTENT_SOLID_CHAR}(?:${HIGHLIGHT_CONTENT_ANY_CHAR}*${HIGHLIGHT_CONTENT_SOLID_CHAR})?)==`,
@@ -110,177 +98,375 @@ const markdownPatterns: MarkdownPattern[] = [
     ),
     replacement: '$1$2',
   },
-  // Wikilinks run before Markdown links: the bracket-balanced link label matches a
-  // wikilink's inner brackets, so `[[Some Note]](url)` would otherwise be eaten as a
-  // Markdown link and preview as literal `[Some Note]` with the URL dropped
-  { pattern: /!\[\[(?:[^\]]|\](?!\]))+\]\]/g, replacement: '' }, // Embedded wikilinks (images, etc.)
   {
-    pattern: /\[\[(?:[^\]|]|\](?!\]))+\|((?:[^\]]|\](?!\]))*)\]\]/g,
+    pattern: new RegExp(String.raw`!\[\[${WIKILINK_CHAR}+\]\]`, 'g'),
+    replacement: '', // Embedded wikilinks (images, etc.)
+  },
+  {
+    pattern: new RegExp(
+      String.raw`\[\[(?:[^\]|\n]|\](?!\]))+\|(${WIKILINK_CHAR}*)\]\]`,
+      'g'
+    ),
     replacement: '$1', // Wikilinks with alias → keep alias
   },
-  { pattern: /\[\[((?:[^\]]|\](?!\]))+)\]\]/g, replacement: '$1' }, // Wikilinks → keep link text
   {
-    pattern: new RegExp(String.raw`!\[${LINK_LABEL}]\([^)]*\)`, 'g'),
+    pattern: new RegExp(String.raw`\[\[(${WIKILINK_CHAR}+)\]\]`, 'g'),
+    replacement: '$1', // Wikilinks → keep link text
+  },
+  {
+    pattern: new RegExp(String.raw`!\[${LINK_LABEL}\]${LINK_DESTINATION}`, 'g'),
     replacement: '', // Markdown images (before links, strip entirely)
   },
   {
-    pattern: new RegExp(String.raw`\[(${LINK_LABEL})]\([^)]*\)`, 'g'),
-    replacement: '$1', // Links — no checkbox exclusion needed: valid checkboxes require \s after ]
+    pattern: new RegExp(
+      String.raw`\[(${LINK_LABEL})\]${LINK_DESTINATION}`,
+      'g'
+    ),
+    replacement: '$1', // Links
   },
-  { pattern: /(^|\s)#[a-zA-Z0-9_\-/]+/g, replacement: '$1' }, // Tags (require whitespace/line-start before #)
-  { pattern: /^\s*[-*+]\s*\[[^\]]\]\s*/gm, replacement: '' }, // Task list markers (bullet-style) - before bare checkbox
-  { pattern: /^\s*(\d+[.)]\s*)\[[^\]]\]\s*/gm, replacement: '$1' }, // Task list markers (numbered) - preserves number
-  { pattern: /\[[^\]]\](?=\s|$)/g, replacement: '' }, // Bare task checkboxes (after task markers, only before whitespace/EOL)
-  { pattern: /^[ \t]*[-*+](?:[ \t]+|$)/gm, replacement: '' }, // Bullet list markers (after task markers); `[ \t]` because `\s` crosses a newline, and a bare `- ` a cut block leaves would swallow the next line's marker
-  { pattern: /^#{1,6}(?:[ \t].*)?$/gm, replacement: '' }, // Heading lines (full removal, [ \t] prevents cross-newline matching)
   {
-    pattern: /^\s*(?:[-_*])\s*(?:[-_*])\s*(?:[-_*])[\s\-_*]*$/gm,
-    replacement: '', // Horizontal rules
+    // Tags: whitespace or the start of the text before `#`, and at least one character that is not an ASCII digit, since `#123` and `#12.5` are not tags while `#1a` and `#١٢٣` are
+    pattern: new RegExp(
+      String.raw`(^|\s)#(?=[0-9]*(?![0-9])${TAG_CHAR})${TAG_CHAR}+`,
+      'gu'
+    ),
+    replacement: '$1',
   },
-  { pattern: /^\s*\|.*\|.*$/gm, replacement: '' }, // Tables
-  { pattern: /\^\[[^\]]*?]/g, replacement: '' }, // Inline footnotes
-  { pattern: /\[\^[^\]]+]/g, replacement: '' }, // Footnote markers
-  { pattern: /^\s*\[\^[^\]]+]:.*$/gm, replacement: '' }, // Footnote details
+  { pattern: /^[ \t]*[-*+][ \t]*\[[^\]]\][ \t]*/gm, replacement: '' }, // Task list markers (bullet-style)
+  { pattern: /^[ \t]*(\d+[.)][ \t]*)\[[^\]]\][ \t]*/gm, replacement: '$1' }, // Task list markers (numbered), keeping the number
+  {
+    // Bare task checkboxes at the start of a line, a choice of the plugin's own, since Reading view shows `[x] text` as written; a digit is a citation such as `[1] Smith 2020`, and one mid-line is prose
+    pattern: /^[ \t]*\[[^\]\d]\](?=[ \t]|$)/gm,
+    replacement: '',
+  },
+  { pattern: /^[ \t]*[-*+](?:[ \t]+|$)/gm, replacement: '' }, // Bullet list markers; `[ \t]` because `\s` crosses a newline, and a bare `- ` a cut block leaves would swallow the next line's marker
+  { pattern: /^#{1,6}(?:[ \t].*)?$/gm, replacement: '' }, // Heading lines (full removal, [ \t] prevents cross-newline matching)
+  { pattern: /^[ \t]*\|.*\|.*$/gm, replacement: '' }, // Tables
+  { pattern: new RegExp(INLINE_FOOTNOTE, 'g'), replacement: '' }, // Inline footnotes
+  { pattern: /\[\^[^\]\n]+\]/g, replacement: '' }, // Footnote markers
   {
     pattern: /<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,
     replacement: '', // Raw-text elements — their text is code, not prose
   },
   {
-    // Declarations and processing instructions render as nothing. The tag sweep
-    // below deliberately requires a letter after `<` so `a < b` survives, which
-    // leaves these to be handled here.
+    // Declarations and processing instructions render as nothing. The tag sweep below deliberately requires a letter after `<` so `a < b` survives, which leaves these to be handled here.
     pattern: /<!(?:DOCTYPE|\[CDATA\[)[\s\S]*?>|<\?[\s\S]*?\?>/gi,
     replacement: '',
   },
-  {
-    // Tags only, at any nesting depth — dropping open and close markers alike keeps
-    // the text between them, so `<b>a <i>b</i> c</b>` collapses to `a b c`
-    pattern: /<\/?[a-zA-Z][^>]*>/g,
-    replacement: '',
-  },
+  // Tags only, at any nesting depth — dropping open and close markers alike keeps the text between them, so `<b>a <i>b</i> c</b>` collapses to `a b c`
+  { pattern: new RegExp(HTML_TAG, 'g'), replacement: '' },
 ];
 
-/**
- * Build a placeholder fence that does not occur in the text being processed.
- *
- * A note may legitimately contain the literal placeholder text, in which case a
- * fixed fence would see the author's own words rewritten with mapped content.
- * Widening until the text is clean makes the substitution collision-proof.
- * `§` is used because no Markdown pattern in this module treats it as syntax.
- */
-function uniqueFence(text: string): string {
-  let fence = '§§';
-  while (text.includes(fence)) fence += '§';
-  return fence;
-}
-
-/** Escape a string for literal use inside a `RegExp` constructor. */
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Values set aside behind placeholder tokens, so no pattern reads them as syntax. */
+interface Placeholders<T> {
+  values: T[];
+  /** Matches every token, the value's index in group 1; only for `replace`, which resets its `lastIndex` */
+  tokenPattern: RegExp;
+  token: (index: number) => string;
 }
 
 /**
- * Replace escaped characters with placeholders to protect from Markdown processing
- * Returns the text with placeholders, a map to restore them later, and the fence the placeholders use
+ * Placeholders whose fence, a run of `fenceChar`, does not occur in `text`.
  *
- * Only ASCII punctuation is escapable in Markdown, so a backslash before any other character stays: `C:\dir\file` keeps both backslashes.
+ * A note may hold the literal token text, and a fixed fence would see the author's own words rewritten with set-aside values; widening until the text is clean makes the substitution collision-proof. Escapes and literal spans fence with different characters, so the end of one kind's token and the start of the next can never fence a token of the other kind. No Markdown pattern in this module treats `§` or `¶` as syntax.
  */
-function protectEscapedChars(text: string): {
+function createPlaceholders<T>(
+  text: string,
+  label: string,
+  fenceChar: string
+): Placeholders<T> {
+  let fence = fenceChar.repeat(2);
+  while (text.includes(fence)) fence += fenceChar;
+  return {
+    values: [],
+    tokenPattern: new RegExp(`${fence}${label}(\\d+)${fence}`, 'g'),
+    token: (index) => `${fence}${label}${index}${fence}`,
+  };
+}
+
+/** `text` with each span, ascending and non-overlapping, replaced by a token holding `valueOf(span)`. */
+function setAside<S extends TextRange, T>(
+  text: string,
+  spans: readonly S[],
+  placeholders: Placeholders<T>,
+  valueOf: (span: S) => T
+): string {
+  if (spans.length === 0) return text;
+  let result = '';
+  let cursor = 0;
+  for (const span of spans) {
+    result +=
+      text.slice(cursor, span.start) +
+      placeholders.token(placeholders.values.length);
+    placeholders.values.push(valueOf(span));
+    cursor = span.end;
+  }
+  return result + text.slice(cursor);
+}
+
+/** A backslash escape: the escaped character, with the escape's span. */
+interface Escape extends TextRange {
+  char: string;
+}
+
+/** Only ASCII punctuation is escapable in Markdown, so a backslash before any other character stays: `C:\dir\file` keeps both backslashes. */
+const ESCAPE_REGEX = /\\([!-/:-@[-`{-~])/g;
+
+/** Every backslash escape in `text` outside the literal spans, where a backslash is shown as written. */
+function findEscapes(
+  text: string,
+  literalSpans: readonly TextRange[]
+): Escape[] {
+  if (!text.includes('\\')) return [];
+  const escapes: Escape[] = [];
+  let spanIndex = 0;
+  for (const match of text.matchAll(ESCAPE_REGEX)) {
+    const start = match.index;
+    while (
+      spanIndex < literalSpans.length &&
+      literalSpans[spanIndex].end <= start
+    ) {
+      spanIndex++;
+    }
+    const span = literalSpans[spanIndex];
+    if (span && span.start <= start) continue;
+    escapes.push({ start, end: start + match[0].length, char: match[1] });
+  }
+  return escapes;
+}
+
+/** A literal span's shown text, and whether character references in it are decoded: in an autolink, but not in code. */
+interface LiteralValue {
   text: string;
-  map: Map<string, string>;
-  fence: string;
-} {
-  const map = new Map<string, string>();
-  const fence = uniqueFence(text);
-  let counter = 0;
+  decodesEntities: boolean;
+}
 
-  const result = text.replace(
-    /\\([!-/:-@[-`{-~])/g,
-    (_match: string, char: string) => {
-      const placeholder = `${fence}ESCAPED${counter}${fence}`;
-      map.set(placeholder, char); // Store escaped character (without backslash - the escape is consumed)
-      counter++;
-      return placeholder;
+interface LiteralSpan extends TextRange {
+  value: LiteralValue;
+}
+
+/** An autolink, `<scheme:...>` or `<address@host>`; group 1 is an email address, with any `mailto:` dropped as Reading view drops it, and group 2 a URI. */
+const AUTOLINK_REGEX = new RegExp(
+  String.raw`<(?:(?:mailto:)?(${AUTOLINK_EMAIL})|(${AUTOLINK_URI}))>`,
+  'gi'
+);
+
+/** Code span text as Reading view shows it: one space comes off each end when both ends hold one and the code is not all spaces, so `` x` y `z `` shows `xyz` while `` x` y`z `` shows `x yz`. */
+function trimCodeSpanPadding(code: string): string {
+  return code.startsWith(' ') && code.endsWith(' ') && code.trim() !== ''
+    ? code.slice(1, -1)
+    : code;
+}
+
+/**
+ * Every span whose text Reading view shows as written, never as syntax, ascending: inline code, which shows its code, and autolinks, which show their address. A backslash inside either is literal.
+ *
+ * An autolink overlapping a code span loses to it, where Reading view takes whichever starts first; a backtick inside an autolink is rare enough not to model.
+ */
+function findLiteralSpans(text: string): LiteralSpan[] {
+  const spans: LiteralSpan[] = findInlineCodeSpans(text).map((span) => ({
+    start: span.start,
+    end: span.end,
+    value: {
+      text: trimCodeSpanPadding(text.slice(span.codeStart, span.codeEnd)),
+      decodesEntities: false,
+    },
+  }));
+  if (!text.includes('<')) return spans;
+  const autolinks: LiteralSpan[] = [];
+  let codeIndex = 0;
+  for (const match of text.matchAll(AUTOLINK_REGEX)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    while (codeIndex < spans.length && spans[codeIndex].end <= start) {
+      codeIndex++;
+    }
+    if (codeIndex < spans.length && spans[codeIndex].start < end) continue;
+    autolinks.push({
+      start,
+      end,
+      value: { text: match[1] ?? match[2], decodesEntities: true },
+    });
+  }
+  return autolinks.length === 0
+    ? spans
+    : [...spans, ...autolinks].sort((a, b) => a.start - b.start);
+}
+
+/** Named character references Reading view decodes: the HTML syntax characters and the typographic ones notes use. Any other name stays as written. */
+const NAMED_ENTITIES = new Map<string, string>([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+  ['nbsp', '\u00a0'],
+  ['shy', '\u00ad'],
+  ['mdash', '—'],
+  ['ndash', '–'],
+  ['hellip', '…'],
+  ['bull', '•'],
+  ['middot', '·'],
+  ['lsquo', '‘'],
+  ['rsquo', '’'],
+  ['ldquo', '“'],
+  ['rdquo', '”'],
+  ['laquo', '«'],
+  ['raquo', '»'],
+  ['copy', '©'],
+  ['reg', '®'],
+  ['trade', '™'],
+  ['times', '×'],
+  ['deg', '°'],
+  ['euro', '€'],
+  ['para', '¶'],
+  ['sect', '§'],
+]);
+
+/** A character reference: group 1 holds a decimal code point, group 2 a hexadecimal one, group 3 a name. Legacy references without the `;`, which Reading view also decodes, stay as written. */
+const ENTITY_SOURCE = String.raw`&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,31}));`;
+const ENTITY_REGEX = new RegExp(ENTITY_SOURCE, 'g');
+
+/** The text a character reference shows: a code point of 0, past U+10FFFF or in the surrogate range shows U+FFFD, and an unknown name shows as written. */
+function decodeEntity(
+  reference: string,
+  decimal: string | undefined,
+  hex: string | undefined,
+  name: string | undefined
+): string {
+  if (name !== undefined) return NAMED_ENTITIES.get(name) ?? reference;
+  const codePoint =
+    decimal !== undefined ? parseInt(decimal, 10) : parseInt(hex ?? '', 16);
+  return codePoint === 0 ||
+    codePoint > 0x10ffff ||
+    (codePoint >= 0xd800 && codePoint <= 0xdfff)
+    ? '\uFFFD'
+    : String.fromCodePoint(codePoint);
+}
+
+function decodeEntities(text: string): string {
+  return text.includes('&')
+    ? text.replace(
+        ENTITY_REGEX,
+        (reference, decimal?: string, hex?: string, name?: string) =>
+          decodeEntity(reference, decimal, hex, name)
+      )
+    : text;
+}
+
+/** `text` with each escape token written back as the backslash and character the note holds: inside a literal span, and in a reference label, which matches as written. */
+function writeEscapesAsTyped(
+  text: string,
+  escapes: Placeholders<string>
+): string {
+  return escapes.values.length === 0
+    ? text
+    : text.replace(
+        escapes.tokenPattern,
+        (_token, index: string) => `\\${escapes.values[Number(index)]}`
+      );
+}
+
+/**
+ * Put every set-aside value back and decode character references, in one pass, so no restored or decoded text is read again: a decoded `&sect;` or an author's `§` can never complete a token.
+ *
+ * References decode after the patterns have run, since `&lt;b&gt;` and `&#42;x&#42;` show as text, never as a tag or emphasis.
+ */
+function restoreText(
+  text: string,
+  escapes: Placeholders<string>,
+  literals: Placeholders<LiteralValue>
+): string {
+  if (
+    escapes.values.length === 0 &&
+    literals.values.length === 0 &&
+    !text.includes('&')
+  ) {
+    return text;
+  }
+  const pattern = new RegExp(
+    `${escapes.tokenPattern.source}|${literals.tokenPattern.source}|${ENTITY_SOURCE}`,
+    'g'
+  );
+  return text.replace(
+    pattern,
+    (
+      match,
+      escapeIndex?: string,
+      literalIndex?: string,
+      decimal?: string,
+      hex?: string,
+      name?: string
+    ) => {
+      if (escapeIndex !== undefined) return escapes.values[Number(escapeIndex)];
+      if (literalIndex === undefined) {
+        return decodeEntity(match, decimal, hex, name);
+      }
+      const literal = literals.values[Number(literalIndex)];
+      const shown = writeEscapesAsTyped(literal.text, escapes);
+      return literal.decodesEntities ? decodeEntities(shown) : shown;
     }
   );
-
-  return { text: result, map, fence };
 }
 
+/** Start of the line holding `offset`. */
+function lineStartOf(text: string, offset: number): number {
+  return text.lastIndexOf('\n', offset - 1) + 1;
+}
+
+/** Where the line holding `offset` ends: its newline, or the end of the text. */
+function lineEndOf(text: string, offset: number): number {
+  const newline = text.indexOf('\n', offset);
+  return newline === -1 ? text.length : newline;
+}
+
+/** A block ID (`^abc-123`) at the end of a line, after a space or tab or alone on the line, so `x^2` in prose is no ID. */
+const BLOCK_ID_REGEX = /(^|[ \t])\^[a-zA-Z0-9-]+$/gm;
+
+/** A backslash at the end of a line, which is a hard line break where the paragraph goes on. */
+const HARD_BREAK_REGEX = /\\$/gm;
+
 /**
- * Put each escape placeholder inside inline code back as backslash plus character, since a code span shows its backslashes.
+ * `text` without the block IDs Reading view hides, those that end a paragraph, and without the backslash of each hard line break, which Reading view shows as the break alone.
  *
- * One regex pass per code value with a map lookup per placeholder: a loop over spans times placeholders costs up to 137 ms on dense 20KB input.
+ * An ID mid-paragraph shows as text, and so does one alone on the note's first line, which has no block before it to name. A backslash where the paragraph ends shows as written.
  */
-function restoreEscapesInCode(
-  codeMap: Map<string, string>,
-  escapedCharsMap: Map<string, string>,
-  escapeFence: string
-): void {
-  if (codeMap.size === 0 || escapedCharsMap.size === 0) return;
-  const fence = escapeRegExp(escapeFence);
-  const placeholder = new RegExp(`${fence}ESCAPED\\d+${fence}`, 'g');
-  for (const [key, code] of codeMap) {
-    codeMap.set(
-      key,
-      code.replace(placeholder, (match) => {
-        const char = escapedCharsMap.get(match);
-        return char === undefined ? match : `\\${char}`;
-      })
+function cutBlockIdsAndHardBreaks(text: string): string {
+  let result = text;
+  if (result.includes('^')) {
+    const firstTextAt = result.search(/\S/);
+    result = result.replace(
+      BLOCK_ID_REGEX,
+      (match, lead: string, offset: number, source: string) => {
+        if (lead === '' && offset === firstTextAt) return match;
+        return isParagraphContinued(
+          source,
+          lineStartOf(source, offset),
+          lineEndOf(source, offset)
+        )
+          ? match
+          : lead;
+      }
     );
   }
+  if (result.includes('\\')) {
+    result = result.replace(
+      HARD_BREAK_REGEX,
+      (match, offset: number, source: string) =>
+        isParagraphContinued(
+          source,
+          lineStartOf(source, offset),
+          lineEndOf(source, offset)
+        )
+          ? ''
+          : match
+    );
+  }
+  return result;
 }
 
-/**
- * Restore placeholder substitutions (escaped characters, inline code).
- *
- * One pass over the text rather than one pass per entry: placeholders are
- * disjoint literals, so a single scan resolves them all and the cost stops
- * scaling with how many escapes or code spans a note happens to contain.
- * Replacing in one pass also means a restored value cannot itself be re-read as
- * another placeholder.
- */
-function restorePlaceholders(text: string, map: Map<string, string>): string {
-  if (map.size === 0) return text;
-  // Built from the map's own keys, so it matches this call's fence width exactly
-  const alternatives = [...map.keys()].map(escapeRegExp).join('|');
-  return text.replace(
-    new RegExp(alternatives, 'g'),
-    (placeholder) => map.get(placeholder) ?? placeholder
-  );
-}
-
-/**
- * Replace inline code spans with placeholders holding their literal text.
- *
- * Obsidian renders a code span verbatim — `` `**x**` `` is not bold (verified in
- * Reading view). Setting spans aside keeps a stray delimiter inside code from
- * being read as syntax by the pattern pass.
- *
- * Comment delimiters are not part of that job. The comment cut runs first and
- * classifies code itself, so by the time this runs an opener inside a code span
- * has already been ruled out.
- */
-function protectInlineCode(text: string): {
-  text: string;
-  map: Map<string, string>;
-} {
-  const map = new Map<string, string>();
-  const fence = uniqueFence(text);
-  let counter = 0;
-
-  const result = text.replace(
-    INLINE_CODE_REGEX,
-    (_match: string, code: string) => {
-      const placeholder = `${fence}CODE${counter}${fence}`;
-      map.set(placeholder, code);
-      counter++;
-      return placeholder;
-    }
-  );
-
-  return { text: result, map };
-}
+/** Lines at the start of the text that show nothing: only spaces, tabs and `>` quote markers. */
+const LEADING_EMPTY_LINES_REGEX = /^(?:[ \t>]*\r?\n)+/;
 
 /** Blank lines at the start of the text, each holding only spaces or tabs. */
 const LEADING_BLANK_LINES_REGEX = /^(?:[ \t]*\r?\n)+/;
@@ -291,87 +477,103 @@ const MAX_TEXT_PREVIEW_LENGTH = 1000;
 /**
  * Maximum raw content stripped for one preview (20KB).
  *
- * A preview is capped at `MAX_TEXT_PREVIEW_LENGTH` (1,000) characters, and the worst measured *finite*
- * stripped-to-raw ratio is 0.26 (link-dense reference lists). Rounding that down
- * to 0.20 gives 5,000 raw characters per 1,000 of output; 20KB is that with 4x
- * headroom for a note whose lead-in is not prose.
+ * A preview is capped at `MAX_TEXT_PREVIEW_LENGTH` (1,000) characters, and the worst measured *finite* stripped-to-raw ratio is 0.26 (link-dense reference lists). Rounding that down to 0.20 gives 5,000 raw characters per 1,000 of output; 20KB is that with 4x headroom for a note whose lead-in is not prose.
  *
- * Accepted limitation: a note whose first 20KB is entirely images, tables, or
- * code previews as empty rather than reaching the prose below.
+ * Accepted limitation: a note whose first 20KB is entirely images, tables, or code previews as empty rather than reaching the prose below.
  */
 const MAX_TEXT_PREVIEW_CONTENT_SIZE = 20_000;
 
 /**
- * Strip Markdown syntax from text while preserving content
+ * Strip Markdown syntax from text while preserving content. The steps run in this order, each for the reason given:
+ * 1. Hidden blocks (fenced and indented code, block math, block comments, hidden raw HTML blocks) and inline comments are cut from the raw text in one scan, the one the image extractor reads: `>` prefixes still mark the quotes that end a block, and the scan needs the real backslashes, since a backslash escapes a comment opener but not a closer, and an escaped `%` still makes `%%` inline.
+ * 2. Escaped characters outside inline code and autolinks are set aside, so no later step reads one as syntax, while a backslash inside code stays literal and a code span such as `` `a\` `` still closes.
+ * 3. Block IDs and hard-break backslashes are cut where a paragraph ends or goes on, read while the `>` prefixes still mark quote depth.
+ * 4. Footnote and link reference definitions are cut where no paragraph is open, and the link reference labels kept.
+ * 5. Leading lines that show nothing are dropped, so a hidden block, comment or definition opening the note does not count as its first line, while a heading, embed or callout title there still counts as it.
+ * 6. Inline math is cut: after comments, so a `$` inside a comment opened first is never a delimiter; before the `>` passes, so a change of quote depth still ends a span; before inline code is set aside, so a closer can sit inside a code span.
+ * 7. Callout titles and `>` quote markers are stripped.
+ * 8. Inline code and autolinks are set aside, so their literal text is never read as syntax, and any escape the math cut moved out of a code span is set aside too.
+ * 9. Reference links whose label is defined are resolved to their text.
+ * 10. The patterns in `markdownPatterns` run.
+ * 11. Set-aside text is restored and character references decoded, in one pass.
  */
 export function stripMarkdownSyntax(text: string): string {
   if (!text || text.trim().length === 0) return '';
 
-  // Cut hidden blocks from the raw text: `>` prefixes still mark the quotes that end an unclosed block, and a line starting with a backslash opens nothing, so escapes need no protection yet
-  let result = scanOpaque(text).cutBlocks();
+  let result = scanOpaque(text).cutHidden();
 
-  // Protect escaped characters before processing Markdown
-  const {
-    text: protectedText,
-    map: escapedCharsMap,
-    fence: escapeFence,
-  } = protectEscapedChars(result);
+  const escapes = createPlaceholders<string>(result, 'ESCAPED', '§');
+  result = setAside(
+    result,
+    findEscapes(result, findLiteralSpans(result)),
+    escapes,
+    (escape) => escape.char
+  );
 
-  // Cut inline comments before any other pattern runs — nothing inside one renders.
-  // The scanner classifies code itself, so it must see the real backticks: only
-  // openers are code-aware, and a closer written inside a code span still closes
-  // the comment. Masking spans first would hide those closers from it.
-  result = scanOpaque(protectedText).cutComments();
+  result = cutBlockIdsAndHardBreaks(result);
 
-  // A hidden block or comment opening the note leaves blank lines; dropped here, before the patterns, so the first line the omit-first-line check reads is the note's first shown line, while a heading or embed there still counts as it
-  result = result.replace(LEADING_BLANK_LINES_REGEX, '');
+  const definitions = cutDefinitions(result);
+  result = definitions.text.replace(LEADING_EMPTY_LINES_REGEX, '');
 
   result = cutInlineMath(result);
 
-  // Remove callout title lines at any nesting depth, then strip the remaining `>` prefixes; up to 3 spaces may precede the first `>`, so a quote under a list item loses its markers while `a\n    > x` keeps its `>`, as Obsidian shows it
-  result = result.replace(/^ {0,3}(?:>\s*)+\[![\w-]+\][+-]?.*$/gm, '');
-  result = result.replace(/^ {0,3}(?:>\s*)+/gm, '');
-  // Strip > after list markers (e.g., "- >text" or "- [-] >text")
-  result = result.replace(/^(\s*[-*+](?:\s*\[[^\]]\])?\s*)>\s?/gm, '$1');
+  // Up to 3 spaces may precede the first `>`, so a quote under a list item loses its markers while `a\n    > x` keeps its `>`, as Obsidian shows it
+  result = result.replace(/^ {0,3}(?:>[ \t]*)+\[![\w-]+\][+-]?.*$/gm, '');
+  result = result.replace(/^ {0,3}(?:>[ \t]*)+/gm, '');
+  // A `>` after a list marker, as in `- >text` or `- [-] >text`; the marker needs a space after it, so `->` in prose keeps its `>`
+  result = result.replace(
+    /^([ \t]*[-*+][ \t]+(?:\[[^\]]\][ \t]*)?)>[ \t]?/gm,
+    '$1'
+  );
 
-  // Set inline code aside so its literal text is never read as Markdown syntax.
-  // The comment scan matched code spans before the comment cut, while this
-  // matches what survives it, so the two sets can differ: a comment ending
-  // inside a span leaves that span's opening backtick unpaired, and Obsidian
-  // shows that backtick as literal text too.
-  const { text: codeProtected, map: inlineCodeMap } = protectInlineCode(result);
-  result = codeProtected;
+  // The spans found here can differ from step 2's: a comment ending inside a span leaves that span's opening backtick unpaired, and Obsidian shows that backtick as literal text too
+  const literals = createPlaceholders<LiteralValue>(result, 'LITERAL', '¶');
+  result = setAside(
+    result,
+    findLiteralSpans(result),
+    literals,
+    (span) => span.value
+  );
+  result = setAside(
+    result,
+    findEscapes(result, []),
+    escapes,
+    (escape) => escape.char
+  );
 
-  // Apply each pattern
-  markdownPatterns.forEach(({ pattern, replacement }) => {
+  if (definitions.referenceLabels.length > 0) {
+    const definedLabels = new Set(
+      definitions.referenceLabels.map((label) =>
+        normalizeReferenceLabel(writeEscapesAsTyped(label, escapes))
+      )
+    );
+    result = resolveReferenceLinks(result, (label) =>
+      definedLabels.has(
+        normalizeReferenceLabel(writeEscapesAsTyped(label, escapes))
+      )
+    );
+  }
+
+  for (const { pattern, replacement } of markdownPatterns) {
     result = result.replace(pattern, replacement);
-  });
+  }
 
-  // Restore inline code with the escapes inside it written back as backslash plus character
-  restoreEscapesInCode(inlineCodeMap, escapedCharsMap, escapeFence);
-  result = restorePlaceholders(result, inlineCodeMap);
-
-  // Restore escaped characters
-  result = restorePlaceholders(result, escapedCharsMap);
-
-  return result;
+  return restoreText(result, escapes, literals);
 }
 
-/** Block IDs (`^abc-123`), which render as nothing. Whitespace or the start of the text must precede the caret, so `x^2` in prose survives; `$1` puts that whitespace back. */
-const BLOCK_ID_REGEX = /(^|\s)\^[a-zA-Z0-9-]+/g;
-
 /**
- * Sanitize Markdown content for text preview display
- * @param content - Raw Markdown content
- * @param filename - Optional filename to compare against first line
- * @param titleValue - Optional title value to compare against first line
+ * Build a note's text preview from its content.
+ * @param content - Raw Markdown content, properties included
+ * @param omitFirstLineInTextPreview - When to drop the preview's first line: always, never, or only when it matches `fileName` or `titleString`
+ * @param fileName - The note's file name, compared against the first line
+ * @param titleString - The note's title, compared against the first line
  * @returns Sanitized text preview, at most `MAX_TEXT_PREVIEW_LENGTH` code points plus an ellipsis
  */
 export function sanitizeForTextPreview(
   content: string,
   omitFirstLineInTextPreview: OmitFirstLineMode = 'ifMatchesTitle',
-  filename?: string,
-  titleValue?: string
+  fileName?: string,
+  titleString?: string
 ): string {
   // Only blank lines are trimmed from the start: trimming the first line's indentation would show indented code that opens the note
   const cleaned = stripFrontmatter(content)
@@ -382,33 +584,25 @@ export function sanitizeForTextPreview(
     truncateAtLineBoundary(cleaned, MAX_TEXT_PREVIEW_CONTENT_SIZE)
   );
 
-  // Check if first line matches filename or title
   const firstLineEnd = stripped.indexOf('\n');
   const firstLine = (
     firstLineEnd !== -1 ? stripped.substring(0, firstLineEnd) : stripped
   ).trim();
 
-  // Determine whether to omit first line based on setting
   const shouldOmit =
     omitFirstLineInTextPreview === 'always' ||
     (omitFirstLineInTextPreview === 'ifMatchesTitle' &&
-      ((filename && firstLine === filename) ||
-        (titleValue && firstLine === titleValue)));
+      ((fileName && firstLine === fileName) ||
+        (titleString && firstLine === titleString)));
 
   if (shouldOmit) {
     stripped =
       firstLineEnd !== -1 ? stripped.substring(firstLineEnd + 1).trim() : '';
   }
 
-  // Normalize whitespace and remove block IDs
-  const withoutBlockIds = stripped.replace(BLOCK_ID_REGEX, '$1');
-  const normalized = withoutBlockIds
-    .split(/\s+/)
-    .filter((word) => word)
-    .join(' ')
-    .trim();
+  const normalized = stripped.replace(/\s+/g, ' ').trim();
 
-  // Truncate to MAX_TEXT_PREVIEW_LENGTH code points. `normalized.length` counts UTF-16 code units, which is always >= the code point count, so a string short enough by that measure can never exceed the cap in code points either — the walk below never runs for it. When it might, walk with for...of (which yields whole surrogate pairs, unlike indexing) and stop as soon as the cap is reached, rather than materialising the whole string as an array first.
+  // Truncate to MAX_TEXT_PREVIEW_LENGTH code points. `normalized.length` counts UTF-16 code units, which is always >= the code point count, so a string short enough by that measure can never exceed the cap in code points either — the walk below never runs for it. When it might, walk with for...of (which yields whole surrogate pairs, unlike indexing) and stop as soon as the cap is reached, rather than materializing the whole string as an array first.
   if (normalized.length <= MAX_TEXT_PREVIEW_LENGTH) return normalized;
 
   let position = 0;
@@ -422,9 +616,7 @@ export function sanitizeForTextPreview(
   return normalized.slice(0, position).trimEnd() + '…';
 }
 
-/**
- * Whether a text preview property value is present and non-blank — a string or number that isn't empty once trimmed. Shared by `loadNotePreview`'s own fallback check, content-loader's answer-without-reading and the first-line title gate in `loadContentForEntries`, so "does this count as a value" is answered identically in every place.
- */
+/** Whether a text preview property value is present and non-blank — a string or number that isn't empty once trimmed. Shared by content-loader's answer-without-reading and by the text preview property loop and first-line title gate in `src/bases/utils.ts`, so "does this count as a value" is answered identically in every place. */
 export function hasTextPreviewValue(value: unknown): boolean {
   return (
     value != null &&
@@ -434,38 +626,22 @@ export function hasTextPreviewValue(value: unknown): boolean {
 }
 
 /**
- * Load text preview for a file
- * Handles property extraction and content fallback
- * @param propertyValue - Value from text preview property (if any)
- * @param fileName - File name for first line comparison
- * @param titleValue - Title property value for first line comparison
- * @returns Preview text (empty string if none available)
+ * Read a note and build its text preview from its content. Whether the note is read at all, which a text preview property value or the note content setting decides, is the caller's to answer.
+ * @param omitFirstLineInTextPreview - When to drop the preview's first line
+ * @param fileName - The note's file name, compared against the first line
+ * @param titleString - The note's title, compared against the first line
  */
-export async function loadNotePreview(
+export async function loadNoteContentPreview(
   file: TFile,
   app: App,
-  propertyValue: unknown,
-  settings: TextPreviewOptions,
+  omitFirstLineInTextPreview: OmitFirstLineMode,
   fileName?: string,
-  titleValue?: string
+  titleString?: string
 ): Promise<string> {
-  // Check if property value is valid
-  const hasValidDesc = hasTextPreviewValue(propertyValue);
-
-  if (hasValidDesc) {
-    return String(propertyValue).trim();
-  }
-
-  // Fallback to content if enabled
-  if (settings.showNoteContentIfPropertyUnavailable) {
-    const content = await readNote(app, file);
-    return sanitizeForTextPreview(
-      content,
-      settings.omitFirstLineInTextPreview,
-      fileName,
-      titleValue
-    );
-  }
-
-  return '';
+  return sanitizeForTextPreview(
+    await readNote(app, file),
+    omitFirstLineInTextPreview,
+    fileName,
+    titleString
+  );
 }

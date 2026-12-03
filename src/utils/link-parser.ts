@@ -37,27 +37,49 @@ export function isDangerousUrl(url: string): boolean {
 }
 
 /** The optional title closing a Markdown link or image destination: `[x](url "title")`, `'title'` or `(title)`. */
-export const MARKDOWN_LINK_TITLE_REGEX = /\s+(?:"[^"]*"|'[^']*'|\([^)]*\))\s*$/;
+const MARKDOWN_LINK_TITLE_REGEX = /\s+(?:"[^"]*"|'[^']*'|\([^)]*\))\s*$/;
 
-/** The bare-group destination without its optional title. A bare destination cannot hold an unencoded space, so whatever follows one is the title; `<url> "title"` lands in the bare group too, as the angle group requires `>)`. The angle group's content never comes here, since it may hold spaces. */
+/** The destination without its optional title. A bare destination cannot hold an unencoded space, so whatever follows one is the title; `<url> "title"` is read the same way, its title stripped before its brackets. */
 function stripLinkTitle(destination: string): string {
   return destination.trim().replace(MARKDOWN_LINK_TITLE_REGEX, '');
 }
 
-/**
- * Decode URL-encoded path and remove angle brackets if present
- */
-function normalizePath(path: string): string {
-  // Remove angle brackets if present
-  if (path.startsWith('<') && path.endsWith('>')) {
-    path = path.slice(1, -1);
-  }
-  // Decode URL-encoded characters
+/** The destination without the angle brackets of the `<...>` form, which admits spaces unencoded: `![](<my image.png>)`. */
+function stripAngleBrackets(destination: string): string {
+  return destination.startsWith('<') && destination.endsWith('>')
+    ? destination.slice(1, -1)
+    : destination;
+}
+
+/** A vault path with its URL-encoded characters decoded (`%20` to a space), and a URL as written: decoding a URL would turn an encoded `&`, `/` or `?` into a delimiter and change what it addresses. Malformed encoding is kept as written. */
+function decodeVaultPath(destination: string): string {
+  if (hasUriScheme(destination)) return destination;
   try {
-    return decodeURIComponent(path);
+    return decodeURIComponent(destination);
   } catch {
-    return path;
+    return destination;
   }
+}
+
+/** A Markdown link or image destination as the path or URL it names, with its title and angle brackets removed and, for a vault path, its encoding decoded. The image embed extractor reads the same steps through `splitMarkdownDestination`, so both read `![](...)` alike. */
+export function normalizeMarkdownDestination(destination: string): string {
+  return decodeVaultPath(stripAngleBrackets(stripLinkTitle(destination)));
+}
+
+/** A Markdown image destination split at its first literal `#` into the vault path and the fragment, the path decoded. Split before decoding, so `%23` stays part of the file name (`C%23%20diagram.png` names `C# diagram.png`), as native reads it. A URL is returned whole with an empty `subpath`. */
+export function splitMarkdownDestination(destination: string): {
+  path: string;
+  subpath: string;
+} {
+  const bare = stripAngleBrackets(stripLinkTitle(destination));
+  if (hasUriScheme(bare)) return { path: bare, subpath: '' };
+  const hash = bare.indexOf('#');
+  return hash === -1
+    ? { path: decodeVaultPath(bare), subpath: '' }
+    : {
+        path: decodeVaultPath(bare.slice(0, hash)),
+        subpath: bare.slice(hash),
+      };
 }
 
 /**
@@ -141,7 +163,11 @@ export function findLinksInText(text: string): TextSegment[] {
     ) {
       // Group 5-7: Embedded Markdown ![caption](<path>) or ![caption](path)
       const caption = match[5] || '';
-      const path = normalizePath(match[6] || stripLinkTitle(match[7]));
+      // The angle group's content may hold spaces and quotes, so it is never read for a title
+      const path =
+        match[6] !== undefined
+          ? decodeVaultPath(match[6])
+          : normalizeMarkdownDestination(match[7]);
       const external = hasUriScheme(path);
       parsed = {
         type: external ? 'external' : 'internal',
@@ -153,7 +179,10 @@ export function findLinksInText(text: string): TextSegment[] {
     } else if (match[8] !== undefined) {
       // Group 8-10: Markdown link [caption](<path>) or [caption](path)
       const caption = match[8];
-      const path = normalizePath(match[9] || stripLinkTitle(match[10]));
+      const path =
+        match[9] !== undefined
+          ? decodeVaultPath(match[9])
+          : normalizeMarkdownDestination(match[10]);
       const external = hasUriScheme(path);
       parsed = {
         type: external ? 'external' : 'internal',

@@ -684,6 +684,17 @@ describe('setTextPreviewContent', () => {
     expect(el.classList.contains('has-paragraphs')).toBe(false);
     expect(el.textContent).toBe('plain text');
   });
+
+  it('keeps the subtree when the text is unchanged', () => {
+    const el = makePreviewEl();
+    setTextPreviewContent(el, 'First\n\nSecond');
+    const firstParagraph = el.firstElementChild;
+    setTextPreviewContent(el, 'First\n\nSecond');
+    expect(el.firstElementChild).toBe(firstParagraph);
+    setTextPreviewContent(el, 'First\n\nThird');
+    expect(el.firstElementChild).not.toBe(firstParagraph);
+    expect(el.textContent).toBe('FirstThird');
+  });
 });
 
 // ---------------------------------------------------------------------------

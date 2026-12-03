@@ -691,19 +691,13 @@ export async function loadContentForEntries(
               break;
             }
             const data = textPreviewValue?.data;
-            if (Array.isArray(data) && data.length > 0) {
-              // The separator property rows print. The cache needs no key for it: a List separator change drops every view's cached previews (bindPluginSettingsListener)
-              textPreviewData = data
-                .map(String)
-                .join(resolveListSeparator(settings));
-              break;
-            }
-            if (
-              data != null &&
-              data !== '' &&
-              (typeof data === 'string' || typeof data === 'number')
-            ) {
-              textPreviewData = data;
+            // A list joins with the separator property rows print. The cache needs no key for it: a List separator change drops every view's cached previews (bindPluginSettingsListener)
+            const candidate = Array.isArray(data)
+              ? data.map(String).join(resolveListSeparator(settings))
+              : data;
+            // The rule every later gate reads, so a blank value here moves on to the next property rather than ending the search with nothing to show
+            if (hasTextPreviewValue(candidate)) {
+              textPreviewData = candidate;
               break;
             }
           }

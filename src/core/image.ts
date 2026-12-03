@@ -76,6 +76,19 @@ function hasValidImageExtension(path: string): boolean {
  */
 export const WIKILINK_TARGET = String.raw`((?:[^\]|#]|](?!]))+)(?:[|#](?:[^\]]|](?!]))*)?`;
 
+/** The suffix Obsidian 1.16 reads on an embed's link text (before `|`) to invert the image in a dark color scheme. Case-sensitive, as native's own match is. */
+export const INVERT_EMBED_SUFFIX = '#invert';
+
+/** Fragment appended to an inverted embed's resource URL. It rides the URL into every img that draws it — card formats, multi-image frames, the image viewer clone — where `styles/card/_image.scss` matches it. A fragment is never sent with the request, so the picture loaded is the same. Distinct from `#invert` so an external URL that itself ends in `#invert`, which native does not invert, never matches. */
+export const INVERTED_IMAGE_URL_FRAGMENT = '#dynamic-views-invert';
+
+/** A card image URL without the invert marker — the identity two embeds of one picture share, inverted or not. */
+export function stripInvertMarker(url: string): string {
+  return url.endsWith(INVERTED_IMAGE_URL_FRAGMENT)
+    ? url.slice(0, -INVERTED_IMAGE_URL_FRAGMENT.length)
+    : url;
+}
+
 // Hoisted — non-global, so it carries no `lastIndex` state and is safe to reuse
 // across calls instead of rebuilding it from the pattern on every invocation.
 const WIKILINK_PATH_PATTERN = new RegExp(

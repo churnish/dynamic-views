@@ -2,7 +2,7 @@
 title: Full screen
 description: Research log for full screen mobile scrolling — native behavior spec, WebKit/Chromium compositor constraints, rejected approaches, and the spacer + overflow-anchor implementation.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 # Full screen
 
@@ -28,7 +28,7 @@ Runtime measurements of Obsidian's own Full screen, the Interface setting that h
 | `auto-full-screen` | Full screen is on |
 | `is-hidden-nav` | The bars are hidden |
 
-- **Bases views**: scrolling a Bases view never sets `is-hidden-nav` and makes no status bar call.
+- **Bases views**: Obsidian's own handling never sets `is-hidden-nav` or makes a status bar call as a Bases view scrolls. Under Native interface, Dynamic Views now sets it itself, through Obsidian's navigation hide (see [Native interface (1.16.0)](#native-interface-1160)).
 
 ### When the bars hide and show
 
@@ -62,6 +62,7 @@ Real taps over adb, in Reading view: a tap 0.1s or 0.4s after a flick stops the 
 | `.view-header` | `opacity 0.2s ease-in-out, transform 0.3s ease-in-out` | `translateY(-56px)` (`--view-header-height` 44px + `--view-header-top-offset` `max(0px, 12px)`), opacity 0 |
 | `.mobile-navbar` | `opacity 0.2s ease-in-out, margin-bottom 0.25s ease-in-out, transform 0.3s ease-out` | `translateY(76px)` (`--navbar-height` 52px + `--navbar-bottom-offset` `max(24px, 12px)`), opacity 0 |
 
+- **Navbar on 1.16.0**: `.mobile-navbar` transitions `translate` over 0.3s ease-out, and no `transform`. Hidden, it sits at `translate: 0 calc(var(--navbar-height) + var(--navbar-bottom-offset))`, 76px with the default variables.
 - **Content**: the Reading view scroller's top stays at 0 while the bars are hidden; the note scrolls under the header.
 
 ### Scroll past end
@@ -109,6 +110,21 @@ Chromium's `GestureFlingCancel` is synthesized unconditionally before every `Tap
 
 Sources: [Chromium Gesture Recognizer](https://www.chromium.org/developers/design-documents/aura/gesture-recognizer/), [Compositor Hit Testing](https://www.chromium.org/developers/design-documents/compositor-hit-testing/), [fling_booster.cc](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/ui/events/blink/fling_booster.cc).
 
+## Native interface (1.16.0)
+
+Obsidian 1.16.0's Native interface setting, as measured at runtime on Android. iOS is unmeasured.
+
+**Observed**: 2026-12-03, Obsidian 1.16.0, Pixel 8a.
+
+- **What is native**: with the setting on, the body has `has-native-chrome`, and the bars around the page are drawn natively, outside the web page. The DOM `.mobile-navbar` stays in the page at `visibility: hidden`.
+- **The navigation hide**: `app.mobileNavbar.hideNavigation()` adds `is-hidden-nav` to the body, and `restoreNavigation(true)` removes it. The native bars follow only that class; the status bar fades with them, and the page's size does not change. Markdown views hide and restore it as they scroll; Bases views never do. `app.mobileNavbar` is null on desktop.
+- **`is-hidden-nav` rules in the page**: a hidden rule on `.view-header` at specificity 0,3,0; an `::after` on the hidden header reaching a header's height below where the header slides to; and `--view-bottom-fade-mask`, which the root split's mask reads, redefined to an opaque gradient.
+- **Restore on outside `mousedown`**: Obsidian removes `is-hidden-nav` by itself on any window `mousedown`, and on other triggers of its own, the soft keyboard among them.
+- **Navbar height**: the setting sets `--navbar-height` to 64px.
+- **Toggle cost**: each navigation toggle restyles the whole document, since the class's rules redefine inherited variables: 3.1ms median per toggle with 1,239 elements; 5.5ms median, 19.9ms max with 1,935; against 0.9–1.6ms for an inert body class.
+
+How Dynamic Views drives the navigation hide, and keeps these rules from moving its own bars, is in the [architecture doc](../arch/full-screen.md#native-interface).
+
 ## Terminology
 
 Top to bottom on a Bases card views layout on phone:
@@ -147,14 +163,14 @@ Obsidian's own Full screen as measured (see [Native behavior](#native-behavior))
 | When the bars toggle | Each step judged alone: 2.5px in Reading view at 21px lines, more where tall blocks sit at the top | A run: more than 30px down hides, more than 20px up shows; nothing within 300ms of a toggle; on iOS a direction holds 80ms before it toggles |
 | Top | Never hidden at `scrollTop` 0; a jump to 2px or 0 shows them | Hidden, a step that does not move down within 50px of the top shows them (iOS: within SHIFT while moving up); iOS hides only past SHIFT |
 | Soft keyboard up | No hide | No hide; with the base search focused, the input keeps focus |
-| Press | Any `mousedown` shows them | Any `mousedown` in the leaf shows them, and the press still acts: a tap on a card shows the bars and opens the card |
+| Press | Any `mousedown` shows them | Any `mousedown` in the leaf shows them, and the press still acts: a tap on a card shows the bars and opens the card. Under Native interface a press outside the leaf too, through Obsidian's own restore (measured on 1.16.0) |
 | Tap that stops a fling | No `mousedown`; the bars stay hidden | The same |
 | Tap in the band over the status bar and header | The hidden header catches it, and its `mousedown` shows them | Reveals 100ms later unless a step of more than 3px down follows; refused within 200ms of such a step |
 | Tab change while hidden | The bars come back | The bars come back — navbar, status bar, mask and body background — in the next tab, and the return is clean |
 | Touch inside a sidebar drawer while hidden | The touch's `mousedown` shows them | The drawer's leaf becomes active and the bars slide back, the list unmoved |
 | Drawer opened with no touch inside | The bars come back | The bars stay hidden |
-| Status bar | `hide()`; `show({ animation: 'FADE' })` | The same calls; on Android the show waits one frame after the show frame |
-| Motion | Header: transform 0.3s ease-in-out, opacity 0.2s ease-in-out, 56px. Navbar: transform 0.3s ease-out, opacity 0.2s ease-in-out, 76px | The same durations and curves, and distances built from the same variables. The iOS header lifts by SHIFT with the toolbar |
+| Status bar | `hide()`; `show({ animation: 'FADE' })` | The same calls; on Android the show waits one frame after the show frame. Under Native interface, Obsidian's navigation hide and restore instead (see [Native interface (1.16.0)](#native-interface-1160)) |
+| Motion | Header: transform 0.3s ease-in-out, opacity 0.2s ease-in-out, 56px. Navbar: transform 0.3s ease-out (`translate` on 1.16.0), opacity 0.2s ease-in-out, 76px | The same durations and curves, and distances built from the same variables. The iOS header lifts by SHIFT with the toolbar; the iOS navbar is pinned by `translate`, which Obsidian's own transition animates on 1.16.0 |
 | Content under the bars | The Reading view scroller stays at top 0; the note scrolls under the header | Android: the bars' block collapses and a spacer stands in for it; iOS: the lift layout |
 | Scroll past end | Half the pane in Reading view | Half the list's height (Android) or of PANE − SHIFT (iOS) |
 

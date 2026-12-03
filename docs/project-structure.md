@@ -2,7 +2,7 @@
 title: Project structure
 description: Maps every source, test, and stylesheet file in the Dynamic Views plugin to its responsibility.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 # Project structure
 
@@ -59,7 +59,7 @@ dynamic-views/
 │   │   │   ├── ios-lift.ts           # IosLift: the lift layout, cover and shield, SHIFT and PANE, shield and top-zone timers
 │   │   │   ├── scroll-rules.ts       # createScrollRules(): the pure per-step hide and show decision
 │   │   │   ├── settle-slot.ts        # createSettleSlot(): one pending cleanup job, run once the list has been still
-│   │   │   ├── system-chrome.ts      # Status bar calls, root split mask (createRootMask()), body backgrounds, navbar hidden inlines, isKeyboardUp()
+│   │   │   ├── system-chrome.ts      # System bars (createSystemBars(): the status bar, or Obsidian's navigation under Native interface), root split mask (createRootMask()), body backgrounds, navbar hidden inlines, isKeyboardUp()
 │   │   │   └── tuning.ts             # Every full screen number: scroll rules, band tap, settle and resize waits, bar motion, slide distances, scroll-past-end fraction
 │   │   ├── grid-view.ts              # Grid layout view
 │   │   ├── masonry-view.ts           # Masonry layout view
@@ -90,7 +90,7 @@ dynamic-views/
 │   │   ├── hover-and-touch.ts        # Shared hover and touch interaction utilities
 │   │   ├── icon-alignment.ts         # Timestamp icon optical vertical alignment (live DOM measurement + boost ratio)
 │   │   ├── image.ts                  # Image path processing, wikilink stripping, URL validation
-│   │   ├── image-extraction.ts       # Image embed extraction from file content (wikilinks, Markdown, cardlink)
+│   │   ├── image-extraction.ts       # Image embed extraction from file content (wikilinks, Markdown, cardlink); which files can hold embeds
 │   │   ├── image-loader.ts           # Image load/error handlers, aspect ratio caching (external ratios in memory only) + fallbacks, the park decision for an unproven external picture and its proof
 │   │   ├── image-viewer.ts           # Image viewer trigger, clone build, input binding, the open's wiring and session registration, the three-stage close, public entry points
 │   │   ├── image-viewer-gestures.ts  # Image viewer gestures: assembles viewer-gestures/ behind setupImageViewerGestures, with the controls (zoom reset, key step, close state) and teardown
@@ -108,9 +108,12 @@ dynamic-views/
 │   │   │   ├── nav-target.ts         # Pure target math: navigation rects, which card an arrow key moves to, arrow key test
 │   │   │   └── selectors.ts          # Card selectors more than one module above matches against
 │   │   ├── markdown-parsing/         # Markdown syntax scanning the embed extractor and the text preview stripper share
-│   │   │   ├── blocks.ts             # Quote-, list- and comment-aware line scan for hidden blocks (fenced and indented code, block math, block comments) and where an unclosed one ends; line tests the inline scans share
+│   │   │   ├── blocks.ts             # Quote-, list- and comment-aware line scan for hidden blocks (fenced and indented code, block math, block comments, hidden raw HTML blocks), shown raw HTML blocks, and where an unclosed one ends; comment delimiters and the line and paragraph tests the inline scans share
+│   │   │   ├── definitions.ts        # Footnote and link reference definitions cut for the text preview, and reference links resolved to their text
+│   │   │   ├── inline-code.ts        # Inline code spans (backtick runs paired by length, escape-aware openers), shared by every inline scan
 │   │   │   ├── inline-math.ts        # Inline math ($…$, $$…$$) cut for the text preview, quote- and list-aware
-│   │   │   └── opaque-scan.ts        # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, block math, comments; block regions from blocks.ts) + cardlink block bodies
+│   │   │   ├── inline-syntax.ts      # Regex atoms for inline syntax (link labels, wikilinks, inline footnotes, HTML tags, autolinks) shared by the inline math cut and the text preview stripper
+│   │   │   └── opaque-scan.ts        # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, block math, raw HTML blocks, comments; block regions from blocks.ts) + cardlink block bodies, and the text with them cut out
 │   │   ├── multi-image/              # Multi-image covers and thumbnails in Slide and Scrub mode, split by what each part serves
 │   │   │   ├── frame-state.ts        # Which frame each multi-image <img> shows or awaits, and the source each card picture holds (a YouTube entry's start rung); the one write path for card picture src
 │   │   │   ├── hover-zoom.ts         # Cover hover zoom: eligibility for the frame a hover starts on, canceled on the first frame change
@@ -173,7 +176,7 @@ dynamic-views/
 │   │   ├── file-extension.ts         # File format + extension detection
 │   │   ├── icon-name.ts              # Lucide icon name validation against the memoized getIconIds() registry
 │   │   ├── image-release.ts          # Strips src/srcset from every img under a root: at once for an unmount, after a grace delay for discarded cards (parked pictures included) so their successors can join downloads in flight
-│   │   ├── link-parser.ts            # Frontmatter link parsing (internal/external)
+│   │   ├── link-parser.ts            # Frontmatter link parsing (internal/external); the Markdown destination reading the embed extractor shares
 │   │   ├── masonry-layout.ts         # Pure masonry positioning calculations
 │   │   ├── median.ts                 # Median of a list of numbers, sorting a copy so live arrays keep their order
 │   │   ├── note-content.ts           # Frontmatter strip + line-boundary truncation shared by the text preview and the embed extractor
@@ -273,6 +276,7 @@ dynamic-views/
 │   │   ├── constants.test.ts
 │   │   ├── content-loader.test.ts
 │   │   ├── content-visibility.test.ts
+│   │   ├── context-menu.test.ts
 │   │   ├── css-color.test.ts
 │   │   ├── data-transform.test.ts
 │   │   ├── display-styles.test.ts
@@ -309,6 +313,8 @@ dynamic-views/
 │   │   ├── keyboard-nav-unhide.test.ts
 │   │   ├── markdown-parsing/
 │   │   │   ├── blocks.test.ts
+│   │   │   ├── definitions.test.ts
+│   │   │   ├── inline-code.test.ts
 │   │   │   ├── inline-math.test.ts
 │   │   │   └── opaque-scan.test.ts
 │   │   ├── multi-image/
@@ -358,7 +364,7 @@ dynamic-views/
 │   │   ├── bases-config.ts           # createBasesConfigStub() — minimal BasesViewConfig stand-in
 │   │   ├── card-view-harness.ts      # CardViewHarness — the minimal constructed CardViewShared; contentHiddenReveal — the shared content-hidden reveal methods for a plain view stub
 │   │   ├── frame-queue.ts            # installFakeRaf — a manual rAF queue a suite flushes frame by frame
-│   │   ├── full-screen-fixtures.ts   # Phone full screen fixtures: the Capacitor StatusBar stub installed at import (statusBar), makeDOM, makePlugin, the fake workspace (activateLeaf, resetWorkspace, leafChangeListenerCount), stubLiftLayout, addSearchRow, addMaskedRootSplit, setKeyboardHeight, deliverResize, scrollListTo, mousedown, touch
+│   │   ├── full-screen-fixtures.ts   # Phone full screen fixtures: the Capacitor StatusBar stub installed at import (statusBar), the navigation stub (mobileNavigation), setNativeChrome, makeDOM, makePlugin, the fake workspace (activateLeaf, resetWorkspace, leafChangeListenerCount), stubLiftLayout, addSearchRow, addMaskedRootSplit, setKeyboardHeight, deliverResize, scrollListTo, mousedown, touch
 │   │   ├── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, fireTouch, flushMicrotasks (re-exported from async.ts), mountDualImageEmbed
 │   │   ├── preload-fixtures.ts       # Preload worker and status probe stubs: the Image stubs (LoadingImage, HttpFailingImage, DeferredImage), usePreloadStubs, mockStatus, requestedUrls, deferred (re-exported from async.ts)
 │   │   ├── resize-observer.ts        # InertResizeObserver, RecordingResizeObserver, StubResizeObserver — the ResizeObserver stand-ins jsdom lacks: one that never delivers, one recording each instance with spies and its callback, one recording what it observes and delivering a content-box entry

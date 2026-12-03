@@ -1329,6 +1329,17 @@ describe('image-loader', () => {
       expect(saved[0]).toEqual({ 'app://x/written.jpg': 0.333 });
     });
 
+    // The invert marker follows the mtime query, so a key read with it on would leave an inverted image's ratio unpersisted
+    it('persists an inverted embed under the key its plain embed shares', () => {
+      installIO(null);
+      loadImage('app://local/dir/b.png?1#dynamic-views-invert', 200, 100);
+      vi.advanceTimersByTime(DEBOUNCE_MS);
+
+      expect(saved).toEqual([{ 'app://local/dir/b.png': 0.5 }]);
+      // Another mtime misses the in-memory entry and reads the persisted one
+      expect(getCachedAspectRatio('app://local/dir/b.png?2')).toBe(0.5);
+    });
+
     it('drops the oldest entries when the store exceeds its cap', () => {
       const seeded: Record<string, number> = {};
       for (let i = 0; i < MAX_PERSISTED; i++) {

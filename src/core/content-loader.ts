@@ -8,6 +8,7 @@ import {
 import { resolveVisualValue } from './visual-value';
 import type { PropertyValueItem } from './property-extraction';
 import {
+  canHoldImageEmbeds,
   extractImageEmbeds,
   withEmbedExtractionDefaults,
   type EmbedExtractionOptions,
@@ -19,7 +20,7 @@ import {
   pathFileNameKey,
 } from './image-loader';
 import {
-  loadNotePreview,
+  loadNoteContentPreview,
   hasTextPreviewValue,
   type TextPreviewOptions,
 } from './text-preview';
@@ -583,6 +584,10 @@ export async function loadImageForEntry(
         },
       };
     }
+    // No property image to resolve and no text that could hold an embed: empty, known without reading the file
+    if (imagePropertyValues.length === 0 && !canHoldImageEmbeds(file)) {
+      return { immediate: { ...EMPTY_IMAGE_OUTCOME } };
+    }
 
     // Defaults applied before the key, so absent options key the same as the
     // defaults extraction reads them as
@@ -624,16 +629,28 @@ export async function loadImageForEntry(
 /** Loads in flight at once for the parallel loaders below — bounds concurrency so a large view does not fire hundreds of reads/network requests in a single tick. */
 const LOAD_CONCURRENCY = 32;
 
+/** Longest run of back-to-back loads before the pool gives the event loop a turn. A warm `cachedRead` resolves without leaving the microtask queue, so after a setting change empties the content cache, a view's parsing otherwise runs as one long task: 70–135 ms for 70 notes of 20KB on desktop. */
+const LOAD_SLICE_MS = 8;
+
 /** Run `task` over every item with at most `LOAD_CONCURRENCY` in flight. A pool of workers pulls from one shared index, so a slow load holds up only its own worker — fixed batches made every item wait on the slowest one of the batch before it. Each task writes its own result into a cache, so completion order does not matter. */
 async function runPooled<T>(
   items: T[],
   task: (item: T) => Promise<void>
 ): Promise<void> {
   let nextIndex = 0;
+  // Start of the current unbroken microtask run; a zero-delay timer clears it, since the timer firing proves the event loop has had a turn
+  let sliceStart: number | null = null;
   const worker = async (): Promise<void> => {
     // The index is claimed before the await, so no two workers take one item
     while (nextIndex < items.length) {
       await task(items[nextIndex++]);
+      const now = performance.now();
+      if (sliceStart === null) {
+        sliceStart = now;
+        window.setTimeout(() => (sliceStart = null), 0);
+      } else if (now - sliceStart >= LOAD_SLICE_MS) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      }
     }
   };
   const workers: Promise<void>[] = [];
@@ -678,11 +695,10 @@ async function resolveTextPreview(
 ): Promise<string> {
   const { file } = entry;
   try {
-    return await loadNotePreview(
+    return await loadNoteContentPreview(
       file,
       app,
-      entry.textPreviewData,
-      options,
+      options.omitFirstLineInTextPreview,
       entry.fileName,
       entry.titleString
     );

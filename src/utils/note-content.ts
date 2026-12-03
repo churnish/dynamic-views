@@ -2,8 +2,8 @@
  * Raw note content handling shared by the two readers of a note's body — the text preview and the image embed extractor — so both agree on where the body starts and where a size cap cuts it.
  */
 
-/** Opening `---` line through the first later line starting with `---`, CRLF or LF, even when that closing line ends the file. */
-const FRONTMATTER_REGEX = /^---\r?\n[\s\S]*?\r?\n---/;
+/** Opening `---` line through the first later line starting with `---`, CRLF or LF, even when that closing line ends the file. The body group is lazily optional, so the empty block `---\n---` closes at its own second line rather than at a later `---` line. */
+const FRONTMATTER_REGEX = /^---\r?\n(?:[\s\S]*?\r?\n)??---/;
 
 /** `content` without its leading frontmatter block. Content with no closed frontmatter comes back unchanged. */
 export function stripFrontmatter(content: string): string {

@@ -81,6 +81,7 @@ describe('cutInlineMath', () => {
       'see [a $x](b) y$ c',
       'see [a $x][ref] y$ c',
       'see <https://x.com/$a> y$ c',
+      'see <a$b@x.com> y$ c',
       'see https://x.com/$a y$ c',
       'see www.x.com/$a y$ c',
       'see <span title="$a"> y$ c',
@@ -90,14 +91,18 @@ describe('cutInlineMath', () => {
   });
 
   it('should not pair `$` across the empty line a cut block leaves', () => {
-    const cut = scanOpaque('a $x\n```\ncode\n```\ny$ b').cutBlocks();
+    const cut = scanOpaque('a $x\n```\ncode\n```\ny$ b').cutHidden();
     expect(cutInlineMath(cut)).toBe(cut);
   });
 
-  it('should never read an escape placeholder as a delimiter', () => {
-    // The caller replaces `\$` with a placeholder before the cut
-    const input = 'a ESCAPED0x$ b';
-    expect(cutInlineMath(input)).toBe(input);
+  // Each span's closer search starts past the last one, so a closer found for an earlier opener is never reused
+  it('should cut every span on a line', () => {
+    expect(cutInlineMath('a $x$ b $y$ c $z$ d')).toBe('a  b  c  d');
+  });
+
+  it('should cut a span after an opener whose closer search failed', () => {
+    expect(cutInlineMath('a $x\n\ny$ b $z$ c')).toBe('a $x\n\ny$ b  c');
+    expect(cutInlineMath('a $$x\n\ny$$ b $$z$$ c')).toBe('a $$x\n\nyz$$ c');
   });
 
   it('should leave an opener with no closer literal and scan on', () => {
@@ -112,7 +117,7 @@ describe('cutInlineMath', () => {
 
     it('should read a `$` pair only after comments are cut', () => {
       const cut = (input: string) =>
-        cutInlineMath(scanOpaque(input).cutComments());
+        cutInlineMath(scanOpaque(input).cutHidden());
       expect(cut('a $x %%c$%% y$ b')).toBe('a  b');
       expect(cut('a $x\n%%c%%\ny$ b')).toBe('a $x\n\ny$ b');
     });
@@ -138,19 +143,32 @@ describe('cutInlineMath', () => {
     });
   });
 
+  // Growth, not wall-clock time: a time bound either misses a quadratic scan on a fast machine or flakes on a slow one. Eight times the input must cost well under 64 times the time.
   describe('cost', () => {
-    it('should cut a 20KB price table in under 50 ms', () => {
-      const table = '| Item | $5 | $10 |\n'.repeat(1000);
-      const start = performance.now();
-      cutInlineMath(table);
-      expect(performance.now() - start).toBeLessThan(50);
+    /** The best of five timings of `run`, which damps a garbage collection pause landing in one of them. */
+    const bestOfFive = (run: () => void): number => {
+      let best = Infinity;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const started = performance.now();
+        run();
+        best = Math.min(best, performance.now() - started);
+      }
+      return best;
+    };
+    const growth = (input: (repeats: number) => string): number =>
+      bestOfFive(() => cutInlineMath(input(16_000))) /
+      bestOfFive(() => cutInlineMath(input(2_000)));
+
+    it('grows near linearly on a price table', () => {
+      expect(
+        growth((repeats) => '| Item | $5 | $10 |\n'.repeat(repeats))
+      ).toBeLessThan(25);
     });
 
-    it('should cut a 20KB price paragraph in under 50 ms', () => {
-      const paragraph = 'Cost $5 and $10 then $15. '.repeat(800);
-      const start = performance.now();
-      cutInlineMath(paragraph);
-      expect(performance.now() - start).toBeLessThan(50);
+    it('grows near linearly on a price paragraph', () => {
+      expect(
+        growth((repeats) => 'Cost $5 and $10 then $15. '.repeat(repeats))
+      ).toBeLessThan(25);
     });
   });
 });

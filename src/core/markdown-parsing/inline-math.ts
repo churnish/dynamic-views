@@ -11,37 +11,87 @@
  */
 
 import {
-  INLINE_CODE_REGEX,
   findInlineSearchEnd,
   isInlineSpanStopLine,
   measureIndent,
   readListMarker,
   readQuotePrefix,
+  withoutCarriageReturn,
   type TextRange,
 } from './blocks';
+import { findInlineCodeSpans } from './inline-code';
+import {
+  AUTOLINK_EMAIL,
+  AUTOLINK_URI,
+  HTML_TAG,
+  INLINE_FOOTNOTE,
+  LINK_DESTINATION,
+  LINK_LABEL,
+  WIKILINK_CHAR,
+} from './inline-syntax';
 
 /** Spans other than inline code in which a `$` is literal, never an opener: wikilinks and embeds, Markdown links (text and destination), reference links, inline footnotes, autolinks, bare URLs and HTML tags. */
 const LITERAL_SPAN_PATTERNS: readonly RegExp[] = [
-  /!?\[\[(?:[^\]\n]|\](?!\]))*\]\]/g,
-  /\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]\([^)\n]*\)/g,
-  /\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]\[[^[\]\n]*\]/g,
-  /\^\[[^\]]*\]/g,
-  /<[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*>/g,
+  new RegExp(String.raw`!?\[\[${WIKILINK_CHAR}*\]\]`, 'g'),
+  new RegExp(String.raw`\[${LINK_LABEL}\]${LINK_DESTINATION}`, 'g'),
+  new RegExp(String.raw`\[${LINK_LABEL}\]\[[^[\]\n]*\]`, 'g'),
+  new RegExp(INLINE_FOOTNOTE, 'g'),
+  new RegExp(`<(?:${AUTOLINK_URI}|${AUTOLINK_EMAIL})>`, 'g'),
   /\b(?:https?:\/\/|www\.)[^\s<>]+/g,
-  /<\/?[a-zA-Z][^>]*>/g,
+  new RegExp(HTML_TAG, 'g'),
 ];
 
 /** Every literal span in the text, ascending by start; spans may overlap. */
 function findLiteralSpans(text: string): TextRange[] {
-  const spans: TextRange[] = [];
-  // `matchAll` starts from the pattern's `lastIndex`, which a shared global regex may have left set
-  INLINE_CODE_REGEX.lastIndex = 0;
-  for (const pattern of [INLINE_CODE_REGEX, ...LITERAL_SPAN_PATTERNS]) {
+  const spans: TextRange[] = findInlineCodeSpans(text).map(
+    ({ start, end }) => ({ start, end })
+  );
+  for (const pattern of LITERAL_SPAN_PATTERNS) {
     for (const match of text.matchAll(pattern)) {
       spans.push({ start: match.index, end: match.index + match[0].length });
     }
   }
   return spans.sort((a, b) => a.start - b.start);
+}
+
+/** Random access to a text's lines by position. Plain functions, not methods, so a caller can destructure them. */
+interface LineIndex {
+  /** The line holding a position */
+  lineOf: (position: number) => number;
+  lineStart: (line: number) => number;
+  /** Where the line's newline sits, or the text's length for the last line */
+  lineEnd: (line: number) => number;
+  /** The line's text without the `\r` of a CRLF ending */
+  lineText: (line: number) => string;
+}
+
+function createLineIndex(text: string): LineIndex {
+  const starts = [0];
+  for (
+    let at = text.indexOf('\n');
+    at !== -1;
+    at = text.indexOf('\n', at + 1)
+  ) {
+    starts.push(at + 1);
+  }
+  const lineEnd = (line: number): number =>
+    line + 1 < starts.length ? starts[line + 1] - 1 : text.length;
+  return {
+    lineOf: (position) => {
+      let low = 0;
+      let high = starts.length - 1;
+      while (low < high) {
+        const middle = (low + high + 1) >> 1;
+        if (starts[middle] <= position) low = middle;
+        else high = middle - 1;
+      }
+      return low;
+    },
+    lineStart: (line) => starts[line],
+    lineEnd,
+    lineText: (line) =>
+      withoutCarriageReturn(text.slice(starts[line], lineEnd(line))),
+  };
 }
 
 function isSpaceOrTab(char: string | undefined): boolean {
@@ -58,28 +108,7 @@ function isSpaceOrTab(char: string | undefined): boolean {
 export function cutInlineMath(text: string): string {
   if (!text.includes('$')) return text;
 
-  const lineStarts = [0];
-  for (
-    let at = text.indexOf('\n');
-    at !== -1;
-    at = text.indexOf('\n', at + 1)
-  ) {
-    lineStarts.push(at + 1);
-  }
-  const lineOf = (position: number): number => {
-    let low = 0;
-    let high = lineStarts.length - 1;
-    while (low < high) {
-      const middle = (low + high + 1) >> 1;
-      if (lineStarts[middle] <= position) low = middle;
-      else high = middle - 1;
-    }
-    return low;
-  };
-  const lineEndOf = (line: number): number =>
-    line + 1 < lineStarts.length ? lineStarts[line + 1] - 1 : text.length;
-  const lineText = (line: number): string =>
-    text.slice(lineStarts[line], lineEndOf(line)).replace(/\r$/, '');
+  const { lineOf, lineStart, lineEnd, lineText } = createLineIndex(text);
 
   // Content offset of the list item each line continues, or -1; filled by walking back through the paragraph to its marker line, once per line
   const itemOffsets = new Map<number, number>();
@@ -114,7 +143,7 @@ export function cutInlineMath(text: string): string {
     if (next !== undefined && next >= '0' && next <= '9') return false;
     if (!isSpaceOrTab(text[position - 1])) return true;
     const line = lineOf(position);
-    const prefixEnd = readQuotePrefix(text, lineStarts[line]).end;
+    const prefixEnd = readQuotePrefix(text, lineStart(line)).end;
     if (position === prefixEnd) return true;
     let before = position - 1;
     while (before >= prefixEnd && isSpaceOrTab(text[before])) before--;
@@ -182,12 +211,7 @@ export function cutInlineMath(text: string): string {
     const searchEnd =
       closeAt === -1
         ? text.length
-        : findInlineSearchEnd(
-            text,
-            lineStarts[line],
-            lineEndOf(line),
-            closeEnd
-          );
+        : findInlineSearchEnd(text, lineStart(line), lineEnd(line), closeEnd);
     if (searchEnd < closeEnd) {
       if (isDouble) doubleFailedBefore = searchEnd;
       else singleFailedBefore = searchEnd;

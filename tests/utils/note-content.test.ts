@@ -12,6 +12,12 @@ describe('stripFrontmatter', () => {
     expect(stripFrontmatter('---\ntitle: x\n---')).toBe('');
   });
 
+  it('strips an empty block at its own closing line', () => {
+    expect(stripFrontmatter('---\n---\nIntro\n\n---\n\nRest')).toBe(
+      '\nIntro\n\n---\n\nRest'
+    );
+  });
+
   it('leaves content whose block never closes unchanged', () => {
     const content = '---\ntitle: x\nBody';
 

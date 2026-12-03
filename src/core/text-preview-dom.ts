@@ -73,30 +73,29 @@ function syncPreviewsBoxClasses(previewsEl: HTMLElement): void {
   );
 }
 
+/** The text `setTextPreviewContent` last wrote into each element. Weak, so a culled card leaves nothing behind. */
+const writtenTextPreviews = new WeakMap<HTMLElement, string>();
+
 /**
  * Sets content on a text preview element.
  *
  * Text holding a line break splits at paragraph breaks (\n\n) into <p> elements. Only a text preview property value can hold one, and its line breaks render by design (#397) — sanitizeForTextPreview collapses note content onto a single line. Margins between <p>s provide visual paragraph separation without blank lines that would cause -webkit-line-clamp to place ellipsis on empty lines.
+ *
+ * Text equal to what the element already holds writes nothing: an in-place card update after a property-only edit keeps the preview's subtree, so its style and layout stay valid and a text selection in it survives. A clamp pass clears and measures every preview it visits, so a kept subtree is clamped as before.
  */
 export function setTextPreviewContent(el: HTMLElement, text: string): void {
+  if (writtenTextPreviews.get(el) === text) return;
+  writtenTextPreviews.set(el, text);
+  el.empty();
   if (text.includes('\n')) {
-    el.textContent = '';
     el.classList.add('has-paragraphs');
     const paragraphs = text.split(/\n\n+/);
     for (const paraText of paragraphs) {
       el.createEl('p', { text: paraText });
     }
   } else {
-    // Wrap in a span rather than setting textContent directly: _text-selection.scss
-    // blocks user-select on .card-text-preview (so empty space in the -webkit-box
-    // stays non-selectable) and re-enables it on .card-text-preview-text and <p>.
-    // A bare text node has no element to carry that override, leaving
-    // single-paragraph previews unselectable. poster.ts also keys tap-target
-    // detection off .card-text-preview-text.
-    el.textContent = '';
     el.classList.remove('has-paragraphs');
-    // Empty text gets no span — nothing to make selectable, and the caller
-    // removes the wrapper outright in that case.
+    // Wrapped in a span rather than set as textContent: _text-selection.scss blocks user-select on .card-text-preview (so empty space in the -webkit-box stays non-selectable) and re-enables it on .card-text-preview-text and <p>, and a bare text node has no element to carry that override. poster.ts also keys tap-target detection off .card-text-preview-text. Empty text gets no span — nothing to make selectable, and the caller removes the wrapper outright in that case
     if (text) {
       el.createSpan({ cls: 'card-text-preview-text', text });
     }

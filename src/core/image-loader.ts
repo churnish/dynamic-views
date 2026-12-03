@@ -1,6 +1,6 @@
 import { afterTwoFrames } from '../utils/after-two-frames';
 import { getOwnerWindow } from '../utils/owner-window';
-import { isClearedImageSrc, isExternalUrl } from './image';
+import { isClearedImageSrc, isExternalUrl, stripInvertMarker } from './image';
 import { MAX_MULTI_IMAGES } from './constants';
 import {
   assignFrame,
@@ -316,7 +316,8 @@ function hydratePersistedRatios(): void {
 /** Persist key for an image src, or null when the src is not vault-resource shaped. */
 function stripTimestampQuery(src: string): string | null {
   // Vault resource URLs carry a pure-numeric mtime query; external URLs with semantic queries and query-less srcs are left alone
-  const match = /^(.*)\?\d+$/.exec(src);
+  // The invert marker follows the mtime query, so without stripping it an inverted image's ratio is never persisted and Masonry lays its card out against pre-image heights on every first open after a restart; plain and inverted embeds of one file share one entry
+  const match = /^(.*)\?\d+$/.exec(stripInvertMarker(src));
   return match ? match[1] : null;
 }
 

@@ -4,13 +4,24 @@ import { scanOpaque } from '../../../src/core/markdown-parsing/opaque-scan';
 import { extractImageEmbeds } from '../../../src/core/image-extraction';
 import { sanitizeForTextPreview } from '../../../src/core/text-preview';
 
-/** Cut every comment out of `content`, using full code detection. */
+/** Cut every hidden block and inline comment out of `content`. */
 function cut(content: string): string {
-  return scanOpaque(content).cutComments();
+  return scanOpaque(content).cutHidden();
+}
+
+/** The best of five timings of `run`, which damps a garbage collection pause landing in one of them. */
+function bestOfFive(run: () => void): number {
+  let best = Infinity;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const started = performance.now();
+    run();
+    best = Math.min(best, performance.now() - started);
+  }
+  return best;
 }
 
 describe('opaque-scan', () => {
-  describe('cutComments', () => {
+  describe('cutHidden', () => {
     it('should cut a closed Obsidian comment', () => {
       expect(cut('ab %%hide%% cd')).toBe('ab  cd');
     });
@@ -20,8 +31,7 @@ describe('opaque-scan', () => {
     });
 
     it('should treat the earliest opener as the comment', () => {
-      // The `%%` sits inside the HTML comment, so it is comment text — the
-      // trailing content must survive. Matches Obsidian's renderer.
+      // The `%%` sits inside the HTML comment, so it is comment text — the trailing content must survive. Matches Obsidian's renderer.
       expect(cut('A <!-- %% --> tail')).toBe('A  tail');
     });
 
@@ -33,14 +43,13 @@ describe('opaque-scan', () => {
       expect(cut('Code `%%` here. Tail.')).toBe('Code `%%` here. Tail.');
     });
 
+    // The block goes as one empty line, and the `%%` inside it opens nothing that could hide `b`
     it('should ignore an opener inside a fenced block', () => {
-      const input = 'a\n```\n%%\n```\nb';
-      expect(cut(input)).toBe(input);
+      expect(cut('a\n```\n%%\n```\nb')).toBe('a\n\nb');
     });
 
     it('should ignore an opener inside indented code', () => {
-      const input = 'text\n\n    %% indented\n\ntail';
-      expect(cut(input)).toBe(input);
+      expect(cut('text\n\n    %% indented\n\ntail')).toBe('text\n\n\n\ntail');
     });
 
     it('should resume scanning after a skipped in-code opener', () => {
@@ -57,9 +66,7 @@ describe('opaque-scan', () => {
     });
 
     it('should handle degenerate delimiter forms', () => {
-      // `%%` opens and closes with the same token, and `<!-->` closes inside the
-      // opener's own characters — both are easy to scan into an infinite or
-      // runaway range
+      // `%%` opens and closes with the same token, and `<!-->` closes inside the opener's own characters — both are easy to scan into an infinite or runaway range
       expect(cut('%%%%')).toBe('');
       expect(cut('%%a%%b%%c%%')).toBe('b');
       expect(cut('x<!-->y')).toBe('xy');
@@ -68,8 +75,7 @@ describe('opaque-scan', () => {
     });
 
     it('should cut every comment in an interleaved fixture', () => {
-      // Fenced, indented, and inline code all shielding an opener, with a real
-      // comment on either side of them
+      // Fenced, indented, and inline code all shielding an opener, with a real comment on either side of them
       const input = [
         'intro %%one%% text',
         '',
@@ -83,22 +89,57 @@ describe('opaque-scan', () => {
       ].join('\n');
 
       expect(cut(input)).toBe(
-        [
-          'intro  text',
-          '',
-          '```',
-          '%% fenced literal',
-          '```',
-          '',
-          '    %% indented literal',
-          '',
-          'tail `%%` and  end',
-        ].join('\n')
+        ['intro  text', '', '', '', '', '', 'tail `%%` and  end'].join('\n')
       );
+    });
+
+    // Each search for a closer must start past the last comment, or a stale `-->` is reused
+    it('should cut two inline HTML comments on one line', () => {
+      expect(cut('x <!-- a --> y <!-- b --> z')).toBe('x  y  z');
+    });
+
+    it('should leave an escaped opener as literal text', () => {
+      expect(cut('a \\%%b%% c')).toBe('a \\%%b%% c');
+      expect(cut('a \\<!-- b --> c')).toBe('a \\<!-- b --> c');
+    });
+
+    it('should read an opener after an escaped backslash as an opener', () => {
+      expect(cut('a \\\\%%b%% c')).toBe('a \\\\ c');
+    });
+
+    // Matches Obsidian's renderer: a backslash inside a comment is comment text
+    it('should close a comment at an escaped closer', () => {
+      expect(cut('a %% x \\%% y %% b')).toBe('a  y %% b');
+      expect(cut('a <!-- x \\--> y --> b')).toBe('a  y --> b');
+    });
+
+    it('should cut a block and the inline comment after its closer in one pass', () => {
+      // The text after a block comment's closer stays where it was, so its `%%` is read as inline and stays literal unclosed
+      expect(cut('text\n\n<!-- c --> %% x\nrest')).toBe(
+        'text\n\n\n %% x\nrest'
+      );
+    });
+
+    // One long paragraph of openers whose only closer sits past a blank line: each opener's `-->` search fails at the same place, which the scan must learn once
+    it('grows near linearly on a paragraph of unclosed HTML openers', () => {
+      const time = (repeats: number) =>
+        bestOfFive(() => cut('a <!-- b\n'.repeat(repeats) + '\n-->'));
+      expect(time(8000) / time(1000)).toBeLessThan(25);
     });
   });
 
-  describe('cutComments inline vs block form', () => {
+  describe('cutHidden in a shown raw HTML block', () => {
+    it('should leave a `%%` comment as text', () => {
+      expect(cut('<div>\n%% a %%\n</div>')).toBe('<div>\n%% a %%\n</div>');
+    });
+
+    it('should cut an HTML comment, which is HTML', () => {
+      expect(cut('<div>\n<!-- a --> b\n</div>')).toBe('<div>\n b\n</div>');
+      expect(cut('<div>\n<!--\nx\n-->\n</div>')).toBe('<div>\n\n</div>');
+    });
+  });
+
+  describe('cutHidden inline vs block form', () => {
     it('should leave an unclosed inline opener as literal text', () => {
       expect(cut('Visible AAA %% rest of this line BBB')).toBe(
         'Visible AAA %% rest of this line BBB'
@@ -112,18 +153,17 @@ describe('opaque-scan', () => {
     });
 
     it('should not treat a lone third percent sign as a closer', () => {
-      // `%%%` is inline form (the line has a further `%` after the opener) with
-      // no closer, so nothing is hidden
+      // `%%%` is inline form (the line has a further `%` after the opener) with no closer, so nothing is hidden
       expect(cut('%%%')).toBe('%%%');
     });
 
     it('should run an unclosed block opener to the end of content', () => {
-      expect(cut('a\n%%\nhidden')).toBe('a\n');
-      expect(cut('a\n<!--\nhidden')).toBe('a\n');
+      expect(cut('a\n%%\nhidden')).toBe('a\n\n');
+      expect(cut('a\n<!--\nhidden')).toBe('a\n\n');
     });
 
     it('should close a block opener at a later line', () => {
-      expect(cut('%%\nhidden\n%%\nafter')).toBe('\nafter');
+      expect(cut('%%\nhidden\n%%\nafter')).toBe('\n\nafter');
     });
   });
 
@@ -165,6 +205,29 @@ describe('opaque-scan', () => {
       expect(scan.isOpaque(input.indexOf('hidden'))).toBe(true);
       expect(scan.isOpaque(input.indexOf(' b'))).toBe(false);
     });
+
+    // Obsidian shows `![[a.png]] z`, the embed as code: the backtick inside the comment pairs with nothing
+    it('should read a code span after a block comment closer mid-line', () => {
+      const input = '%%\nx ` %% `![[a.png]]` z';
+      const scan = scanOpaque(input);
+      expect(scan.isOpaque(input.indexOf('![['))).toBe(true);
+      expect(scan.isOpaque(input.indexOf(' z'))).toBe(false);
+    });
+
+    it('should treat a raw HTML block as opaque', () => {
+      const input = '<pre>\n![[a.png]]\n</pre>\n\nafter';
+      const scan = scanOpaque(input);
+      expect(scan.isOpaque(input.indexOf('![['))).toBe(true);
+      expect(scan.isOpaque(input.indexOf('after'))).toBe(false);
+    });
+
+    // Reading view parses no Markdown inside a block shown as text, so an embed there renders nothing
+    it('should treat a shown raw HTML block as opaque', () => {
+      const input = '<div>\n![[a.png]] x\n</div>\n\nafter';
+      const scan = scanOpaque(input);
+      expect(scan.isOpaque(input.indexOf('![['))).toBe(true);
+      expect(scan.isOpaque(input.indexOf('after'))).toBe(false);
+    });
   });
 
   describe('cardlinkBlocks', () => {
@@ -186,11 +249,7 @@ describe('opaque-scan', () => {
   });
 
   /**
-   * Both consumers of the scan read the same ranges, and a change to it can move
-   * one without the other. These fixtures assert MUTUAL AGREEMENT — that the
-   * extractor and the preview reach the same verdict about a region — not
-   * fidelity to how Obsidian renders it. Renderer fidelity is asserted in each
-   * consumer's own suite.
+   * Both consumers of the scan read the same ranges, and a change to it can move one without the other. These fixtures assert MUTUAL AGREEMENT — that the extractor and the preview reach the same verdict about a region — not fidelity to how Obsidian renders it. Renderer fidelity is asserted in each consumer's own suite.
    */
   describe('consumer agreement', () => {
     const RESOURCE_PATH = 'app://local/a.png';
@@ -204,7 +263,7 @@ describe('opaque-scan', () => {
 
     beforeEach(() => {
       mockApp = new App();
-      mockFile = { path: 'note.md' } as TFile;
+      mockFile = { path: 'note.md', extension: 'md' } as TFile;
       mockApp.metadataCache.getFirstLinkpathDest = vi
         .fn()
         .mockReturnValue({ extension: 'png' });
@@ -214,10 +273,7 @@ describe('opaque-scan', () => {
     /**
      * What each consumer kept from one fixture.
      *
-     * The embed answers for the extractor and the marker word for the preview,
-     * because the preview strips embeds and the extractor never sees prose. Both
-     * sit in the same region, so a disagreement about whether that region renders
-     * shows up as one surviving without the other.
+     * The embed answers for the extractor and the marker word for the preview, because the preview strips embeds and the extractor never sees prose. Both sit in the same region, so a disagreement about whether that region renders shows up as one surviving without the other.
      */
     async function verdicts(content: string) {
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue(content);
@@ -255,9 +311,7 @@ describe('opaque-scan', () => {
     });
 
     it('should agree on an opener inside a fenced block', async () => {
-      // The region sits after the block on purpose: an embed written inside a
-      // fence is dropped by both consumers for reasons that have nothing to do
-      // with the comment scan, so that phrasing would pass vacuously
+      // The region sits after the block on purpose: an embed written inside a fence is dropped by both consumers for reasons that have nothing to do with the comment scan, so that phrasing would pass vacuously
       expect(
         await verdicts(['```', '%%', '```', '', REGION].join('\n'))
       ).toEqual(KEPT);
@@ -335,6 +389,49 @@ describe('opaque-scan', () => {
       expect(
         await verdicts(`para <!-- x\n$$\nm\n$$\n${REGION} --> tail`)
       ).toEqual(KEPT);
+    });
+
+    // The text after a block comment's closer keeps its place mid-line, so its unclosed `%%` stays literal: Obsidian shows `text %% x`, then the region
+    it('should agree on an unclosed opener after a block comment closer', async () => {
+      expect(
+        await verdicts(`text\n\n<!-- c --> %% x\n${REGION}\nmore`)
+      ).toEqual(KEPT);
+    });
+
+    // The quote's end closes its fence, and the indented line after it renders nothing
+    it('should agree on an indented comment after a fence closed by its quote', async () => {
+      expect(await verdicts(`> \`\`\`\n    <!-- ${REGION} -->`)).toEqual(
+        HIDDEN
+      );
+    });
+
+    // A later `%` on the line, escaped or not, makes the `%%` inline, and with no closer it stays literal
+    it('should agree on a `%%` line holding an escaped percent sign', async () => {
+      expect(await verdicts(`Intro\n%% 50\\% off\n${REGION}\n\nTail`)).toEqual(
+        KEPT
+      );
+    });
+
+    it('should agree on an inline comment after a line an escape keeps from opening math', async () => {
+      expect(
+        await verdicts(`Intro\n\n$$ a \\$$\nmore %%${REGION}%% tail\n\nTail`)
+      ).toEqual(HIDDEN);
+    });
+
+    it('should agree on an inline comment after a fence line refused for its info string', async () => {
+      expect(
+        await verdicts(`Intro\n\n\`\`\`js\\\`\nmore %%${REGION}%% tail\n\nTail`)
+      ).toEqual(HIDDEN);
+    });
+
+    it('should agree on an escaped opener', async () => {
+      expect(await verdicts(`Intro \\%% ${REGION} %% tail`)).toEqual(KEPT);
+    });
+
+    it('should agree on a raw HTML block', async () => {
+      expect(await verdicts(`<pre>\n${REGION}\n</pre>\n\nTail`)).toEqual(
+        HIDDEN
+      );
     });
   });
 });

@@ -59,15 +59,10 @@ vi.mock('../../src/core/image-extraction', async (importOriginal) => ({
   extractImageEmbeds: vi.fn(),
 }));
 
-// Mock text-preview utility
-vi.mock('../../src/core/text-preview', () => ({
-  loadNotePreview: vi.fn(),
-  hasTextPreviewValue: vi.fn(
-    (value: unknown) =>
-      value != null &&
-      (typeof value === 'string' || typeof value === 'number') &&
-      String(value).trim().length > 0
-  ),
+// Only the note read is mocked: the loader's property value gate runs the real hasTextPreviewValue
+vi.mock('../../src/core/text-preview', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/core/text-preview')>()),
+  loadNoteContentPreview: vi.fn(),
 }));
 
 describe('content-loader', () => {
@@ -79,7 +74,7 @@ describe('content-loader', () => {
     extractImageEmbeds: Mock;
   };
   let mockPreviewUtils: {
-    loadNotePreview: Mock;
+    loadNoteContentPreview: Mock;
   };
 
   beforeEach(async () => {
@@ -109,7 +104,7 @@ describe('content-loader', () => {
     mockImageUtils.extractImageEmbeds.mockResolvedValue(extractedEmbeds([]));
 
     mockPreviewUtils = (await import('../../src/core/text-preview')) as any;
-    mockPreviewUtils.loadNotePreview.mockResolvedValue('preview text');
+    mockPreviewUtils.loadNoteContentPreview.mockResolvedValue('preview text');
   });
 
   describe('loadImageForEntry', () => {
@@ -398,10 +393,12 @@ describe('content-loader', () => {
       imageFile.path = 'photos/sunset.png';
       imageFile.extension = 'png';
 
+      (mockApp.vault as any).getResourcePath = vi.fn();
+
       await loadImageForEntry(imageFile, mockApp, [], 'never', imageCache);
 
-      // Should proceed to normal loading (no self-assign)
-      expect(mockImageUtils.processImagePaths).toHaveBeenCalled();
+      expect(mockApp.vault.getResourcePath).not.toHaveBeenCalled();
+      expect(imageCache.get(imageFile)?.hasImage).toBe(false);
     });
 
     it('should skip self-assign for image file already in cache', async () => {
@@ -461,6 +458,69 @@ describe('content-loader', () => {
 
       // Should proceed to normal loading (no self-assign)
       expect(mockImageUtils.processImagePaths).toHaveBeenCalled();
+    });
+
+    // A PDF or video read as text costs a full read and decode for nothing
+    it.each(['pdf', 'mp4', 'zip'])(
+      'answers a .%s file with no property image without reading it',
+      async (extension) => {
+        const imageCache = new WeakMap<TFile, ImageOutcome>();
+        const otherFile = new TFile();
+        otherFile.path = `files/doc.${extension}`;
+        otherFile.extension = extension;
+
+        await loadImageForEntry(otherFile, mockApp, [], 'always', imageCache);
+
+        expect(mockImageUtils.extractImageEmbeds).not.toHaveBeenCalled();
+        expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
+        expect(imageCache.get(otherFile)).toEqual({
+          images: null,
+          reserveImages: null,
+          hasImage: false,
+          color: null,
+          icon: null,
+          text: null,
+          html: null,
+        });
+      }
+    );
+
+    it('still reads a canvas for embeds, since its text nodes hold Markdown', async () => {
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
+      const canvasFile = new TFile();
+      canvasFile.path = 'boards/plan.canvas';
+      canvasFile.extension = 'canvas';
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(
+        extractedEmbeds(['app://vault/a.png'])
+      );
+
+      await loadImageForEntry(canvasFile, mockApp, [], 'always', imageCache);
+
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(1);
+      expect(imageCache.get(canvasFile)?.images).toBe('app://vault/a.png');
+    });
+
+    it('still resolves the property images of a file that holds no embeds', async () => {
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
+      const pdfFile = new TFile();
+      pdfFile.path = 'files/doc.pdf';
+      pdfFile.extension = 'pdf';
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: [],
+        externalUrls: ['https://example.com/cover.png'],
+      });
+
+      await loadImageForEntry(
+        pdfFile,
+        mockApp,
+        plain('https://example.com/cover.png'),
+        'always',
+        imageCache
+      );
+
+      expect(imageCache.get(pdfFile)?.images).toBe(
+        'https://example.com/cover.png'
+      );
     });
   });
 
@@ -1100,7 +1160,7 @@ describe('content-loader', () => {
         textPreviewCache
       );
 
-      expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
+      expect(mockPreviewUtils.loadNoteContentPreview).not.toHaveBeenCalled();
     });
 
     it('should resolve a property value to itself, trimmed, without reading the note', async () => {
@@ -1116,7 +1176,7 @@ describe('content-loader', () => {
         textPreviewCache
       );
 
-      expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
+      expect(mockPreviewUtils.loadNoteContentPreview).not.toHaveBeenCalled();
       expect(textPreviewCache.get(mockFile)).toBe('preview property');
     });
 
@@ -1138,11 +1198,11 @@ describe('content-loader', () => {
         textPreviewCache
       );
 
-      expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
+      expect(mockPreviewUtils.loadNoteContentPreview).not.toHaveBeenCalled();
       expect(textPreviewCache.get(mockFile)).toBe('preview property');
     });
 
-    it('should pass fileName and titleString to loadNotePreview when the note is read', async () => {
+    it('should pass fileName and titleString to loadNoteContentPreview when the note is read', async () => {
       await loadTextPreviewForEntry(
         {
           file: mockFile,
@@ -1158,18 +1218,59 @@ describe('content-loader', () => {
         new WeakMap()
       );
 
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledWith(
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledWith(
         mockFile,
         mockApp,
-        null,
-        {
-          showNoteContentIfPropertyUnavailable: true,
-          omitFirstLineInTextPreview: 'ifMatchesTitle',
-        },
+        'ifMatchesTitle',
         'myFile',
         'My Title'
       );
     });
+
+    it.each([
+      [42, '42'],
+      [0, '0'],
+    ])(
+      'should resolve the number property value %j to its text without reading the note',
+      async (textPreviewData, expected) => {
+        const textPreviewCache = new WeakMap<TFile, string>();
+
+        await loadTextPreviewForEntry(
+          { file: mockFile, textPreviewData },
+          mockApp,
+          {
+            showNoteContentIfPropertyUnavailable: true,
+            omitFirstLineInTextPreview: 'never',
+          },
+          textPreviewCache
+        );
+
+        expect(mockPreviewUtils.loadNoteContentPreview).not.toHaveBeenCalled();
+        expect(textPreviewCache.get(mockFile)).toBe(expected);
+      }
+    );
+
+    it.each([null, undefined, '', '   '])(
+      'should read the note when the property value is %j',
+      async (textPreviewData) => {
+        const textPreviewCache = new WeakMap<TFile, string>();
+
+        await loadTextPreviewForEntry(
+          { file: mockFile, textPreviewData },
+          mockApp,
+          {
+            showNoteContentIfPropertyUnavailable: true,
+            omitFirstLineInTextPreview: 'never',
+          },
+          textPreviewCache
+        );
+
+        expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(
+          1
+        );
+        expect(textPreviewCache.get(mockFile)).toBe('preview text');
+      }
+    );
 
     it('should return empty string for non-.md files', async () => {
       const textPreviewCache = new WeakMap<TFile, string>();
@@ -1188,7 +1289,7 @@ describe('content-loader', () => {
         textPreviewCache
       );
 
-      expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
+      expect(mockPreviewUtils.loadNoteContentPreview).not.toHaveBeenCalled();
       expect(textPreviewCache.get(pdfFile)).toBe('');
     });
 
@@ -1205,14 +1306,14 @@ describe('content-loader', () => {
         textPreviewCache
       );
 
-      expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
+      expect(mockPreviewUtils.loadNoteContentPreview).not.toHaveBeenCalled();
       expect(textPreviewCache.get(mockFile)).toBe('');
     });
 
     it('should catch errors and store empty string', async () => {
       const textPreviewCache = new WeakMap<TFile, string>();
 
-      mockPreviewUtils.loadNotePreview.mockRejectedValue(
+      mockPreviewUtils.loadNoteContentPreview.mockRejectedValue(
         new Error('Test error')
       );
       const consoleSpy = vi
@@ -1260,7 +1361,7 @@ describe('content-loader', () => {
         textPreviewCache
       );
 
-      expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
+      expect(mockPreviewUtils.loadNoteContentPreview).not.toHaveBeenCalled();
       expect(textPreviewCache.get(file1)).toBe('preview1');
       expect(textPreviewCache.get(file2)).toBe('preview2');
     });
@@ -1269,7 +1370,7 @@ describe('content-loader', () => {
     // the 33rd entry starts the moment any of the first 32 settles.
     it('keeps 32 loads in flight and starts the next as soon as any one settles', async () => {
       const settleLoads: Array<(text: string) => void> = [];
-      mockPreviewUtils.loadNotePreview.mockImplementation(() => {
+      mockPreviewUtils.loadNoteContentPreview.mockImplementation(() => {
         const pending = deferred<string>();
         settleLoads.push(pending.resolve);
         return pending.promise;
@@ -1292,19 +1393,60 @@ describe('content-loader', () => {
         textPreviewCache
       );
       await flushMicrotasks();
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(32);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(32);
 
       settleLoads[5]('settled');
       await flushMicrotasks();
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(33);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(33);
 
-      mockPreviewUtils.loadNotePreview.mockResolvedValue('settled');
+      mockPreviewUtils.loadNoteContentPreview.mockResolvedValue('settled');
       settleLoads.forEach((settle) => settle('settled'));
       await done;
 
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(40);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(40);
       for (const { file } of entries) {
         expect(textPreviewCache.get(file)).toBe('settled');
+      }
+    });
+
+    it('gives the event loop a turn once loads that never leave the microtask queue run past the slice', async () => {
+      let clock = 0;
+      const nowSpy = vi
+        .spyOn(performance, 'now')
+        .mockImplementation(() => (clock += 3));
+      mockPreviewUtils.loadNoteContentPreview.mockResolvedValue('warm');
+      const entries = Array.from({ length: 40 }, (_, i) => {
+        const file = new TFile();
+        file.path = `slice/${i}.md`;
+        file.extension = 'md';
+        return { file, textPreviewData: null };
+      });
+      const textPreviewCache = new WeakMap<TFile, string>();
+
+      try {
+        const done = loadTextPreviewsForEntries(
+          entries,
+          mockApp,
+          {
+            showNoteContentIfPropertyUnavailable: true,
+            omitFirstLineInTextPreview: 'never',
+          },
+          textPreviewCache
+        );
+        await flushMicrotasks();
+        const callsBeforeTurn =
+          mockPreviewUtils.loadNoteContentPreview.mock.calls.length;
+        expect(callsBeforeTurn).toBeLessThan(40);
+
+        await done;
+        expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(
+          40
+        );
+        for (const { file } of entries) {
+          expect(textPreviewCache.get(file)).toBe('warm');
+        }
+      } finally {
+        nowSpy.mockRestore();
       }
     });
   });
@@ -1479,8 +1621,8 @@ describe('content-loader', () => {
 
       await Promise.all([promise1, promise2]);
 
-      // loadNotePreview should only be called once (shared Promise)
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(1);
+      // loadNoteContentPreview should only be called once (shared Promise)
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(1);
       // Both caches should have the result
       expect(textPreviewCache1.get(mockFile)).toBe('preview text');
       expect(textPreviewCache2.get(mockFile)).toBe('preview text');
@@ -1490,7 +1632,7 @@ describe('content-loader', () => {
       const textPreviewCache1 = new WeakMap<TFile, string>();
       const textPreviewCache2 = new WeakMap<TFile, string>();
 
-      mockPreviewUtils.loadNotePreview
+      mockPreviewUtils.loadNoteContentPreview
         .mockResolvedValueOnce('full preview')
         .mockResolvedValueOnce('omitted preview');
 
@@ -1516,8 +1658,8 @@ describe('content-loader', () => {
 
       await Promise.all([promise1, promise2]);
 
-      // loadNotePreview should be called twice (different settings)
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
+      // loadNoteContentPreview should be called twice (different settings)
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(2);
       expect(textPreviewCache1.get(mockFile)).toBe('full preview');
       expect(textPreviewCache2.get(mockFile)).toBe('omitted preview');
     });
@@ -1526,7 +1668,7 @@ describe('content-loader', () => {
       const textPreviewCache1 = new WeakMap<TFile, string>();
       const textPreviewCache2 = new WeakMap<TFile, string>();
 
-      mockPreviewUtils.loadNotePreview
+      mockPreviewUtils.loadNoteContentPreview
         .mockResolvedValueOnce('preview with title A comparison')
         .mockResolvedValueOnce('preview with title B comparison');
 
@@ -1562,8 +1704,8 @@ describe('content-loader', () => {
 
       await Promise.all([promise1, promise2]);
 
-      // loadNotePreview should be called twice (different titleStrings create different cache keys)
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
+      // loadNoteContentPreview should be called twice (different titleStrings create different cache keys)
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(2);
       expect(textPreviewCache1.get(mockFile)).toBe(
         'preview with title A comparison'
       );
@@ -1576,7 +1718,9 @@ describe('content-loader', () => {
       const textPreviewCache1 = new WeakMap<TFile, string>();
       const textPreviewCache2 = new WeakMap<TFile, string>();
 
-      mockPreviewUtils.loadNotePreview.mockResolvedValue('shared preview');
+      mockPreviewUtils.loadNoteContentPreview.mockResolvedValue(
+        'shared preview'
+      );
 
       // Launch concurrent loads with same omitFirstLineInTextPreview="ifMatchesTitle" and same titleString
       const promise1 = loadTextPreviewForEntry(
@@ -1610,8 +1754,8 @@ describe('content-loader', () => {
 
       await Promise.all([promise1, promise2]);
 
-      // loadNotePreview should only be called once (same cache key, shared Promise)
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(1);
+      // loadNoteContentPreview should only be called once (same cache key, shared Promise)
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(1);
       expect(textPreviewCache1.get(mockFile)).toBe('shared preview');
       expect(textPreviewCache2.get(mockFile)).toBe('shared preview');
     });
@@ -1664,7 +1808,7 @@ describe('content-loader', () => {
         textPreviewCache1
       );
 
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(1);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(1);
 
       // Second load with fresh caller cache — module cache serves it
       const textPreviewCache2 = new WeakMap<TFile, string>();
@@ -1679,7 +1823,7 @@ describe('content-loader', () => {
         textPreviewCache2
       );
 
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(1);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(1);
       expect(textPreviewCache2.get(mockFile)).toBe('preview text');
     });
 
@@ -1957,7 +2101,7 @@ describe('content-loader', () => {
         },
         cache1
       );
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(1);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(1);
 
       invalidateContentCacheForFile(mockFile);
 
@@ -1971,7 +2115,7 @@ describe('content-loader', () => {
         },
         cache2
       );
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(2);
     });
 
     it('should not evict the cache of a different file under the same prefix', async () => {
@@ -1983,7 +2127,7 @@ describe('content-loader', () => {
       foobarFile.path = 'notes/foobar.md';
       foobarFile.extension = 'md';
 
-      mockPreviewUtils.loadNotePreview.mockResolvedValue('foo preview');
+      mockPreviewUtils.loadNoteContentPreview.mockResolvedValue('foo preview');
       await loadTextPreviewForEntry(
         { file: fooFile, textPreviewData: null },
         mockApp,
@@ -1994,7 +2138,9 @@ describe('content-loader', () => {
         new WeakMap()
       );
 
-      mockPreviewUtils.loadNotePreview.mockResolvedValue('foobar preview');
+      mockPreviewUtils.loadNoteContentPreview.mockResolvedValue(
+        'foobar preview'
+      );
       await loadTextPreviewForEntry(
         { file: foobarFile, textPreviewData: null },
         mockApp,
@@ -2004,13 +2150,13 @@ describe('content-loader', () => {
         },
         new WeakMap()
       );
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(2);
 
       // Invalidate only notes/foo.md — must not touch notes/foobar.md
       invalidateContentCacheForFile(fooFile);
 
       // foo.md should re-load (cache miss)
-      mockPreviewUtils.loadNotePreview.mockResolvedValue('foo updated');
+      mockPreviewUtils.loadNoteContentPreview.mockResolvedValue('foo updated');
       const cache3 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
         { file: fooFile, textPreviewData: null },
@@ -2021,7 +2167,7 @@ describe('content-loader', () => {
         },
         cache3
       );
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(3);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(3);
 
       // foobar.md should still be cached (no re-load)
       const cache4 = new WeakMap<TFile, string>();
@@ -2035,7 +2181,7 @@ describe('content-loader', () => {
         cache4
       );
       // Still 3 — foobar served from module cache
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(3);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(3);
     });
 
     it('should re-load after clearContentCaches clears module caches', async () => {
@@ -2095,7 +2241,7 @@ describe('content-loader', () => {
 
       // A value never passes through the module cache, so a changed property cannot be served its predecessor's text
       expect(cache2.get(mockFile)).toBe('second property');
-      expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
+      expect(mockPreviewUtils.loadNoteContentPreview).not.toHaveBeenCalled();
     });
   });
 
@@ -2104,7 +2250,9 @@ describe('content-loader', () => {
       const cache1 = new WeakMap<TFile, string>();
 
       const firstLoad = deferred<string>();
-      mockPreviewUtils.loadNotePreview.mockReturnValueOnce(firstLoad.promise);
+      mockPreviewUtils.loadNoteContentPreview.mockReturnValueOnce(
+        firstLoad.promise
+      );
 
       // Start a load — it suspends on the deferred promise above
       const pending = loadTextPreviewForEntry(
@@ -2129,7 +2277,9 @@ describe('content-loader', () => {
       expect(cache1.has(mockFile)).toBe(false);
 
       // A fresh load must not be served the stale result from the module cache
-      mockPreviewUtils.loadNotePreview.mockResolvedValueOnce('fresh preview');
+      mockPreviewUtils.loadNoteContentPreview.mockResolvedValueOnce(
+        'fresh preview'
+      );
       const cache2 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
@@ -2141,7 +2291,7 @@ describe('content-loader', () => {
         cache2
       );
 
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(2);
       expect(cache2.get(mockFile)).toBe('fresh preview');
     });
   });
@@ -2227,7 +2377,7 @@ describe('content-loader', () => {
     it('promotes the text preview load started after the invalidation, even when the earlier one settles first', async () => {
       const before = deferred<string>();
       const after = deferred<string>();
-      mockPreviewUtils.loadNotePreview
+      mockPreviewUtils.loadNoteContentPreview
         .mockReturnValueOnce(before.promise)
         .mockReturnValueOnce(after.promise);
 
@@ -2242,14 +2392,14 @@ describe('content-loader', () => {
       const later = new WeakMap<TFile, string>();
       await loadText(later);
 
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(2);
       expect(later.get(mockFile)).toBe('new text');
     });
 
     it('keeps the fresh text preview in a view cache the stale load settles into last', async () => {
       const before = deferred<string>();
       const after = deferred<string>();
-      mockPreviewUtils.loadNotePreview
+      mockPreviewUtils.loadNoteContentPreview
         .mockReturnValueOnce(before.promise)
         .mockReturnValueOnce(after.promise);
       const viewCache = new WeakMap<TFile, string>();
@@ -2369,10 +2519,10 @@ describe('content-loader', () => {
       await load('ifMatchesTitle');
       await load('always');
       await load('ifMatchesTitle');
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(3);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(3);
 
       await load('never');
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(4);
+      expect(mockPreviewUtils.loadNoteContentPreview).toHaveBeenCalledTimes(4);
     });
   });
 });

@@ -2,6 +2,8 @@ import {
   findLinksInText,
   hasUriScheme,
   isDangerousUrl,
+  normalizeMarkdownDestination,
+  splitMarkdownDestination,
   type TextSegment,
 } from '../../src/utils/link-parser';
 
@@ -413,6 +415,58 @@ describe('link-parser', () => {
       expect(firstLink('[Note](<folder%20name/note.md>)').url).toBe(
         'folder name/note.md'
       );
+    });
+
+    // Decoding would turn an encoded `&` or `/` into a delimiter and change what the URL addresses
+    it.each([
+      [
+        '[x](https://example.com/a%2Fb?q=c%26d)',
+        'https://example.com/a%2Fb?q=c%26d',
+      ],
+      [
+        '![](<https://example.com/my%20image.png>)',
+        'https://example.com/my%20image.png',
+      ],
+      [
+        '[x](obsidian://open?vault=V&file=a%26b)',
+        'obsidian://open?vault=V&file=a%26b',
+      ],
+    ])('keeps a URL encoded as written: %s', (text, url) => {
+      expect(firstLink(text).url).toBe(url);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // normalizeMarkdownDestination
+  // ---------------------------------------------------------------------------
+  describe('normalizeMarkdownDestination', () => {
+    it.each([
+      ['image.png', 'image.png'],
+      [' folder%20name/a.png ', 'folder name/a.png'],
+      ['a.png "title"', 'a.png'],
+      ["a.png 'title'", 'a.png'],
+      ['a.png (title)', 'a.png'],
+      ['<my%20image.png>', 'my image.png'],
+      ['<a.png> "title"', 'a.png'],
+      ['bad%E0%A4%A.png', 'bad%E0%A4%A.png'],
+      ['https://example.com/a%20b.png "t"', 'https://example.com/a%20b.png'],
+    ])('%s -> %s', (destination, expected) => {
+      expect(normalizeMarkdownDestination(destination)).toBe(expected);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // splitMarkdownDestination
+  // ---------------------------------------------------------------------------
+  // Split at the first literal `#` before decoding, so an encoded `%23` stays in the file name
+  describe('splitMarkdownDestination', () => {
+    it.each([
+      ['a.png#invert', { path: 'a.png', subpath: '#invert' }],
+      ['<a b.png#x> "t"', { path: 'a b.png', subpath: '#x' }],
+      ['C%23%20d.png', { path: 'C# d.png', subpath: '' }],
+      ['https://x/a.png#f', { path: 'https://x/a.png#f', subpath: '' }],
+    ])('%s -> %j', (destination, expected) => {
+      expect(splitMarkdownDestination(destination)).toEqual(expected);
     });
   });
 

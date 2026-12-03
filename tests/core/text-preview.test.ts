@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 import {
   sanitizeForTextPreview,
-  loadNotePreview,
+  loadNoteContentPreview,
 } from '../../src/core/text-preview';
 import { App, TFile } from 'obsidian';
 
@@ -89,6 +89,19 @@ Content here`;
       const input = 'This is _italic text_ here';
       const result = sanitizeForTextPreview(input);
       expect(result).toBe('This is italic text here');
+    });
+
+    it('should keep underscores inside words', () => {
+      expect(
+        sanitizeForTextPreview('my_file_name.txt and snake_case_var', 'never')
+      ).toBe('my_file_name.txt and snake_case_var');
+      expect(
+        sanitizeForTextPreview('use my_var and _emphasis_ here', 'never')
+      ).toBe('use myvar and _emphasis here');
+      expect(sanitizeForTextPreview('x _a_b_ y', 'never')).toBe('x a_b y');
+      expect(sanitizeForTextPreview('_foo_bar', 'never')).toBe('_foo_bar');
+      // ASCII letters only shield an underscore, as in Reading view
+      expect(sanitizeForTextPreview('é_x_é', 'never')).toBe('éxé');
     });
 
     it('should strip bold+italic combinations', () => {
@@ -209,17 +222,14 @@ Content here`;
       expect(result).toBe('This has x text');
     });
 
-    // The lone `=` is why both content atoms carry `(?!==)`: without it the
-    // negative lookahead would have nothing to reject and content could run
-    // through a closing pair.
+    // The lone `=` is why both content atoms carry `(?!==)`: without it the negative lookahead would have nothing to reject and content could run through a closing pair.
     it('should keep a lone equals sign inside a highlight', () => {
       const input = 'x ==a=b== y';
       const result = sanitizeForTextPreview(input);
       expect(result).toBe('x a=b y');
     });
 
-    // The unmarked arm requires solid edges, and the emphasis patterns run first,
-    // so a highlight wrapping bold reaches it already unwrapped.
+    // The unmarked arm requires solid edges, and the emphasis patterns run first, so a highlight wrapping bold reaches it already unwrapped.
     it('should strip a highlight wrapping bold', () => {
       const input = '==**bold**==';
       const result = sanitizeForTextPreview(input);
@@ -232,12 +242,7 @@ Content here`;
       expect(result).toBe('x');
     });
 
-    // KNOWN DIVERGENCE from Obsidian's renderer, accepted deliberately. The
-    // solid-edge test runs after the comment cut and after the emphasis
-    // patterns, so an edge that is solid in the source can be whitespace by the
-    // time the highlight pattern sees it — and the run survives as literal text
-    // where Obsidian renders a highlight. Pinned so a regex change cannot move
-    // these silently.
+    // KNOWN DIVERGENCE from Obsidian's renderer, accepted deliberately. The solid-edge test runs after the comment cut and after the emphasis patterns, so an edge that is solid in the source can be whitespace by the time the highlight pattern sees it — and the run survives as literal text where Obsidian renders a highlight. Pinned so a regex change cannot move these silently.
     it('should leave a highlight whose solid edge was a comment', () => {
       const input = 'x ==a <!-- c -->== y';
       const result = sanitizeForTextPreview(input);
@@ -328,6 +333,25 @@ Content here`;
       expect(result).toBe('This has and in it');
     });
 
+    it('should keep a number-only hash, which is no tag', () => {
+      expect(
+        sanitizeForTextPreview('Issue #453 and #12.5 and x #123, y', 'never')
+      ).toBe('Issue #453 and #12.5 and x #123, y');
+    });
+
+    it('should strip a tag in any script whole', () => {
+      expect(
+        sanitizeForTextPreview(
+          'a #1a b #тег c #日本語 d #café e #a🎉b f #١٢٣ g',
+          'never'
+        )
+      ).toBe('a b c d e f g');
+      // A tag ends at punctuation other than `_`, `-` and `/`
+      expect(
+        sanitizeForTextPreview('see #tag. Then #x/y-z_w, done', 'never')
+      ).toBe('see . Then , done');
+    });
+
     it('should strip heading lines completely', () => {
       const input = `# Heading 1
 Content here
@@ -411,6 +435,18 @@ More content`;
         'press [a]b to continue'
       );
       expect(sanitizeForTextPreview('option [B].')).toBe('option [B].');
+      expect(
+        sanitizeForTextPreview('As shown in [1] and [2] the result holds')
+      ).toBe('As shown in [1] and [2] the result holds');
+      expect(sanitizeForTextPreview('array[i] = x[0] + y[1] ok')).toBe(
+        'array[i] = x[0] + y[1] ok'
+      );
+      expect(sanitizeForTextPreview('Use the [x] button to close')).toBe(
+        'Use the [x] button to close'
+      );
+      expect(sanitizeForTextPreview('[1] Smith 2020', 'never')).toBe(
+        '[1] Smith 2020'
+      );
     });
 
     it('should strip checklist items with no text followed by other content', () => {
@@ -429,8 +465,7 @@ Some other content`;
     it('should not strip #text without space as heading', () => {
       const input = '#notheading some text';
       const result = sanitizeForTextPreview(input);
-      // No space after # — not a heading (entire line NOT removed).
-      // #notheading IS stripped as a tag, but "some text" is preserved.
+      // No space after # — not a heading (entire line NOT removed). #notheading IS stripped as a tag, but "some text" is preserved.
       expect(result).toBe('some text');
     });
 
@@ -459,6 +494,17 @@ Text after`;
       expect(result).toBe('Text before Text after');
     });
 
+    it('should strip spaced horizontal rules whole', () => {
+      expect(
+        sanitizeForTextPreview(
+          'Before\n\n- - -\n\n_ _ _\n\n* * *\n\nAfter',
+          'never'
+        )
+      ).toBe('Before After');
+      // A rule repeats one marker, so a mixed run is text
+      expect(sanitizeForTextPreview('-_-', 'never')).toBe('-_-');
+    });
+
     it('should strip tables', () => {
       const input = `Before table
 | Col1 | Col2 |
@@ -481,15 +527,90 @@ After table`;
       expect(result).toBe('Text with inline here');
     });
 
-    it('should strip footnote definitions', () => {
+    // Reading view reads a definition directly under a paragraph line as that paragraph's text, showing `1: Footnote definition`, and the preview drops the reference number as it does elsewhere
+    it('should strip the marker of a footnote line that follows text', () => {
       const input = `Content
 [^1]: Footnote definition
 More content`;
-      const result = sanitizeForTextPreview(input);
-      // May contain colon from definition, just ensure footnote marker removed
-      expect(result).toContain('Content');
-      expect(result).toContain('More content');
-      expect(result).not.toContain('[^1]');
+      expect(sanitizeForTextPreview(input)).toBe(
+        'Content : Footnote definition More content'
+      );
+    });
+
+    it('should strip a footnote definition after a blank line', () => {
+      expect(
+        sanitizeForTextPreview('Text[^1] here.\n\n[^1]: The definition text.')
+      ).toBe('Text here.');
+    });
+
+    it('should strip a footnote definition with its continuation lines', () => {
+      expect(
+        sanitizeForTextPreview('Intro\n\n[^1]: def\nlazy line\n- item', 'never')
+      ).toBe('Intro item');
+      expect(sanitizeForTextPreview('> [^1]: def\nlazy', 'never')).toBe('');
+      expect(sanitizeForTextPreview('[^1]: a\n[^2]: b\n\nTail', 'never')).toBe(
+        'Tail'
+      );
+    });
+
+    it('should not count a definition opening the note as its first line', () => {
+      expect(
+        sanitizeForTextPreview('[^1]: note\n\nTitle\nbody', 'always')
+      ).toBe('body');
+    });
+
+    it('should resolve reference links whose label is defined', () => {
+      expect(
+        sanitizeForTextPreview(
+          'See [docs][1] and [api].\n\n[1]: https://example.com\n[api]: https://api.example.com "API"',
+          'never'
+        )
+      ).toBe('See docs and api.');
+      expect(
+        sanitizeForTextPreview('x [t][a] y\n\n[a]: <https://x> "T"', 'never')
+      ).toBe('x t y');
+      expect(sanitizeForTextPreview('x ![i][a] y\n\n[a]: x.png', 'never')).toBe(
+        'x y'
+      );
+      expect(
+        sanitizeForTextPreview('[A  b] z\n\n[a b]: https://x', 'never')
+      ).toBe('A b z');
+      expect(sanitizeForTextPreview('[ab\\*c] z\n\n[ab\\*c]: x', 'never')).toBe(
+        'ab*c z'
+      );
+    });
+
+    it('should read a link reference definition across two lines', () => {
+      expect(
+        sanitizeForTextPreview('[ab]: \n  https://x\n\n[ab] z', 'never')
+      ).toBe('ab z');
+      expect(
+        sanitizeForTextPreview('[ab]: https://x\n"title"\nnext', 'never')
+      ).toBe('next');
+    });
+
+    it('should keep an undefined reference link and an invalid definition as written', () => {
+      expect(sanitizeForTextPreview('[text][nodef] here', 'never')).toBe(
+        '[text][nodef] here'
+      );
+      expect(
+        sanitizeForTextPreview('[ab]: https://x junk\n\n[ab] z', 'never')
+      ).toBe('[ab]: https://x junk [ab] z');
+      expect(sanitizeForTextPreview('[ab]: <>\n\n[ab] z', 'never')).toBe(
+        '[ab]: <> [ab] z'
+      );
+    });
+
+    it('should read a definition only where no paragraph is open', () => {
+      expect(sanitizeForTextPreview('> para\n[ab]: x\n\n[ab] z', 'never')).toBe(
+        'para [ab]: x [ab] z'
+      );
+      expect(sanitizeForTextPreview('para\n> [ab]: x\n\n[ab] z', 'never')).toBe(
+        'para ab z'
+      );
+      expect(sanitizeForTextPreview('x\n\t\n[ab]: y\n\n[ab] z', 'never')).toBe(
+        'x [ab]: y [ab] z'
+      );
     });
 
     it('should strip HTML tags but preserve content', () => {
@@ -516,6 +637,45 @@ More content`;
       expect(result).toBe('Text a then stray');
     });
 
+    it('should keep the address of an autolink', () => {
+      expect(
+        sanitizeForTextPreview(
+          'See <https://example.com> and <me@example.com> now',
+          'never'
+        )
+      ).toBe('See https://example.com and me@example.com now');
+      expect(
+        sanitizeForTextPreview('<mailto:a@b.co> <MAILTO:a@b.co>', 'never')
+      ).toBe('a@b.co a@b.co');
+      // Its address is shown as written: no emphasis or escape inside it, while a character reference decodes
+      expect(
+        sanitizeForTextPreview(
+          '<https://x.com/_a_> <https://x.com/\\_a> <https://x.com/&amp;b>',
+          'never'
+        )
+      ).toBe('https://x.com/_a_ https://x.com/\\_a https://x.com/&b');
+      expect(sanitizeForTextPreview('\\<https://x.com>', 'never')).toBe(
+        '<https://x.com>'
+      );
+    });
+
+    it('should decode character references', () => {
+      expect(
+        sanitizeForTextPreview(
+          'a &amp; b &copy; &#x41; &#65; &mdash; &bogus; &#0;',
+          'never'
+        )
+      ).toBe('a & b © A A — &bogus; \uFFFD');
+      // A decoded character is text, never syntax
+      expect(
+        sanitizeForTextPreview('&#42;b&#42; &lt;b&gt;c&lt;/b&gt;', 'never')
+      ).toBe('*b* <b>c</b>');
+      // Inside code a reference is literal, and an escaped `&` starts none
+      expect(sanitizeForTextPreview('`&amp;` &amp; \\&amp;', 'never')).toBe(
+        '&amp; & &amp;'
+      );
+    });
+
     it('should drop raw-text element contents', () => {
       const input = 'Before <style>.a { color: red; }</style> after';
       const result = sanitizeForTextPreview(input);
@@ -539,8 +699,7 @@ More content`;
     });
 
     it('should render an unclosed inline opener literally', () => {
-      // An opener with text before it must close on its own line or it is not a
-      // comment at all — verified against Obsidian's renderer
+      // An opener with text before it must close on its own line or it is not a comment at all — verified against Obsidian's renderer
       expect(sanitizeForTextPreview('Visible %% rest of this line')).toBe(
         'Visible %% rest of this line'
       );
@@ -568,10 +727,7 @@ More content`;
     });
 
     it('should let a closer inside inline code close the comment', () => {
-      // Only openers are code-aware. Obsidian renders this fixture as
-      // ``Alpha ` still hidden %% Beta`` — the comment ends at the backticked
-      // closer, the span's opening backtick is left unpaired and visible, and
-      // the trailing `%%` is an unclosed inline opener that stays literal
+      // Only openers are code-aware. Obsidian renders this fixture as ``Alpha ` still hidden %% Beta`` — the comment ends at the backticked closer, the span's opening backtick is left unpaired and visible, and the trailing `%%` is an unclosed inline opener that stays literal
       expect(
         sanitizeForTextPreview('Alpha %% hidden `%%` still hidden %% Beta')
       ).toBe('Alpha ` still hidden %% Beta');
@@ -590,8 +746,7 @@ More content`;
     });
 
     it('should not let an unpaired backtick shield later block syntax', () => {
-      // A code span is line-bounded, so a stray backtick cannot swallow the
-      // table/heading/list markup that follows it
+      // A code span is line-bounded, so a stray backtick cannot swallow the table/heading/list markup that follows it
       expect(
         sanitizeForTextPreview(
           'Cost is 5` per unit\n\n| Item | Price |\n| --- | --- |\n| A | 1 |\n\nEnd `note` here'
@@ -605,8 +760,7 @@ More content`;
     });
 
     it('should treat a wikilink followed by parentheses as a wikilink', () => {
-      // The bracket-balanced link label matches a wikilink's inner brackets, so
-      // wikilink patterns must win — otherwise the URL is silently swallowed
+      // The bracket-balanced link label matches a wikilink's inner brackets, so wikilink patterns must win — otherwise the URL is silently swallowed
       expect(
         sanitizeForTextPreview('[[Some Note]](https://example.com) tail')
       ).toBe('Some Note(https://example.com) tail');
@@ -640,12 +794,16 @@ More content`;
     });
 
     it('should not rewrite placeholder text an author wrote themselves', () => {
-      expect(sanitizeForTextPreview('literal §§CODE0§§ and `real` code')).toBe(
-        'literal §§CODE0§§ and real code'
-      );
+      expect(
+        sanitizeForTextPreview('literal ¶¶LITERAL0¶¶ and `real` code')
+      ).toBe('literal ¶¶LITERAL0¶¶ and real code');
       expect(sanitizeForTextPreview('literal §§ESCAPED0§§ and \\* star')).toBe(
         'literal §§ESCAPED0§§ and * star'
       );
+      // A decoded reference is never read again, so it cannot complete a token
+      expect(
+        sanitizeForTextPreview('&sect;&sect;ESCAPED0&sect;&sect; and \\* star')
+      ).toBe('§§ESCAPED0§§ and * star');
     });
 
     it('should keep Markdown syntax inside inline code literal', () => {
@@ -730,10 +888,51 @@ Regular text`;
       expect(result).toBe('This has *escaped* characters');
     });
 
-    it('should remove block IDs', () => {
-      const input = 'Text with block ID ^block-123 here';
-      const result = sanitizeForTextPreview(input);
-      expect(result).toBe('Text with block ID here');
+    it('should remove a block ID only where it ends a paragraph', () => {
+      expect(sanitizeForTextPreview('Text with block ID ^block-123 here')).toBe(
+        'Text with block ID ^block-123 here'
+      );
+      expect(sanitizeForTextPreview('end of para ^abc123')).toBe('end of para');
+      expect(sanitizeForTextPreview('para\n^abc', 'never')).toBe('para');
+      expect(sanitizeForTextPreview('- item ^abc\n- next', 'never')).toBe(
+        'item next'
+      );
+      expect(sanitizeForTextPreview('x ^abc\n\ny', 'never')).toBe('x y');
+      expect(sanitizeForTextPreview('x\n\n^abc\n\ny', 'never')).toBe('x y');
+      expect(sanitizeForTextPreview('> ^abc', 'never')).toBe('');
+      expect(sanitizeForTextPreview('q `a` ^abc', 'never')).toBe('q a');
+    });
+
+    it('should keep a block ID that does not end a paragraph', () => {
+      expect(sanitizeForTextPreview('line one ^abc\nline two', 'never')).toBe(
+        'line one ^abc line two'
+      );
+      expect(sanitizeForTextPreview('x ^abc \ny', 'never')).toBe('x ^abc y');
+      expect(sanitizeForTextPreview('> para ^abc\nlazy', 'never')).toBe(
+        'para ^abc lazy'
+      );
+      // Alone on the note's first line, there is no block before it to name
+      expect(sanitizeForTextPreview('^abc', 'never')).toBe('^abc');
+      expect(sanitizeForTextPreview('x ^a_b and x ^ab.c', 'never')).toBe(
+        'x ^a_b and x ^ab.c'
+      );
+    });
+
+    it('should drop the backslash of a hard line break', () => {
+      expect(sanitizeForTextPreview('line one\\\nline two', 'never')).toBe(
+        'line one line two'
+      );
+      expect(sanitizeForTextPreview('> a \\\nb', 'never')).toBe('a b');
+      expect(sanitizeForTextPreview('- a \\\n  b', 'never')).toBe('a b');
+      expect(sanitizeForTextPreview('a \\\n\tb', 'never')).toBe('a b');
+      expect(sanitizeForTextPreview('a\\\r\nb', 'never')).toBe('a b');
+    });
+
+    it('should keep a backslash where the paragraph ends', () => {
+      expect(sanitizeForTextPreview('end \\', 'never')).toBe('end \\');
+      expect(sanitizeForTextPreview('a \\\n\nb', 'never')).toBe('a \\ b');
+      expect(sanitizeForTextPreview('- a \\\n- b', 'never')).toBe('a \\ b');
+      expect(sanitizeForTextPreview('a \\\n> b', 'never')).toBe('a \\ b');
     });
 
     it('should normalize multiple spaces', () => {
@@ -756,8 +955,7 @@ Regular text`;
     });
 
     it('should trim trailing whitespace before ellipsis when truncating', () => {
-      // Create input where char 1000 lands right after a space
-      // "word " repeated = 5 chars each, 200 times = 1000 chars ending with space
+      // Char 1000 lands right after a space: "word " is 5 chars, so 200 of them make 1000 chars ending with a space
       const input = 'word '.repeat(200) + 'extra';
       const result = sanitizeForTextPreview(input);
       // Should be "word word...word…" not "word word...word …"
@@ -773,8 +971,7 @@ Regular text`;
     });
 
     it('should ignore content past the input cap', () => {
-      // Heading lines strip to nothing, so without the 20KB cap the marker below
-      // them would reach the preview — the accepted limitation, stated as a test
+      // Heading lines strip to nothing, so without the 20KB cap the marker below them would reach the preview — the accepted limitation, stated as a test
       const input =
         'Lead prose.\n' + '# Heading\n'.repeat(2500) + 'TAIL_MARKER';
       expect(sanitizeForTextPreview(input, 'never')).toBe('Lead prose.');
@@ -921,6 +1118,22 @@ Content here`;
       );
     });
 
+    it('should close a code span at a backtick after a backslash', () => {
+      expect(sanitizeForTextPreview('x `a\\` y', 'never')).toBe('x a\\ y');
+      expect(sanitizeForTextPreview('`a\\`', 'never')).toBe('a\\');
+    });
+
+    it('should drop leading lines that show nothing', () => {
+      expect(sanitizeForTextPreview('>\n> Title\nbody', 'always')).toBe('body');
+      expect(sanitizeForTextPreview('> \n>\n> Title\n> body', 'always')).toBe(
+        'body'
+      );
+    });
+
+    it('should keep the `>` of an arrow at the start of a line', () => {
+      expect(sanitizeForTextPreview('-> arrow', 'never')).toBe('-> arrow');
+    });
+
     it('should handle empty content', () => {
       expect(sanitizeForTextPreview('')).toBe('');
       expect(sanitizeForTextPreview('   ')).toBe('');
@@ -947,14 +1160,9 @@ const x = 1;
 
 More text with #tag and ==highlight==.`;
 
-      const result = sanitizeForTextPreview(input);
-      expect(result).not.toContain('**');
-      expect(result).not.toContain('*');
-      expect(result).not.toContain('[[');
-      expect(result).not.toContain('`');
-      expect(result).not.toContain('#tag');
-      expect(result).not.toContain('==');
-      expect(result).not.toContain('const x = 1');
+      expect(sanitizeForTextPreview(input)).toBe(
+        'This is bold and italic text with a link and code. Task item Regular bullet Callout content More text with and highlight.'
+      );
     });
 
     it('should handle nested Markdown syntax', () => {
@@ -974,8 +1182,7 @@ After`;
     });
 
     it('should close an indented fence inside a list item', () => {
-      // A flush-left-only closer left the block open, leaking the code body into
-      // the preview while the extractor correctly treated it as code
+      // The closer at the fence's own indentation closes it; read as text, it would leave the block open and leak the code body, which the extractor treats as code
       const input = `- item:
 
     \`\`\`js
@@ -1004,15 +1211,20 @@ Tail text.`;
     });
 
     it('should handle block IDs in prose', () => {
-      // Block IDs attached to text (x^123) are NOT stripped to avoid breaking math notation
-      const input1 = 'The value is x^123 or y^abc-def';
-      const result1 = sanitizeForTextPreview(input1);
-      expect(result1).toBe('The value is x^123 or y^abc-def');
-
-      // Block IDs with space before are stripped
-      const input2 = 'Some text ^block-id here';
-      const result2 = sanitizeForTextPreview(input2);
-      expect(result2).toBe('Some text here');
+      // A caret attached to text (x^123) is no block ID
+      expect(sanitizeForTextPreview('The value is x^123 or y^abc-def')).toBe(
+        'The value is x^123 or y^abc-def'
+      );
+      // Mid-paragraph, a caret word after a space is text too
+      expect(sanitizeForTextPreview('Some text ^block-id here')).toBe(
+        'Some text ^block-id here'
+      );
+      expect(
+        sanitizeForTextPreview('Press ^C to stop and x^2 and \\^abc def')
+      ).toBe('Press ^C to stop and x^2 and ^abc def');
+      expect(sanitizeForTextPreview('escaped \\^abc', 'never')).toBe(
+        'escaped ^abc'
+      );
     });
 
     it('should handle deeply nested Markdown syntax', () => {
@@ -1214,12 +1426,121 @@ Tail text.`;
         ['a $$ b', 'a $$ b'],
         // Quote prefixes
         ['a\n    > x', 'a > x'],
+        // Comments cut in the same scan as the blocks, from the raw text
+        [
+          'text\n\n<!-- c --> %% x\nrest of note\nmore',
+          'text %% x rest of note more',
+        ],
+        ['> ```\n    <!-- x -->', ''],
+        [
+          'para\n\n%% 50\\% off\nmore text\n\nAFTER',
+          'para %% 50% off more text AFTER',
+        ],
+        [
+          'Intro\n\n$$ a \\$$\nmore %%![[a.png]]%% MARKER\n\nTail',
+          'Intro $$ a $$ more MARKER Tail',
+        ],
+        ['x <!-- a --> y <!-- b --> z', 'x y z'],
+        // Escaped comment openers; closers ignore escapes
+        ['a \\%%b%% c', 'a %%b%% c'],
+        ['a \\<!-- b --> c', 'a <!-- b --> c'],
+        ['a \\\\%%b%% c', 'a \\ c'],
+        ['a %% x \\%% y %% b', 'a y %% b'],
+        ['a <!-- x \\--> y --> b', 'a y --> b'],
+        ['a \\`%%b%% c`', 'a ` c`'],
+        // Inline code spans
+        ['``a`b`` **c**', 'a`b c'],
+        ['`a``b`', 'a``b'],
+        ['`` ` ``', '`'],
+        ['``a`b', '`ab'],
+        ['```a`', '``a'],
+        ['`a`b`', 'ab`'],
+        ['a``b``c``', 'abc``'],
+        ['\\``foo`', '`foo'],
+        ['x ``` y ` z ` w', 'x ``y z ` w'],
+        ['x`` y ``z', 'xyz'],
+        ['x` y`z', 'x yz'],
+        ['%%\nx ` %% `y` z', 'y z'],
+        // A backslash inside code is literal, so it cannot escape the closing backtick
+        ['x `a\\`b` y', 'x a\\b` y'],
+        // A block opened at a parent item's indent after a nested item; no pattern strips the ordered list markers
+        [
+          '1. Install deps\n   - note: needs node 20\n   ```bash\n   npm install\n\n   npm run build\n   ```\n2. Next\n\nAFTER',
+          '1. Install deps note: needs node 20 2. Next AFTER',
+        ],
+        [
+          '- a\n  - b\n  ```yaml\n  - key: value\n  - other: thing\n  ```\n- next\n\nAFTER',
+          'a b next AFTER',
+        ],
+        [
+          '- a\n  - b\n\n  parent text\n\n  ```js\n  const x = 1;\n\n  const y = 2;\n  ```\n- next',
+          'a b parent text next',
+        ],
+        ['- a\n  - b\n\n  > quote\n\n    X\n\nAFTER', 'a b quote X AFTER'],
+        // Raw HTML blocks
+        [
+          '<pre><code>```js\ncode\n```</code></pre>\n\nProse after the example.\n\nMore prose.',
+          'Prose after the example. More prose.',
+        ],
+        ['<script>\n```\n</script>\n\nAFTER', 'AFTER'],
+        ['<style>\n%%\n</style>\n\nAFTER', 'AFTER'],
+        ['<textarea>\n```\n</textarea>\n\nAFTER', 'AFTER'],
+        ['<pre>\n```\n\nstill pre\n</pre> tail\n\nAFTER', 'tail AFTER'],
+        ['<PRE>\nMARKER\n</Pre> tail\n\nAFTER', 'tail AFTER'],
+        ['<pre>\n%%\n</pre>\nAFTER %% x\n\nTAIL', 'AFTER %% x TAIL'],
+        ['para\n<pre>\n```\n</pre>\nAFTER', 'para AFTER'],
+        ['> <pre>\n> ```\n> </pre>\n\nAFTER', 'AFTER'],
+        ['- item\n<pre>\n```\n</pre>\n\n    X\nAFTER', 'item'],
+        // The heading pattern drops the heading line `H`
+        ['- # H\n<pre>\n```\n</pre>\n\nAFTER', ''],
+        ['para\n<?php x ?> tail\nmore', 'para tail more'],
+        ['para\n<!DOCTYPE html> tail\nmore', 'para tail more'],
+        ['para\n<![CDATA[ x ]]> tail\nmore', 'para tail more'],
+        ['para\n<?php\n```\n?> tail\n\nAFTER', 'para tail AFTER'],
+        ['<!X y\n```\nz> tail\n\nAFTER', 'tail AFTER'],
+        ['<![CDATA[ a\n```\nb ]]> tail\n\nAFTER', 'tail AFTER'],
+        ['<? a\n\nb ?> c', 'c'],
+        ['a\n<!x>\nb', 'a b'],
+        ['a\n<!1>\nb', 'a <!1> b'],
+        ['- item\n<!DOCTYPE x>\n```\nq', 'item'],
+        ['> <?php\nlazy ?> t\n\nAFTER', 't AFTER'],
+        // Raw HTML blocks shown as text, where no block opens
+        ['<div>\n```\n</div>\n\nAFTER', '``` AFTER'],
+        ['para\n<meta>\n```\n\nAFTER', 'para ``` AFTER'],
+        ['para\n</pre>\n```\n\nAFTER', 'para ``` AFTER'],
+        ['para\n<search>\n```\n\nAFTER', 'para'],
+        ['para\n</script>\n```\n\nAFTER', 'para'],
+        ['<DIV class="x">\n```\n\nAFTER', '``` AFTER'],
+        ['   <div>\n```\n\nAFTER', '``` AFTER'],
+        ['<div>\nx\t\n\t\n```\n\nAFTER', 'x ``` AFTER'],
+        ['<div>\n%% a %%\n</div>', '%% a %%'],
+        ['<div>\n<!--\nx\n-->\n</div>\n\nAFTER', 'AFTER'],
+        ['<div>\n<!-- a --> b\n</div>', 'b'],
+        ['> ```\n> code\n<div>\nAFTER', 'AFTER'],
+        ['> %%\n> hidden\n<div>\nAFTER', 'AFTER'],
+        ['> <div>\n> x\n<div>\n```\nAFTER', 'x ``` AFTER'],
+        ['> <div>\n> x\n<span>\n```\nAFTER', 'x'],
+        // A lone tag opens a shown block only where no paragraph is open
+        ['para\n<span>\n```\nAFTER', 'para'],
+        ['> ```\n> code\n<span>\nAFTER', ''],
+        ['---\n<span>\n```\n\nAFTER', '``` AFTER'],
+        ['- <span>\n  ```\n\nAFTER', '``` AFTER'],
+        ['- item\n\n  <span>\n  ```\n\nAFTER', 'item ``` AFTER'],
+        ['<custom-tag a="1" b=\'2\' c=3 d>\n```\n\nAFTER', '``` AFTER'],
+        ['</span>\n```\n\nAFTER', '``` AFTER'],
+        ['</script>\n```\n\nAFTER', '``` AFTER'],
+        ['<span/>\n```\n\nAFTER', '``` AFTER'],
+        ['<span>x</span>\n```\nAFTER', 'x'],
+        ['<span\n```\n\nAFTER', '<span'],
+        // A tab-only line where no paragraph is open
+        ['para\n\n\t\n    X\n\nAFTER', 'para AFTER'],
+        ['\t\n    X\nAFTER', 'AFTER'],
       ])('should render %j as %j', (input, expected) => {
         expect(sanitizeForTextPreview(input, 'never')).toBe(expected);
       });
     });
 
-    // Each row shows its code, math or comment differently from Obsidian 1.16.0 Reading view; the comment says what Obsidian shows
+    // Each row shows its code, math, comment or raw HTML block differently from Obsidian 1.16.0 Reading view; the comment says what Obsidian shows
     describe('Accepted differences from Obsidian', () => {
       it.each<[string, string]>([
         // Obsidian shows `X` as code
@@ -1247,8 +1568,8 @@ Tail text.`;
         ['- a\n      ```\n      code\n      ```\n- b', 'a b'],
         // Obsidian `item`: an unclosed `<!--` hides the rest of the note
         ['- item\n  <!--\n  hidden\n- next\n\nAFTER', 'item next AFTER'],
-        // Obsidian `AFTER`
-        ['%%\nhidden\n%% %%\nmore\n%%\nAFTER', ''],
+        // Obsidian `AFTER`: a `%%` after a block comment's closer opens a comment that runs to the next `%%`
+        ['%%\nhidden\n%% %%\nmore\n%%\nAFTER', '%% more'],
         // Obsidian shows `X` as code
         ['<!-- c --> t\n    X\nAFTER', 't X AFTER'],
         // Obsidian shows `<!-->` as text
@@ -1271,15 +1592,20 @@ Tail text.`;
         ['- a\n\n  b $x\n  $ c', 'a b $x $ c'],
         // Obsidian `item quote`: a quote after a tab keeps its `>`
         ['- item\n\t> quote', 'item > quote'],
-        // Obsidian shows code `a\` then ``b` y``: an escaped backtick cannot close a code span
-        ['x `a\\`b` y', 'x a\\`b y'],
+        // Obsidian `**bold** text AFTER`: no Markdown inside a shown raw HTML block is parsed, while the preview's patterns still strip it
+        ['<div>\n**bold** text\n</div>\n\nAFTER', 'bold text AFTER'],
+        // Obsidian `x a y`: a link destination may open on the next line, while the preview reads no link across a line break
+        ['x [a](\nb) y', 'x [a]( b) y'],
+        // Obsidian ``: an unclosed `<!--` inside a raw HTML block hides the rest of the note
+        ['<pre>\n<!--\n</pre>\n\nAFTER', 'AFTER'],
       ])('should render %j as %j', (input, expected) => {
         expect(sanitizeForTextPreview(input, 'never')).toBe(expected);
       });
     });
   });
 
-  describe('loadNotePreview', () => {
+  // Whether to read the note at all is the caller's to decide, and content-loader's suite covers it
+  describe('loadNoteContentPreview', () => {
     let mockApp: App;
     let mockFile: TFile;
 
@@ -1290,139 +1616,46 @@ Tail text.`;
       mockFile.basename = 'test';
     });
 
-    it('should return property value if valid string', async () => {
-      const result = await loadNotePreview(
-        mockFile,
-        mockApp,
-        'Property description',
-        {
-          showNoteContentIfPropertyUnavailable: true,
-          omitFirstLineInTextPreview: 'never',
-        }
-      );
-
-      expect(result).toBe('Property description');
-    });
-
-    it('should return property value if valid number', async () => {
-      const result = await loadNotePreview(mockFile, mockApp, 42, {
-        showNoteContentIfPropertyUnavailable: true,
-        omitFirstLineInTextPreview: 'never',
-      });
-
-      expect(result).toBe('42');
-    });
-
-    it('should trim property value whitespace', async () => {
-      const result = await loadNotePreview(
-        mockFile,
-        mockApp,
-        '  Property value  ',
-        {
-          showNoteContentIfPropertyUnavailable: true,
-          omitFirstLineInTextPreview: 'never',
-        }
-      );
-
-      expect(result).toBe('Property value');
-    });
-
-    it('should fallback to content when property is null and fallback enabled', async () => {
+    it('should build the preview from the note content', async () => {
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue('File content');
 
-      const result = await loadNotePreview(mockFile, mockApp, null, {
-        showNoteContentIfPropertyUnavailable: true,
-        omitFirstLineInTextPreview: 'never',
-      });
+      const result = await loadNoteContentPreview(mockFile, mockApp, 'never');
 
       expect(result).toBe('File content');
       expect(mockApp.vault.cachedRead).toHaveBeenCalledWith(mockFile);
     });
 
-    it('should fallback to content when property is undefined', async () => {
-      mockApp.vault.cachedRead = vi.fn().mockResolvedValue('File content');
-
-      const result = await loadNotePreview(mockFile, mockApp, undefined, {
-        showNoteContentIfPropertyUnavailable: true,
-        omitFirstLineInTextPreview: 'never',
-      });
-
-      expect(result).toBe('File content');
-    });
-
-    it('should fallback to content when property is empty string', async () => {
-      mockApp.vault.cachedRead = vi.fn().mockResolvedValue('File content');
-
-      const result = await loadNotePreview(mockFile, mockApp, '', {
-        showNoteContentIfPropertyUnavailable: true,
-        omitFirstLineInTextPreview: 'never',
-      });
-
-      expect(result).toBe('File content');
-    });
-
-    it('should fallback to content when property is whitespace only', async () => {
-      mockApp.vault.cachedRead = vi.fn().mockResolvedValue('File content');
-
-      const result = await loadNotePreview(mockFile, mockApp, '   ', {
-        showNoteContentIfPropertyUnavailable: true,
-        omitFirstLineInTextPreview: 'never',
-      });
-
-      expect(result).toBe('File content');
-    });
-
-    it('should return empty string when no property and fallback disabled', async () => {
-      const result = await loadNotePreview(mockFile, mockApp, null, {
-        showNoteContentIfPropertyUnavailable: false,
-        omitFirstLineInTextPreview: 'never',
-      });
-
-      expect(result).toBe('');
-    });
-
-    it('should pass omitFirstLineInTextPreview always to sanitizeForTextPreview', async () => {
+    it('should omit the first line when told to always', async () => {
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`First line
 Second line`);
 
-      const result = await loadNotePreview(mockFile, mockApp, null, {
-        showNoteContentIfPropertyUnavailable: true,
-        omitFirstLineInTextPreview: 'always',
-      });
+      const result = await loadNoteContentPreview(mockFile, mockApp, 'always');
 
       expect(result).toBe('Second line');
     });
 
-    it('should pass fileName to sanitizeForTextPreview (ifMatchesTitle)', async () => {
+    it('should omit a first line matching the file name (ifMatchesTitle)', async () => {
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`My File
 Content`);
 
-      const result = await loadNotePreview(
+      const result = await loadNoteContentPreview(
         mockFile,
         mockApp,
-        null,
-        {
-          showNoteContentIfPropertyUnavailable: true,
-          omitFirstLineInTextPreview: 'ifMatchesTitle',
-        },
+        'ifMatchesTitle',
         'My File'
       );
 
       expect(result).toBe('Content');
     });
 
-    it('should pass titleValue to sanitizeForTextPreview (ifMatchesTitle)', async () => {
+    it('should omit a first line matching the title (ifMatchesTitle)', async () => {
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`Title Here
 Content`);
 
-      const result = await loadNotePreview(
+      const result = await loadNoteContentPreview(
         mockFile,
         mockApp,
-        null,
-        {
-          showNoteContentIfPropertyUnavailable: true,
-          omitFirstLineInTextPreview: 'ifMatchesTitle',
-        },
+        'ifMatchesTitle',
         undefined,
         'Title Here'
       );
@@ -1430,7 +1663,7 @@ Content`);
       expect(result).toBe('Content');
     });
 
-    it('should sanitize Markdown when falling back to content', async () => {
+    it('should sanitize the note Markdown', async () => {
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`---
 title: Test
 ---
@@ -1439,55 +1672,19 @@ title: Test
 
 **Bold** and *italic* text`);
 
-      const result = await loadNotePreview(mockFile, mockApp, null, {
-        showNoteContentIfPropertyUnavailable: true,
-        omitFirstLineInTextPreview: 'never',
-      });
+      const result = await loadNoteContentPreview(mockFile, mockApp, 'never');
 
-      expect(result).not.toContain('**');
-      expect(result).not.toContain('*');
-      expect(result).not.toContain('#');
-      expect(result).toContain('Bold');
-      expect(result).toContain('italic');
+      expect(result).toBe('Bold and italic text');
     });
 
-    it('should handle read errors gracefully', async () => {
+    it('should reject when the read fails', async () => {
       mockApp.vault.cachedRead = vi
         .fn()
         .mockRejectedValue(new Error('Read failed'));
 
       await expect(
-        loadNotePreview(mockFile, mockApp, null, {
-          showNoteContentIfPropertyUnavailable: true,
-          omitFirstLineInTextPreview: 'never',
-        })
+        loadNoteContentPreview(mockFile, mockApp, 'never')
       ).rejects.toThrow('Read failed');
-    });
-
-    it('should prefer property value over content even when fallback enabled', async () => {
-      mockApp.vault.cachedRead = vi.fn().mockResolvedValue('File content');
-
-      const result = await loadNotePreview(
-        mockFile,
-        mockApp,
-        'Property value',
-        {
-          showNoteContentIfPropertyUnavailable: true,
-          omitFirstLineInTextPreview: 'never',
-        }
-      );
-
-      expect(result).toBe('Property value');
-      expect(mockApp.vault.cachedRead).not.toHaveBeenCalled();
-    });
-
-    it('should handle number 0 as valid property value', async () => {
-      const result = await loadNotePreview(mockFile, mockApp, 0, {
-        showNoteContentIfPropertyUnavailable: true,
-        omitFirstLineInTextPreview: 'never',
-      });
-
-      expect(result).toBe('0');
     });
 
     it('should collapse note content line breaks into a single-line preview', async () => {
@@ -1495,10 +1692,7 @@ title: Test
         .fn()
         .mockResolvedValue('Line one\nLine two\n\n\nLine three');
 
-      const result = await loadNotePreview(mockFile, mockApp, null, {
-        showNoteContentIfPropertyUnavailable: true,
-        omitFirstLineInTextPreview: 'never',
-      });
+      const result = await loadNoteContentPreview(mockFile, mockApp, 'never');
 
       expect(result).toBe('Line one Line two Line three');
     });
