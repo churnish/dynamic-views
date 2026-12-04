@@ -18,6 +18,9 @@ const DRAG_MARKER = 'application/x-dynamic-views-drag';
 /** Marks a card whose own drag is running on WebKit; card/_cover-placeholders.scss fades the card's image area backgrounds by it. */
 const DRAG_SOURCE_CLASS = 'dynamic-views-drag-source';
 
+/** Blinds the URL button to hit-testing while it is itself being dragged; card/_url-button.scss sets its pointer-events by it. */
+const URL_BUTTON_DRAGGING_CLASS = 'dynamic-views-url-button-dragging';
+
 /**
  * Release the card's hover source. A drag captures the pointer, so the
  * pointerleave that would normally clear it never arrives and the image zoom
@@ -193,9 +196,12 @@ export function createUrlButtonDragHandlers(
     // before setTimeout(0)), schedule removal after it runs. Otherwise remove
     // immediately.
     if (pointerEventsSet) {
-      iconEl.style.removeProperty('pointer-events');
+      iconEl.classList.remove(URL_BUTTON_DRAGGING_CLASS);
     } else {
-      window.setTimeout(() => iconEl.style.removeProperty('pointer-events'), 0);
+      window.setTimeout(
+        () => iconEl.classList.remove(URL_BUTTON_DRAGGING_CLASS),
+        0
+      );
     }
     // WebKit: Obsidian creates tooltip from aria-label ~1-2s after native drag
     // ends. MutationObserver catches and removes it. Scoped to URL text to
@@ -266,7 +272,7 @@ export function createUrlButtonDragHandlers(
       // aborting the drag. Deferred runs after drag system takes over.
       window.setTimeout(() => {
         card?.classList.remove('poster-hover-active');
-        iconEl.setCssStyles({ pointerEvents: 'none' });
+        iconEl.classList.add(URL_BUTTON_DRAGGING_CLASS);
         pointerEventsSet = true;
       }, 0);
       if (e.dataTransfer) {

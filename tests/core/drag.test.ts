@@ -203,7 +203,6 @@ describe('drag hover cleanup', () => {
     vi.useFakeTimers();
     try {
       const { card, el } = makeDragEvent('card-url-button');
-      el.setCssStyles = vi.fn();
 
       createUrlButtonDragHandlers(app, el, 'https://x.test').onDragStart(
         makeDragEventOn(null)
@@ -217,6 +216,50 @@ describe('drag hover cleanup', () => {
 
       vi.runAllTimers();
       expect(card.classList.contains('poster-hover-active')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('blinds the URL button to hit-testing for its own drag, from after dragstart until dragend', () => {
+    vi.useFakeTimers();
+    try {
+      const { el } = makeDragEvent('card-url-button');
+      const handlers = createUrlButtonDragHandlers(app, el, 'https://x.test');
+
+      handlers.onDragStart(makeDragEventOn(null));
+      // Deferred with poster-hover-active, for the same drag abort
+      expect(el.classList.contains('dynamic-views-url-button-dragging')).toBe(
+        false
+      );
+
+      vi.runAllTimers();
+      expect(el.classList.contains('dynamic-views-url-button-dragging')).toBe(
+        true
+      );
+
+      handlers.onDragEnd();
+      expect(el.classList.contains('dynamic-views-url-button-dragging')).toBe(
+        false
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('unblinds the URL button when dragend arrives before the deferred blind', () => {
+    vi.useFakeTimers();
+    try {
+      const { el } = makeDragEvent('card-url-button');
+      const handlers = createUrlButtonDragHandlers(app, el, 'https://x.test');
+
+      handlers.onDragStart(makeDragEventOn(null));
+      handlers.onDragEnd();
+      vi.runAllTimers();
+
+      expect(el.classList.contains('dynamic-views-url-button-dragging')).toBe(
+        false
+      );
     } finally {
       vi.useRealTimers();
     }

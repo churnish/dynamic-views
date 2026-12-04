@@ -487,6 +487,11 @@ body.theme-light
   -webkit-touch-callout: none;
 }
 
+/* While the button is itself being dragged (createUrlButtonDragHandlers in core/drag.ts). !important because it has to win over every pointer-events rule on the button, and the poster reveal arms in card/_poster.scss set a literal auto behind state classes at up to (0,7,0) (.poster-hover-active). */
+.dynamic-views .card-url-button.dynamic-views-url-button-dragging {
+  pointer-events: none !important;
+}
+
 @media (any-hover: hover) {
   /* Desktop only: on iPadOS an attached trackpad or Pencil makes any-hover match,
      and this then blinds the icon to the first touch — hit-testing runs at
