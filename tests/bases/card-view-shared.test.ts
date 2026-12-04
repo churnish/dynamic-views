@@ -375,29 +375,22 @@ describe('syncEmbedScrollFade', () => {
 });
 
 // ---------------------------------------------------------------------------
-// bindEmbedChromeMeasure — the drag overlay's chrome offset, measured as a drag enters
+// bindDropTintMeasure — the drag overlay's chrome offset, measured as a drag enters
 // ---------------------------------------------------------------------------
 
-const bindEmbedChromeMeasure = (
+const bindDropTintMeasure = (
   CardViewShared.prototype as unknown as {
-    bindEmbedChromeMeasure: (this: unknown) => void;
+    bindDropTintMeasure: (this: unknown) => void;
   }
-).bindEmbedChromeMeasure;
+).bindDropTintMeasure;
 
-/** Built on the real prototype, inside an embed wrapper when `embedded`, with registerDomEvent forwarded to the element as the harness does. jsdom lays nothing out, so the wrapper and scroller carry the tops a drag would measure: 48px of chrome. */
+/** Built on the real prototype, inside an embed wrapper when `embedded` and a standalone leaf's view content otherwise, with registerDomEvent forwarded to the element as the harness does. jsdom lays nothing out, so the scroller carries the offset a drag would measure: 48px of chrome. */
 function chromeStub(embedded: boolean) {
-  const embedEl = document.createElement('div');
-  embedEl.className = embedded
-    ? 'internal-embed bases-embed'
-    : 'workspace-leaf';
-  const scrollEl = embedEl.createDiv('bases-view');
+  const hostEl = document.createElement('div');
+  hostEl.className = embedded ? 'internal-embed bases-embed' : 'view-content';
+  const scrollEl = hostEl.createDiv('bases-view');
   const card = scrollEl.createDiv('card');
-  vi.spyOn(embedEl, 'getBoundingClientRect').mockReturnValue({
-    top: 100,
-  } as DOMRect);
-  vi.spyOn(scrollEl, 'getBoundingClientRect').mockReturnValue({
-    top: 148,
-  } as DOMRect);
+  Object.defineProperty(scrollEl, 'offsetTop', { value: 48 });
   const registerDomEvent = vi.fn(
     (
       el: EventTarget,
@@ -411,45 +404,39 @@ function chromeStub(embedded: boolean) {
     scrollEl,
     registerDomEvent,
   });
-  return { view, embedEl, scrollEl, card, registerDomEvent };
+  return { view, scrollEl, card };
 }
 
-const embedChromeOf = (el: HTMLElement): string =>
-  el.style.getPropertyValue('--dynamic-views-embed-chrome');
+const dropTintTopOf = (el: HTMLElement): string =>
+  el.style.getPropertyValue('--dynamic-views-drop-top');
 
-describe('bindEmbedChromeMeasure', () => {
+describe('bindDropTintMeasure', () => {
   // dragenter bubbles from whatever the pointer crosses into, so a drag over a card reaches the scroller
-  it('measures the chrome when a drag enters the view', () => {
-    const { view, embedEl, card } = chromeStub(true);
-    bindEmbedChromeMeasure.call(view);
+  it.each([
+    ['an embedded', true],
+    ['a standalone', false],
+  ])('measures the chrome when a drag enters %s view', (_, embedded) => {
+    const { view, scrollEl, card } = chromeStub(embedded);
+    bindDropTintMeasure.call(view);
 
-    expect(embedChromeOf(embedEl)).toBe('');
+    expect(dropTintTopOf(scrollEl)).toBe('');
     card.dispatchEvent(new Event('dragenter', { bubbles: true }));
 
-    expect(embedChromeOf(embedEl)).toBe('48px');
+    expect(dropTintTopOf(scrollEl)).toBe('48px');
   });
 
   // Obsidian's drag manager registers its dragenter listener on .bases-view first, at construction, and it adds the drop class: the measure must run before it, on a layout that write has not dirtied
   it('measures before a bubbling dragenter listener registered earlier on the scroller', () => {
-    const { view, embedEl, scrollEl, card } = chromeStub(true);
+    const { view, scrollEl, card } = chromeStub(true);
     const seenByDragManager: string[] = [];
     scrollEl.addEventListener('dragenter', () => {
-      seenByDragManager.push(embedChromeOf(embedEl));
+      seenByDragManager.push(dropTintTopOf(scrollEl));
     });
-    bindEmbedChromeMeasure.call(view);
+    bindDropTintMeasure.call(view);
 
     card.dispatchEvent(new Event('dragenter', { bubbles: true }));
 
     expect(seenByDragManager).toEqual(['48px']);
-  });
-
-  // The overlay's offset rule and the wrapper measured against exist only in an embed
-  it('registers nothing in a standalone view', () => {
-    const { view, registerDomEvent } = chromeStub(false);
-
-    bindEmbedChromeMeasure.call(view);
-
-    expect(registerDomEvent).not.toHaveBeenCalled();
   });
 });
 

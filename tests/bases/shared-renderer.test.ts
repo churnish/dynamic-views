@@ -180,7 +180,7 @@ import {
   applyViewContainerStyles,
   clearViewContainerStyles,
   getPropertiesRenderedElsewhere,
-  measureEmbedChrome,
+  measureDropTintTop,
   resyncCardStructure,
   syncStructuralClasses,
 } from '../../src/bases/shared-renderer';
@@ -2855,107 +2855,99 @@ describe('applyCssOnlySettings — color fast path', () => {
   });
 });
 
+/** jsdom lays nothing out: stub the scroller's offsetTop, the one read measureDropTintTop makes, behind a getter whose calls a test can count. */
+function stubOffsetTop(scrollEl: HTMLElement, offsetTop: number) {
+  const read = vi.fn(() => offsetTop);
+  Object.defineProperty(scrollEl, 'offsetTop', {
+    configurable: true,
+    get: read,
+  });
+  return read;
+}
+
+const dropTintTopOf = (scrollEl: HTMLElement): string =>
+  scrollEl.style.getPropertyValue('--dynamic-views-drop-top');
+
 describe('applyViewContainerStyles — embed wrapper writes', () => {
-  // The wrapper carries nothing identifying the view type. The chrome offset is left to measureEmbedChrome at drag time: two rect reads per update could force a layout of the whole hosting note.
+  // The wrapper carries nothing identifying the view type. The chrome offset is left to measureDropTintTop at drag time: a layout read per update could force a layout of the whole hosting note.
   it('marks the wrapper and measures no chrome offset', () => {
     const { container, scrollEl, embedEl } = mountView({
       embedClass: EMBED_WRAPPER,
     });
-    const scrollRect = vi.spyOn(scrollEl, 'getBoundingClientRect');
-    const embedRect = vi.spyOn(embedEl!, 'getBoundingClientRect');
+    const offsetTopRead = stubOffsetTop(scrollEl, 48);
 
     applyViewContainerStyles(container, viewSettings());
 
     expect(embedEl!.classList.contains('dynamic-views-embed')).toBe(true);
-    expect(
-      embedEl!.style.getPropertyValue('--dynamic-views-embed-chrome')
-    ).toBe('');
-    expect(scrollRect).not.toHaveBeenCalled();
-    expect(embedRect).not.toHaveBeenCalled();
+    expect(dropTintTopOf(scrollEl)).toBe('');
+    expect(offsetTopRead).not.toHaveBeenCalled();
   });
 
-  // The wrapper is Obsidian-owned and outlives the view, and the stylesheet's embedded height cap keys on the marker, so a marker left behind would cap whatever renders next.
-  it('releases both wrapper writes at teardown', () => {
+  // The wrapper and the scroller are Obsidian-owned and outlive the view, and the stylesheet's embedded height cap keys on the marker, so a marker left behind would cap whatever renders next.
+  it('releases the marker and the chrome offset at teardown', () => {
     const { container, scrollEl, embedEl } = mountView({
       embedClass: EMBED_WRAPPER,
     });
+    stubOffsetTop(scrollEl, 48);
     applyViewContainerStyles(container, viewSettings());
-    measureEmbedChrome(scrollEl);
+    measureDropTintTop(scrollEl);
 
     clearViewContainerStyles(container);
 
     expect(embedEl!.classList.contains('dynamic-views-embed')).toBe(false);
-    expect(
-      embedEl!.style.getPropertyValue('--dynamic-views-embed-chrome')
-    ).toBe('');
+    expect(dropTintTopOf(scrollEl)).toBe('');
   });
 });
 
-describe('measureEmbedChrome', () => {
-  /** jsdom lays nothing out: give the wrapper and the scroller the tops a drag would measure. */
-  function mountMeasured(scrollTop: number, embedTop = 100) {
-    const mounted = mountView({ embedClass: EMBED_WRAPPER });
-    vi.spyOn(mounted.scrollEl, 'getBoundingClientRect').mockReturnValue({
-      top: scrollTop,
-    } as DOMRect);
-    vi.spyOn(mounted.embedEl!, 'getBoundingClientRect').mockReturnValue({
-      top: embedTop,
-    } as DOMRect);
-    return mounted;
-  }
+describe('measureDropTintTop', () => {
+  // The drag-drop overlay starts this far down its offsetParent, below the toolbar, search row and error row, and a standalone leaf's view header
+  it.each([
+    ['an embed', EMBED_WRAPPER],
+    ['a standalone view', undefined],
+  ])(
+    'writes the scroller offset within its offsetParent in %s',
+    (_, embedClass) => {
+      const { scrollEl } = mountView({ embedClass });
+      stubOffsetTop(scrollEl, 78);
 
-  const chromeOf = (embedEl: HTMLElement | null): string =>
-    embedEl!.style.getPropertyValue('--dynamic-views-embed-chrome');
+      measureDropTintTop(scrollEl);
 
-  // The drag-drop overlay starts this far down the wrapper, below the toolbar, search row and error row
-  it('writes the scroller offset within the wrapper, rounded to a whole pixel', () => {
-    const { scrollEl, embedEl } = mountMeasured(148.6);
-
-    measureEmbedChrome(scrollEl);
-
-    expect(chromeOf(embedEl)).toBe('49px');
-  });
+      expect(dropTintTopOf(scrollEl)).toBe('78px');
+    }
+  );
 
   it('floors the offset at zero', () => {
-    const { scrollEl, embedEl } = mountMeasured(90);
+    const { scrollEl } = mountView({ embedClass: EMBED_WRAPPER });
+    stubOffsetTop(scrollEl, -10);
 
-    measureEmbedChrome(scrollEl);
+    measureDropTintTop(scrollEl);
 
-    expect(chromeOf(embedEl)).toBe('0px');
+    expect(dropTintTopOf(scrollEl)).toBe('0px');
   });
 
   // Called on every dragenter, crossings between cards included
   it('leaves an unchanged offset unwritten', () => {
-    const { scrollEl, embedEl } = mountMeasured(140);
-    measureEmbedChrome(scrollEl);
-    const setProperty = vi.spyOn(embedEl!.style, 'setProperty');
+    const { scrollEl } = mountView({ embedClass: EMBED_WRAPPER });
+    stubOffsetTop(scrollEl, 40);
+    measureDropTintTop(scrollEl);
+    const setProperty = vi.spyOn(scrollEl.style, 'setProperty');
 
-    measureEmbedChrome(scrollEl);
+    measureDropTintTop(scrollEl);
 
     expect(setProperty).not.toHaveBeenCalled();
-    expect(chromeOf(embedEl)).toBe('40px');
+    expect(dropTintTopOf(scrollEl)).toBe('40px');
   });
 
   // A search row opening between two drags moves the scroller down
   it('follows a changed chrome height', () => {
-    const { scrollEl, embedEl } = mountMeasured(140);
-    measureEmbedChrome(scrollEl);
-    vi.mocked(scrollEl.getBoundingClientRect).mockReturnValue({
-      top: 180,
-    } as DOMRect);
+    const { scrollEl } = mountView({ embedClass: EMBED_WRAPPER });
+    stubOffsetTop(scrollEl, 40);
+    measureDropTintTop(scrollEl);
+    stubOffsetTop(scrollEl, 80);
 
-    measureEmbedChrome(scrollEl);
+    measureDropTintTop(scrollEl);
 
-    expect(chromeOf(embedEl)).toBe('80px');
-  });
-
-  it('measures nothing outside an embed', () => {
-    const { scrollEl } = mountView();
-    const scrollRect = vi.spyOn(scrollEl, 'getBoundingClientRect');
-
-    measureEmbedChrome(scrollEl);
-
-    expect(scrollRect).not.toHaveBeenCalled();
+    expect(dropTintTopOf(scrollEl)).toBe('80px');
   });
 });
 

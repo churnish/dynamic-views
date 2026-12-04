@@ -392,8 +392,8 @@ const DEFAULT_CHROME_INSET = 12;
    the consuming CSS are dead paths kept only to keep the rules readable */
 const CARD_GAP_VAR = '--dynamic-views-card-gap';
 
-/** Height of the embed chrome above the scroller, read by the drag-drop overlay. */
-const EMBED_CHROME_VAR = '--dynamic-views-embed-chrome';
+/** The scroller's offset within the box the drag-drop overlay is painted against, read as the overlay's `top`. */
+const DROP_TINT_TOP_VAR = '--dynamic-views-drop-top';
 
 /** Marks a `.bases-embed` wrapper as hosting one of this plugin's views. */
 const EMBED_HOST_CLASS = 'dynamic-views-embed';
@@ -689,7 +689,7 @@ export function applyViewContainerStyles(
       }
     }
 
-    // The drag-drop overlay's chrome offset is measured at drag time, by measureEmbedChrome
+    // The drag-drop overlay's chrome offset is measured at drag time, by measureDropTintTop
     if (embedEl) {
       // Marks the wrapper as hosting one of this plugin's views. The wrapper carries nothing identifying the view type, and the alternative — :has() on the child — re-evaluates on every drag state change. The embedded height cap is a stylesheet rule keyed on it (_grid-masonry-shared.scss), fed by EMBEDDED_HEIGHT_VAR above.
       embedEl.addClass(EMBED_HOST_CLASS);
@@ -734,24 +734,17 @@ export function applyViewContainerStyles(
 }
 
 /**
- * Writes the height of the embed chrome above the scroller — toolbar, search row, error row — onto the embed wrapper. A no-op outside an embed.
+ * Writes the scroller's offset within its offsetParent onto the scroller, where the drag-drop overlay reads it as its `top`.
  *
- * The drag-drop overlay is painted on the wrapper, because an absolutely positioned one inside the scroller scrolls away with the content, and the wrapper spans that chrome as well as the scroller; offsetting the overlay by this keeps it off the toolbar. Measured rather than assumed: the search and error rows collapse to zero height until they have something to show.
+ * The overlay is painted against that offsetParent — the embed wrapper, or a standalone base's leaf content — because one positioned against the scroller scrolls away with the content (see the drop tint rules in _grid-masonry-shared.scss). That ancestor also spans the chrome above the scroller (toolbar, search row and error row, and in a standalone base the view header), and offsetting the overlay by this keeps it off that chrome. Measured rather than assumed: the search and error rows collapse to zero height until they have something to show.
  *
- * Called when a drag enters the view, the one moment the overlay can appear. Not per render: there the two reads come after Bases has refreshed the embed, so they can force a layout of the whole hosting note on every update, for a value only a drag reads.
+ * Called when a drag enters the view, the one moment the overlay can appear. Not per render: there the read comes after Bases has refreshed the view, so in an embed it can force a layout of the whole hosting note on every update, for a value only a drag reads.
  */
-export function measureEmbedChrome(scrollEl: HTMLElement): void {
-  const embedEl = getBasesEmbedWrapper(scrollEl);
-  if (!embedEl) return;
-  const chrome = Math.max(
-    0,
-    Math.round(
-      scrollEl.getBoundingClientRect().top - embedEl.getBoundingClientRect().top
-    )
-  );
-  const value = `${chrome}px`;
-  if (embedEl.style.getPropertyValue(EMBED_CHROME_VAR) !== value) {
-    embedEl.style.setProperty(EMBED_CHROME_VAR, value);
+export function measureDropTintTop(scrollEl: HTMLElement): void {
+  // offsetTop is measured from the offsetParent's padding edge, as an absolutely positioned box's `top` is, and comes rounded to a whole pixel
+  const value = `${Math.max(0, scrollEl.offsetTop)}px`;
+  if (scrollEl.style.getPropertyValue(DROP_TINT_TOP_VAR) !== value) {
+    scrollEl.style.setProperty(DROP_TINT_TOP_VAR, value);
   }
 }
 
@@ -783,13 +776,12 @@ export function clearViewContainerStyles(container: HTMLElement): void {
   delete scrollEl.dataset.dynamicViewsGap;
   clearColorSetting(scrollEl, VIEW_BACKGROUND_SETTING);
   scrollEl.style.removeProperty(EMBEDDED_HEIGHT_VAR);
+  scrollEl.style.removeProperty(DROP_TINT_TOP_VAR);
   releaseCustomClasses(scrollEl);
-  // The wrapper is Obsidian-owned and outlives this view, so neither the marker
-  // nor the chrome offset may be left behind for whatever renders next.
+  // The wrapper is Obsidian-owned and outlives this view, so the marker may not be left behind for whatever renders next.
   const embedEl = getBasesEmbedWrapper(container);
   if (embedEl) {
     embedEl.removeClass(EMBED_HOST_CLASS);
-    embedEl.style.removeProperty(EMBED_CHROME_VAR);
   }
 }
 

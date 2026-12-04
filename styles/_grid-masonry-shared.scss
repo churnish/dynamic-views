@@ -333,25 +333,9 @@ $embed-fade-distance: 28px;
   }
 }
 
-/* Drop tint, re-anchored for capped embeds.
-   app.css paints it on `.bases-view.is-being-dragged-over::after` as
-   `position: absolute; inset: 0` and makes the view `position: relative` to
-   host it. Inside a scroll container that containing block scrolls with the
-   content, so the tint pins to the top of the content and slides out of view.
-   Harmless in an uncapped embed — its `.bases-view` never scrolls, so the tint
-   always covers the port — but the embedded height cap above makes one scroll.
-   Measured on a capped embed: at scrollTop 0 it matched the port, at 1200 it
-   sat 840px above it, at the bottom nearly 3000px above.
+/* Drop tint, re-anchored off the scroller. app.css paints it on `.bases-view.is-being-dragged-over::after` as `position: absolute; inset: 0` and makes the view `position: relative` to host it. The view is the scroll container, and an absolutely positioned box whose containing block scrolls moves with the content, so the tint pins to the top of the content and slides out of view: measured on a standalone Grid 782px tall, at scrollTop 0 it matched the pane, at 1500 it sat 1500px above it, wholly out of view. A capped embed scrolls the same way (at 1200 the tint sat 840px above the port); an uncapped one never scrolls, so the tint always covers it. */
 
-   Fix without touching the paint: hand the containing block to the wrapper,
-   which does not scroll. `position: static` undoes app.css's `relative` so the
-   absolutely positioned pseudo resolves against `.bases-embed` instead and
-   escapes the scroller entirely. The tint keeps app.css's own color and alpha,
-   so it follows the accent and any theme that restyles that rule.
-
-   The marker class is written by applyViewContainerStyles. It exists because
-   the wrapper carries nothing identifying the view type, and `:has()` is barred
-   here — it would re-evaluate on every drag state change. */
+/* Fix without touching the paint: hand the containing block to an ancestor that does not scroll. `position: static` undoes app.css's `relative`, so the pseudo resolves against the nearest positioned ancestor and escapes the scroller entirely — the embed wrapper, made relative here, or in a standalone base the leaf content Obsidian already positions. The tint keeps app.css's own color and alpha, so it follows the accent and any theme that restyles that rule. The embed marker class is written by applyViewContainerStyles: the wrapper carries nothing identifying the view type, and `:has()` is barred here — it would re-evaluate on every drag state change. */
 .bases-embed.dynamic-views-embed {
   position: relative;
 }
@@ -360,13 +344,30 @@ $embed-fade-distance: 28px;
   position: static;
 }
 
-/* Only `top` is overridden — right/bottom/left keep app.css's zeros, which now
-   resolve against the wrapper. The wrapper spans the toolbar, search row and
-   error row as well as the scroller, and the drop target is the scroller alone;
-   measureEmbedChrome() in shared-renderer.ts measures that chrome as a drag
-   enters the view. */
+/* Not under the iOS full screen lift: the lift's transform on the scroller makes it the containing block whatever its `position`, so the chrome offset below would only push the tint down inside the scrolling box. */
+@include plugin-view(
+  '#{$bases-leaf}:not(.dynamic-views-full-screen-lift) > .view-content >',
+  '.is-being-dragged-over'
+) {
+  position: static;
+}
+
+/* Android Grid's paint containment makes the scroller a containing block too, whatever its `position`. Lifted only for the drag, which leaves the scroll-time paint isolation it exists for in place. */
+.is-android
+  .bases-view[data-view-type='dynamic-views-grid'].is-being-dragged-over {
+  contain: none;
+}
+
+/* Only `top` is overridden — right/bottom/left keep app.css's zeros, which now resolve against the ancestor. Both ancestors span chrome above the scroller (the toolbar, search row and error row, and in a standalone base the view header too), and the drop target is the scroller alone; measureDropTintTop() in shared-renderer.ts writes the scroller's offset within its offsetParent, which is that ancestor, as a drag enters the view. */
 .bases-embed.dynamic-views-embed > .bases-view.is-being-dragged-over::after {
-  top: var(--dynamic-views-embed-chrome, 0px);
+  top: var(--dynamic-views-drop-top, 0px);
+}
+
+@include plugin-view(
+  '#{$bases-leaf}:not(.dynamic-views-full-screen-lift) > .view-content >',
+  '.is-being-dragged-over::after'
+) {
+  top: var(--dynamic-views-drop-top, 0px);
 }
 
 /* In ungrouped views this section is the cards' offsetParent, with the group at its top, which keeps Grid's bare offsetTop reads group-relative; without it they would include the section's own offset. */

@@ -51,7 +51,7 @@ import { releaseDiscardedCardImages } from '../utils/image-release';
 import { getConfigBaseFile, newViewOverridesFor } from '../core/base-file';
 import {
   applyCssOnlySettings,
-  measureEmbedChrome,
+  measureDropTintTop,
   syncResponsiveClasses,
   type CardKeyboardNavHooks,
   type SharedCardRenderer,
@@ -2582,7 +2582,7 @@ export abstract class CardViewShared
     // Theme and font changes move text metrics without resizing a card
     this.bindFontChangeRemeasure();
     this.bindDeletedPathTracking();
-    this.bindEmbedChromeMeasure();
+    this.bindDropTintMeasure();
     // One capturing scroll listener for every property row of the view, so a card mount wires none. On the container, which moves with the view into a popout, so a document change needs no reattach.
     this.register(watchPropertyScrollGradients(this.containerEl));
 
@@ -2603,14 +2603,13 @@ export abstract class CardViewShared
     this.bindSettingsTemplateListener();
   }
 
-  /** Measure the embed chrome the drag-drop overlay is offset by (measureEmbedChrome) as a drag enters the view. Embeds only: the overlay's offset rule and the wrapper measured against exist only there. Registered by registerSharedListeners(). */
-  protected bindEmbedChromeMeasure(): void {
-    if (!this.isEmbedded) return;
-    // Capture, so this runs before the bubbling dragenter listener Obsidian's drag manager registers on the same element, which adds the drop class (Obsidian 1.15.1): read before that write, the rects never force the restyle and relayout the class sets off. Every dragenter re-measures, crossings between cards included, which keeps no per-drag state; the write is skipped when unchanged. The scroller moves with the view into a popout, so this needs no reattach.
+  /** Measure the chrome offset the drag-drop overlay is drawn below (measureDropTintTop) as a drag enters the view. Embedded and standalone alike: in both the overlay is painted against an ancestor that spans the chrome above the scroller. Registered by registerSharedListeners(). */
+  protected bindDropTintMeasure(): void {
+    // Capture, so this runs before the bubbling dragenter listener Obsidian's drag manager registers on the same element, which adds the drop class (Obsidian 1.15.1): read before that write, the offset never forces the restyle and relayout the class sets off. Every dragenter re-measures, crossings between cards included, which keeps no per-drag state; the write is skipped when unchanged. The scroller moves with the view into a popout, so this needs no reattach.
     this.registerDomEvent(
       this.scrollEl,
       'dragenter',
-      () => measureEmbedChrome(this.scrollEl),
+      () => measureDropTintTop(this.scrollEl),
       { capture: true }
     );
   }
