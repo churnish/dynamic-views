@@ -608,6 +608,7 @@ export function showFrameUnclaimed(
 /** Hand an element an external frame's raw URL to stream. */
 function streamFrame(el: HTMLImageElement, raw: string): void {
   // An element holding a picture keeps painting it until the new one is complete (Blink and WebKit, measured); emptied first, it paints the new frame's own rows from the first bytes and never the previous picture, and a memory-cached frame still reads complete at once
+  // The blank until the first rows is the intended look: holding the previous picture until the new one loads was rejected (docs/arch/image-navigation.md, Streaming into an emptied element)
   // A src write outside frame-state.ts's writers — listed in that module's header — followed at once by assignFrame, which records the frame
   el.removeAttribute('src');
   assignFrame(el, raw);

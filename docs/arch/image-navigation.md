@@ -2,7 +2,7 @@
 title: Image navigation
 description: Multi-image covers and thumbnails — Slide and Scrub navigation, gesture detection, animation, the per-element frame record and its YouTube start rung, native frame preloading with its HTTP status probe and the reasons behind its scheduling, failed image recovery and the reserve that refills a failed slot, and visibility reset.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-02
+updated: 2026-12-04
 ---
 # Image navigation
 
@@ -418,6 +418,7 @@ An `<img>` already showing a picture keeps painting it until the new `src` is co
 
 - **Empty, then assign.** `el.removeAttribute('src')` just before `assignFrame` fires no `error`. The emptied element paints the new picture's rows as they arrive, and a memory-cached URL still reads `complete` true synchronously. The removal is the one `src` write outside `frame-state.ts`'s writers.
 - **No placeholder, except for a YouTube rung.** A streamed frame leaves `scrub-loading` off: its own first rows replace the previous picture. A YouTube frame is hidden under `dynamic-views-rung-pending` instead until its rung is proven real — at its first rows, through the first-rows watch, or its `load` — since YouTube's stand-in can paint before any listener sees it (see [image-loading.md](image-loading.md#hidden-until-proven-dynamic-views-rung-pending)).
+- **Blank, never the previous picture, by design.** Until a navigated-to external frame's first rows arrive, its element shows the surface's empty background. This holds for a first fast scrub onto a broken frame not yet checked too: the element stays blank for 4–5 frames (about 74–84ms, measured in a desktop Grid) until the failure removes the frame from the set. Holding the previous picture until the next one loads was considered and rejected: a blank while a picture loads is the intended look. Do not add a hold.
 - **Vault frames never wait.** A vault frame is always ready, so it never becomes a demand, and it is assigned its raw URL as it is.
 - **Moving on cancels nothing the worker holds.** When an `<img>`'s `src` changes mid-download, Chromium aborts the old request unless another client in the document holds that URL — the worker's `Image` does — and WebKit never aborts it.
 
