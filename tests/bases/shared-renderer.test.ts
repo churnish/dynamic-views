@@ -61,7 +61,8 @@ vi.mock('../../src/core/render-utils', async (importOriginal) => ({
   isTimestampProperty: vi.fn(),
 }));
 // The gap write's contract is when it drops the cached gap, not the read, which tests/utils/card-spacing.test.ts covers.
-vi.mock('../../src/utils/card-spacing', () => ({
+vi.mock('../../src/utils/card-spacing', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/utils/card-spacing')>()),
   clearCardSpacingCache: vi.fn(),
 }));
 vi.mock('../../src/core/property-display', async (importOriginal) => ({

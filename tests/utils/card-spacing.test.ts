@@ -4,9 +4,9 @@ import {
   cardSpacingVar,
   clearCardSpacingCache,
   getCardSpacing,
+  PHONE_CARD_GAP,
 } from '../../src/utils/card-spacing';
 import { VIEW_DEFAULTS } from '../../src/constants';
-import { PHONE_CARD_GAP } from '../../src/core/constants';
 
 // The writer in applyViewContainerStyles and getCardSpacing's reader must name the same variable
 describe('cardSpacingVar', () => {

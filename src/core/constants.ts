@@ -151,9 +151,6 @@ export const INLINE_HTML_MARKER_PREFIX = MARKER_SENTINEL + '{"type":"html"';
 /** What an empty property value, and an empty title, shows. */
 export const EMPTY_VALUE_MARKER = '—';
 
-/** Phone card gap is fixed — a phone pane has no room to benefit from a wider gap. */
-export const PHONE_CARD_GAP = 6;
-
 /** Card width (px) below which a card enters compact mode and its side-by-side properties stack vertically. */
 export const COMPACT_BREAKPOINT = 390;
 

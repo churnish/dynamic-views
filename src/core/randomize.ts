@@ -1,11 +1,12 @@
-import { App, Notice, View, BasesEntry, WorkspaceLeaf } from 'obsidian';
-import type { DynamicViewsGridView } from '../bases/grid-view';
-import type { DynamicViewsMasonryView } from '../bases/masonry-view';
+import { App, Notice, View, BasesEntry, TFile, WorkspaceLeaf } from 'obsidian';
 import { getLeafProps } from './scroll-preservation';
 import { openFileAtTarget, resolveFileOpenTarget } from './pane-target';
 import { isCardViewType } from '../constants';
 
-type BasesCardView = DynamicViewsGridView | DynamicViewsMasonryView;
+/** What the shuffle command calls on a Grid or Masonry view. Declared here and implemented by CardViewShared, so core/ never imports the views and the compiler still checks them against it. */
+export interface ShuffleableCardView {
+  shuffle(files: TFile[]): void;
+}
 
 const NO_VISIBLE_BASE = 'No visible base';
 
@@ -169,7 +170,7 @@ export function toggleShuffleActiveView(app: App): void {
 
   if (isDynamicView) {
     // Always reshuffle — original sort restores on view reopen
-    const dynamicView = basesView as BasesCardView;
+    const dynamicView = basesView as BasesViewInstance & ShuffleableCardView;
     const entries = basesView.data?.data;
     // Files, not paths: Obsidian mutates TFile.path in place on rename, so a path list would hand the renamed card's slot to whatever file takes the vacated path. The mapped array is already a copy, so it is shuffled in place.
     if (entries && entries.length > 0) {

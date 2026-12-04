@@ -63,7 +63,7 @@ import { StubResizeObserver } from '../helpers/resize-observer';
 import {
   lastRenderedKind,
   recordConfigKind,
-} from '../../src/bases/view-context';
+} from '../../src/core/view-context';
 
 // syncEmbedScrollFade's contract is when it builds and releases a controller, not
 // what the controller does — the real one needs a laid-out scroller jsdom cannot give.

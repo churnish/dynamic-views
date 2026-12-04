@@ -38,6 +38,12 @@ export default defineConfig([
         tsconfigRootDir: import.meta.dirname,
       },
     },
+    // The import/* rules resolve through eslint-plugin-import's Node resolver, whose default extensions (the four after .ts) leave .ts out; without it every extensionless import of a .ts module resolves to nothing, and the rules silently skip what they cannot resolve.
+    settings: {
+      'import/resolver': {
+        node: { extensions: ['.ts', '.mjs', '.js', '.json', '.node'] },
+      },
+    },
   },
 
   {

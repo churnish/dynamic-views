@@ -48,7 +48,7 @@ import {
 } from '../core/data-transform';
 import type { CardData } from '../core/card-data';
 import { releaseDiscardedCardImages } from '../utils/image-release';
-import { getConfigBaseFile, newViewOverridesFor } from './base-file';
+import { getConfigBaseFile, newViewOverridesFor } from '../core/base-file';
 import {
   applyCssOnlySettings,
   measureEmbedChrome,
@@ -64,7 +64,7 @@ import {
   lastRenderedKind,
   recordConfigEmbedded,
   recordConfigKind,
-} from './view-context';
+} from '../core/view-context';
 import { loadGroupFolds, saveGroupFolds } from '../core/group-fold-store';
 import { getCardSpacing } from '../utils/card-spacing';
 import {
@@ -125,6 +125,7 @@ import {
 } from '../core/property-display';
 import { buildPropertyNameMaps } from '../core/property-mapping';
 import type { SelectionScoping } from '../core/text-selection';
+import type { ShuffleableCardView } from '../core/randomize';
 import type DynamicViews from '../../main';
 import {
   KEY_SCROLL_MAX_MS,
@@ -313,7 +314,10 @@ export interface GroupExpansion {
   startIndex: number;
 }
 
-export abstract class CardViewShared extends BasesView {
+export abstract class CardViewShared
+  extends BasesView
+  implements ShuffleableCardView
+{
   // TEMP DEBUG — kept intentionally for ongoing mount ordering work.
   // Toggle: __slowMount() / __slowMount(false). Auditors: ignore.
   /** Slows virtual-scroll mounting in all card views, open now or opened later, so the fill order can be followed by eye */

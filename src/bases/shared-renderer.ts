@@ -48,7 +48,11 @@ import {
   createTagDragHandler,
   createUrlButtonDragHandlers,
 } from '../core/drag';
-import { clearCardSpacingCache } from '../utils/card-spacing';
+import {
+  cardSpacingVar,
+  clearCardSpacingCache,
+  PHONE_CARD_GAP,
+} from '../utils/card-spacing';
 import {
   getPropertyDisplayName,
   parsePropertyList,
@@ -180,7 +184,6 @@ import {
   INLINE_LIST_MARKER_PREFIX,
   MARKER_SENTINEL,
   MAX_MULTI_IMAGES,
-  PHONE_CARD_GAP,
   THUMBNAIL_STACK_MULTIPLIER,
   TOUCH_TAP_THRESHOLD_MS,
   URL_ICON_SELECTOR,
@@ -694,9 +697,7 @@ export function applyViewContainerStyles(
   }
 
   // Gap feeds both the CSS `gap` rules and getCardSpacing()'s layout math, so it is written once here. Compare before writing: an unchanged gap needs no style write, and only a changed one leaves getCardSpacing()'s cached answer stale.
-  const gapVar = Platform.isPhone
-    ? '--dynamic-views-card-spacing-phone'
-    : '--dynamic-views-card-spacing-desktop';
+  const gapVar = cardSpacingVar(Platform.isPhone);
   const gapValue = `${Platform.isPhone ? PHONE_CARD_GAP : settings.cardGap}px`;
   if (container.style.getPropertyValue(gapVar) !== gapValue) {
     container.style.setProperty(gapVar, gapValue);

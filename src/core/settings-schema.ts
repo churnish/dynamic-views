@@ -38,10 +38,11 @@ import {
   formatEmbeddedHeight,
 } from './view-validation';
 import { stripNotePrefix, isSameProperty } from './property-display';
-import { isConfigEmbedded, lastRenderedKind } from '../bases/view-context';
-import { getConfigBaseFile, newViewOverridesFor } from '../bases/base-file';
+import { isConfigEmbedded, lastRenderedKind } from './view-context';
+import { getConfigBaseFile, newViewOverridesFor } from './base-file';
 import { getFirstPropertyName } from './property-extraction';
-import { COMPACT_BREAKPOINT, PHONE_CARD_GAP } from './constants';
+import { COMPACT_BREAKPOINT } from './constants';
+import { PHONE_CARD_GAP } from '../utils/card-spacing';
 import { COLOR_PROPERTY_KEYS } from './preset-values';
 import type {
   ColorPropertySettingKey,
@@ -1367,7 +1368,7 @@ interface ReadBasesSettingsOptions {
    * through `CardViewShared.staleConfigFallback()`.
    */
   previousSettings?: Partial<ResolvedSettings>;
-  /** The overrides a view still lacking its initialization renders with — `newViewOverridesFor` (bases/base-file.ts). */
+  /** The overrides a view still lacking its initialization renders with — `newViewOverridesFor` (base-file.ts). */
   templateOverrides?: Partial<ViewDefaults>;
 }
 

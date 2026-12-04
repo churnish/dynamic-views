@@ -16,7 +16,7 @@ import {
   isConfigEmbedded,
   recordConfigEmbedded,
   recordConfigKind,
-} from '../../src/bases/view-context';
+} from '../../src/core/view-context';
 import { PLUGIN_SETTINGS, VIEW_DEFAULTS } from '../../src/constants';
 import type { PluginSettings, ViewDefaults, ViewKind } from '../../src/types';
 import { createBasesConfigStub } from '../helpers/bases-config';

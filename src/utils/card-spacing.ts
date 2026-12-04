@@ -3,10 +3,12 @@
  */
 
 import { VIEW_DEFAULTS } from '../constants';
-import { PHONE_CARD_GAP } from '../core/constants';
 import { getBasesEmbedWrapper } from './bases-embed';
 import { hasBodyClass } from './body-class';
 import { getOwnerWindow } from './owner-window';
+
+/** Phone card gap is fixed — a phone pane has no room to benefit from a wider gap. */
+export const PHONE_CARD_GAP = 6;
 
 /** Obsidian's own default for `--size-4-2`, the spacing an embed falls back to when the body variable cannot be read. */
 const OBSIDIAN_SIZE_4_2_DEFAULT = 8;
@@ -24,7 +26,7 @@ export function clearCardSpacingCache(containerEl?: HTMLElement): void {
   containerSpacingCache = new WeakMap();
 }
 
-/** The gap variable for the phone or the desktop layout — the one name the writer in applyViewContainerStyles and the reader below share. Pass the `is-phone` body class, which the stylesheet's phone gap rules gate on. */
+/** The gap variable for the phone or the desktop layout — the one name the writer in applyViewContainerStyles and the reader below share. Pass the `is-phone` body class, which the stylesheet's phone gap rules gate on, or `Platform.isPhone`, which Obsidian updates in the same step. */
 export function cardSpacingVar(isPhone: boolean): string {
   return isPhone
     ? '--dynamic-views-card-spacing-phone'

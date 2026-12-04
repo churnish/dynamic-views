@@ -4,7 +4,7 @@ import {
   getConfigBaseFile,
   isUninitializedViewConfig,
   isUninitializedViewRecord,
-} from '../../src/bases/base-file';
+} from '../../src/core/base-file';
 import { createBasesConfigStub } from '../helpers/bases-config';
 
 /** The function reads one undocumented member, so a stub carries that member and nothing else. */

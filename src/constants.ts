@@ -139,7 +139,7 @@ export const SEEDED_TITLE_PROPERTY = 'file.name';
 /**
  * The overrides a genuinely new view renders with: the title seed, then a
  * resolvable saved template layered on top so a template naming its own title
- * wins. Built only by `newViewOverridesFor` (bases/base-file.ts), which also
+ * wins. Built only by `newViewOverridesFor` (core/base-file.ts), which also
  * decides which views get it — the settings-panel schema defaults and the
  * render path's own fallback both read it there, so the seed-then-template
  * order and the new-view test are each written once.

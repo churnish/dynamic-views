@@ -15,7 +15,7 @@ import {
   toMinimumColumnsYaml,
 } from '../constants';
 import { repairViewSettingsRecord } from '../core/view-validation';
-import { isUninitializedViewRecord } from './base-file';
+import { isUninitializedViewRecord } from '../core/base-file';
 
 /**
  * Keys this plugin wrote into a view's config record in an earlier version and no longer reads — the only keys the repair deletes outright.
