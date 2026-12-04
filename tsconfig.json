@@ -1,13 +1,14 @@
 {
   "compilerOptions": {
-    "baseUrl": ".",
     "inlineSourceMap": true,
     "inlineSources": true,
     "module": "ESNext",
     "target": "ES6",
     "allowJs": true,
+    // Off so only the strict checks named below apply: TypeScript 6 turns it on by default, which adds strictPropertyInitialization, strictFunctionTypes, noImplicitThis and useUnknownInCatchVariables
+    "strict": false,
     "noImplicitAny": false,
-    "moduleResolution": "node",
+    "moduleResolution": "bundler",
     "importHelpers": true,
     "isolatedModules": true,
     "strictNullChecks": true,

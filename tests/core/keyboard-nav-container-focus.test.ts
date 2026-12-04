@@ -8,12 +8,12 @@ import {
 import {
   makeCard,
   makeGridContainer,
-  matchFocusVisible,
   rect,
+  stubFocusVisible,
 } from '../helpers/scroll-port';
 
 /**
- * initializeContainerFocus owns the two focus events that switch the ring on and off without an arrow key: a Tab into a card turns it on, and focus leaving the view's cards turns it off. Events are dispatched by hand, since jsdom neither sets `relatedTarget` reliably nor matches `:focus-visible`.
+ * initializeContainerFocus owns the two focus events that switch the ring on and off without an arrow key: a Tab into a card turns it on, and focus leaving the view's cards turns it off. Events are dispatched by hand, since jsdom neither sets `relatedTarget` reliably nor tells a keyboard focus from a click by `:focus-visible`.
  */
 
 /** A card in `parent`; where it sits on screen plays no part in focus handling. */
@@ -48,7 +48,7 @@ describe('initializeContainerFocus', () => {
       const container = makeGridContainer();
       init(container);
       const card = addCard(container);
-      matchFocusVisible(card);
+      stubFocusVisible(card, true);
       focusIn(card);
       expect(isKeyboardNavActive(container)).toBe(true);
     });
@@ -56,7 +56,9 @@ describe('initializeContainerFocus', () => {
     it('leaves the ring off for a focus that is not keyboard-visible, as a click gives', () => {
       const container = makeGridContainer();
       init(container);
-      focusIn(addCard(container));
+      const card = addCard(container);
+      stubFocusVisible(card, false);
+      focusIn(card);
       expect(isKeyboardNavActive(container)).toBe(false);
     });
 
@@ -64,7 +66,7 @@ describe('initializeContainerFocus', () => {
       const container = makeGridContainer();
       init(container);
       const card = addCard(container);
-      matchFocusVisible(card);
+      stubFocusVisible(card, true);
       // The value closeImageViewer's teardown writes
       card.dataset.viewerDismissing = '1';
       focusIn(card);
@@ -76,7 +78,7 @@ describe('initializeContainerFocus', () => {
       const container = makeGridContainer();
       init(container);
       const link = addCard(container).createEl('a');
-      matchFocusVisible(link);
+      stubFocusVisible(link, true);
       focusIn(link);
       expect(isKeyboardNavActive(container)).toBe(false);
     });
@@ -138,7 +140,7 @@ describe('initializeContainerFocus', () => {
     const container = makeGridContainer();
     initializeContainerFocus(container)();
     const card = addCard(container);
-    matchFocusVisible(card);
+    stubFocusVisible(card, true);
     focusIn(card);
     expect(isKeyboardNavActive(container)).toBe(false);
   });

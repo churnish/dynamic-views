@@ -158,8 +158,8 @@ function makeContainer(): HTMLElement {
 
 /**
  * Stubs `getComputedStyle` so inline custom properties win over the container's
- * value — jsdom does not cascade custom properties, and the fitted-count
- * re-clamp depends on the preview's inline line count overriding the container.
+ * value, as the cascade would: the fitted-count re-clamp depends on the
+ * preview's inline line count overriding the container.
  */
 function mockStyles(container: HTMLElement, textPreviewLinesCap: string): void {
   const containerVars: Record<string, string> = {

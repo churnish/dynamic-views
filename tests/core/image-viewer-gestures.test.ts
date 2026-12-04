@@ -178,17 +178,24 @@ function setupPastOpenGuard(
 
 // ── Transform reader ─────────────────────────────────────────────────────
 
-/** The live image's inline transform as numbers, for values float math leaves too long to match as a string. No inline transform reads as the untouched 1x pose. */
+/** `transform` as jsdom serializes an inline transform, so an expectation matches the value the source wrote in whatever form the serializer gives it back (jsdom drops a translate's zero y). */
+function serializedTransform(transform: string): string {
+  const probe = document.createElement('div');
+  probe.style.transform = transform;
+  return probe.style.transform;
+}
+
+/** The live image's inline transform as numbers, for values float math leaves too long to match as a string. No inline transform reads as the untouched 1x pose, and a translate serialized without its y has a zero one. */
 function readPose(viewer: Viewer): { x: number; y: number; scale: number } {
   const transform = viewer.imgEl.style.transform;
   if (transform === '') return { x: 0, y: 0, scale: 1 };
-  const match = /^translate\((\S+)px, (\S+)px\) scale\((\S+)\)$/.exec(
+  const match = /^translate\((\S+?)px(?:, (\S+)px)?\) scale\((\S+)\)$/.exec(
     transform
   );
   if (!match) throw new Error(`Unexpected transform: ${transform}`);
   return {
     x: Number(match[1]),
-    y: Number(match[2]),
+    y: Number(match[2] ?? 0),
     scale: Number(match[3]),
   };
 }
@@ -487,7 +494,9 @@ describe('swipe navigation', () => {
     expect(wrapper!.style.transform).toBe('translateX(-150px)');
     const snapshot = wrapper!.querySelector('img');
     expect(snapshot).not.toBeNull();
-    expect(snapshot!.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(snapshot!.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
   });
 
   it('a zoom reset mid-slide removes the outgoing image and cancels its animation', () => {
@@ -525,7 +534,9 @@ describe('swipe navigation', () => {
     controls.cleanup();
 
     expect(viewer.imgEl.style.opacity).toBe('');
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
   });
 
   it('a committed swipe with no image to move to springs back and leaves is-pannable following the zoom again', () => {
@@ -639,14 +650,16 @@ describe('swipe navigation', () => {
       // A fifth of the box's width out, fully transparent, landing centered and opaque 250ms later
       raf.flush(0);
       expect(viewer.imgEl.style.transform).toBe(
-        `translate(${enterFromX}px, 0px) scale(1)`
+        serializedTransform(`translate(${enterFromX}px, 0px) scale(1)`)
       );
       expect(viewer.imgEl.style.opacity).toBe('0');
       raf.flush(249);
       expect(raf.pending()).toBe(1);
       raf.flush(250);
       expect(raf.pending()).toBe(0);
-      expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+      expect(viewer.imgEl.style.transform).toBe(
+        serializedTransform('translate(0px, 0px) scale(1)')
+      );
       expect(viewer.imgEl.style.opacity).toBe('');
     }
   );
@@ -680,7 +693,9 @@ describe('swipe navigation', () => {
     raf.flush(200);
 
     expect(raf.pending()).toBe(0);
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
   });
 
   it('springs a swipe back on touchcancel and never navigates, however far it went', () => {
@@ -711,7 +726,9 @@ describe('swipe navigation', () => {
     expect(
       viewer.mediaEl.querySelector('.dynamic-views-viewer-slide')
     ).toBeNull();
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
   });
 
   it('keeps the swipe offset when a second finger lands and after every finger lifts, until a later drag arms a dismiss', () => {
@@ -732,7 +749,9 @@ describe('swipe navigation', () => {
       [touch(1, 160, 200)],
       1050
     );
-    expect(viewer.imgEl.style.transform).toBe('translate(60px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(60px, 0px) scale(1)')
+    );
 
     sendTouch(
       viewer,
@@ -741,7 +760,9 @@ describe('swipe navigation', () => {
       [touch(2, 300, 200)],
       1060
     );
-    expect(viewer.imgEl.style.transform).toBe('translate(60px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(60px, 0px) scale(1)')
+    );
 
     sendTouch(
       viewer,
@@ -752,7 +773,9 @@ describe('swipe navigation', () => {
     );
     sendTouch(viewer, 'touchend', [], [touch(1, 160, 200)], 1080);
     runFramesToEnd();
-    expect(viewer.imgEl.style.transform).toBe('translate(60px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(60px, 0px) scale(1)')
+    );
 
     sendTouch(
       viewer,
@@ -768,7 +791,9 @@ describe('swipe navigation', () => {
       [touch(1, 200, 150)],
       9050
     );
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 50px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 50px) scale(1)')
+    );
   });
 });
 
@@ -977,7 +1002,9 @@ describe('pointer drag pan', () => {
     sendMouse(viewer, 'pointermove', 300, 300, 1000);
     raf.flush(0);
 
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(2)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(2)')
+    );
   });
 
   it('arms a mouse drag at 5px, applying all 5px, with is-grabbing from the arming move to the release', () => {
@@ -988,13 +1015,17 @@ describe('pointer drag pan', () => {
     sendMouse(viewer, 'pointerdown', 100, 100, 1000);
     sendMouse(viewer, 'pointermove', 104.9, 100, 1010);
     raf.flush(0);
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(2)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(2)')
+    );
     expect(viewer.container.classList.contains('is-grabbing')).toBe(false);
 
     sendMouse(viewer, 'pointermove', 105, 100, 1020);
     expect(viewer.container.classList.contains('is-grabbing')).toBe(true);
     raf.flush(0);
-    expect(viewer.imgEl.style.transform).toBe('translate(5px, 0px) scale(2)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(5px, 0px) scale(2)')
+    );
 
     sendMouse(viewer, 'pointerup', 105, 100, 1030);
     expect(viewer.container.classList.contains('is-grabbing')).toBe(false);
@@ -1011,14 +1042,14 @@ describe('pointer drag pan', () => {
     sendMouse(viewer, 'pointermove', 140, 100, 1040);
     sendMouse(viewer, 'pointerup', 140, 100, 1045);
 
-    // The pending 40px pan write and the first coast frame land together
+    // The pending 40px pan write and the first coast frame land together. Precision 3: the pose is read back from the serialized transform, which keeps 6 significant digits.
     raf.flush(2000);
-    expect(readPose(viewer).x).toBeCloseTo(40 + 0.75 * 16, 10);
+    expect(readPose(viewer).x).toBeCloseTo(40 + 0.75 * 16, 3);
     // Moved at the speed the first frame left, before this frame's own decay
     raf.flush(2010);
     expect(readPose(viewer).x).toBeCloseTo(
       52 + 0.75 * Math.pow(0.5, 16 / 200) * 10,
-      10
+      3
     );
   });
 
@@ -1071,7 +1102,9 @@ describe('pointer drag pan', () => {
 
     expect(raf.pending()).toBe(0);
     expect(viewer.container.classList.contains('is-grabbing')).toBe(false);
-    expect(viewer.imgEl.style.transform).toBe('translate(60px, 0px) scale(2)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(60px, 0px) scale(2)')
+    );
   });
 });
 
@@ -1112,7 +1145,7 @@ describe('double-click zoom', () => {
 
     expect(raf.pending()).toBe(0);
     expect(viewer.imgEl.style.transform).toBe(
-      'translate(-500px, -250px) scale(2.5)'
+      serializedTransform('translate(-500px, -250px) scale(2.5)')
     );
     expect(controls.getCloseState().zoom).toBe(2.5);
   });
@@ -1132,12 +1165,13 @@ describe('double-click zoom', () => {
     const early = readPose(viewer);
     expect(early.scale).toBeGreaterThan(1);
     expect(early.scale).toBeLessThan(2);
-    expect(early.x / (early.scale - 1)).toBeCloseTo(-50 / 1.5, 6);
-    expect(early.y / (early.scale - 1)).toBeCloseTo(-50 / 1.5, 6);
+    // Precision 1: the serialized transform keeps 6 significant digits, and the small scale - 1 magnifies that rounding; a pan clamped frame by frame would read 0, an unclamped one -250 / 1.5
+    expect(early.x / (early.scale - 1)).toBeCloseTo(-50 / 1.5, 1);
+    expect(early.y / (early.scale - 1)).toBeCloseTo(-50 / 1.5, 1);
 
     raf.flush(250);
     expect(viewer.imgEl.style.transform).toBe(
-      'translate(-50px, -50px) scale(2.5)'
+      serializedTransform('translate(-50px, -50px) scale(2.5)')
     );
   });
 
@@ -1148,14 +1182,16 @@ describe('double-click zoom', () => {
     raf.flush(0);
     raf.flush(250);
     expect(viewer.imgEl.style.transform).toBe(
-      'translate(-500px, -250px) scale(2.5)'
+      serializedTransform('translate(-500px, -250px) scale(2.5)')
     );
 
     sendDoubleClick(viewer.imgEl, 700, 500);
     raf.flush(1000);
     raf.flush(1250);
 
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
     expect(controls.getCloseState().zoom).toBe(1);
   });
 
@@ -1271,13 +1307,15 @@ describe('zoomByStep', () => {
     sendWheel(viewer, { deltaX: -20, clientX: 500, clientY: 400 });
     raf.flush(0);
     expect(viewer.imgEl.style.transform).toBe(
-      'translate(30px, 0px) scale(1.2)'
+      serializedTransform('translate(30px, 0px) scale(1.2)')
     );
 
     controls.zoomByStep(-1);
     raf.flush(0);
 
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
   });
 
   it('does nothing before the gestures attach', () => {
@@ -1438,7 +1476,9 @@ describe('drag-down dismiss', () => {
     expect(viewer.container.classList.contains('is-dismissing')).toBe(false);
     runFramesToEnd();
 
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
     expect(viewer.backdropEl.style.opacity).toBe('');
     expect(controls.getCloseState()).toEqual({ zoom: 1, exiting: false });
     expect(onDismiss).not.toHaveBeenCalled();
@@ -1501,7 +1541,9 @@ describe('drag-down dismiss', () => {
     sendTouch(viewer, 'touchcancel', [], [touch(1, 200, 250)], 60);
     runFramesToEnd();
 
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
     expect(viewer.container.classList.contains('is-dismissing')).toBe(false);
     expect(viewer.backdropEl.style.opacity).toBe('');
     expect(controls.getCloseState()).toEqual({ zoom: 1, exiting: false });
@@ -1527,11 +1569,15 @@ describe('drag-down dismiss', () => {
       [touch(1, 200, 250)],
       50
     );
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 200px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 200px) scale(1)')
+    );
 
     controls.resetZoom();
 
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
     expect(viewer.container.classList.contains('is-dismissing')).toBe(false);
   });
 
@@ -1638,7 +1684,9 @@ describe('drag-down dismiss', () => {
 
     expect(controls.getCloseState().exiting).toBe(false);
     runFramesToEnd();
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
   });
 
   // The more of the 850px exit the finger already covered, the shorter the rest: max(80, round(300 × (1 − distance / 850)))
@@ -1674,7 +1722,7 @@ describe('drag-down dismiss', () => {
 
       expect(onDismiss).toHaveBeenCalledTimes(1);
       expect(viewer.imgEl.style.transform).toBe(
-        'translate(0px, 850px) scale(1)'
+        serializedTransform('translate(0px, 850px) scale(1)')
       );
       expect(viewer.backdropEl.style.opacity).toBe('0');
       expect(viewer.closeEl.style.opacity).toBe('0');
@@ -1726,7 +1774,9 @@ describe('pinch-to-close', () => {
     expect(viewer.container.classList.contains('is-dismissing')).toBe(false);
     runFramesToEnd();
 
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
     expect(viewer.backdropEl.style.opacity).toBe('');
     expect(controls.getCloseState()).toEqual({ zoom: 1, exiting: false });
     expect(onDismiss).not.toHaveBeenCalled();
@@ -1752,7 +1802,9 @@ describe('pinch-to-close', () => {
       [touch(1, 200, 250)],
       50
     );
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 200px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 200px) scale(1)')
+    );
 
     // A second finger lands, springing the dismiss back over 200ms, and the frames run halfway
     sendTouch(
@@ -1783,7 +1835,9 @@ describe('pinch-to-close', () => {
     for (const now of [200, 300, 400, 600, 900]) raf.flush(now);
 
     expect(raf.pending()).toBe(0);
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
     expect(viewer.backdropEl.style.opacity).toBe('');
     expect(controls.getCloseState()).toEqual({ zoom: 1, exiting: false });
   });
@@ -1845,7 +1899,9 @@ describe('pinch-to-close', () => {
     raf.flush(250);
 
     expect(raf.pending()).toBe(0);
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
     expect(viewer.backdropEl.style.opacity).toBe('');
     expect(viewer.closeEl.style.opacity).toBe('');
     expect(onDismiss).not.toHaveBeenCalled();
@@ -1866,7 +1922,7 @@ describe('pinch-to-close', () => {
 
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(viewer.imgEl.style.transform).toBe(
-      'translate(0px, 0px) scale(0.25)'
+      serializedTransform('translate(0px, 0px) scale(0.25)')
     );
     expect(viewer.imgEl.style.opacity).toBe('0');
     expect(viewer.backdropEl.style.opacity).toBe('0');
@@ -2042,7 +2098,7 @@ describe('pinch anchoring', () => {
 
     // At 2x that image point would sit at (300, 100) unpanned; the center is at (200, 100), so the pan is (-100, 0)
     expect(viewer.imgEl.style.transform).toBe(
-      'translate(-100px, 0px) scale(2)'
+      serializedTransform('translate(-100px, 0px) scale(2)')
     );
   });
 
@@ -2073,7 +2129,9 @@ describe('pinch anchoring', () => {
     raf.flush(0);
 
     // 200px apart against the 100 they first parted to
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(2)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(2)')
+    );
   });
 
   // Finger 1 and the third are 150px apart, finger 2 and the third 250px, each against the 100px the pinch began at
@@ -2151,7 +2209,9 @@ describe('pinch anchoring', () => {
     );
     raf.flush(0);
 
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(2)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(2)')
+    );
   });
 
   it('lets the finger a pinch leaves behind at 1x swipe, measured from where it rests', () => {
@@ -2188,7 +2248,9 @@ describe('pinch anchoring', () => {
       1030
     );
 
-    expect(viewer.imgEl.style.transform).toBe('translate(40px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(40px, 0px) scale(1)')
+    );
   });
 
   // Timed from the first finger's landing, the survivor's 25px in 280ms would sample the 300px between the two fingers over 400ms: past 0.4px/ms once halved, a fling
@@ -2236,7 +2298,9 @@ describe('pinch anchoring', () => {
 
       expect(onSwipeNavigate).not.toHaveBeenCalled();
       expect(controls.getCloseState()).toEqual({ zoom: 1, exiting: false });
-      expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+      expect(viewer.imgEl.style.transform).toBe(
+        serializedTransform('translate(0px, 0px) scale(1)')
+      );
     }
   );
 
@@ -2358,7 +2422,9 @@ describe('pinch anchoring', () => {
     );
 
     expect(viewer.container.classList.contains('is-dismissing')).toBe(true);
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 24px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 24px) scale(1)')
+    );
   });
 });
 
@@ -2403,7 +2469,9 @@ describe('momentum', () => {
 
     // The finger left the pan at 30px; the first coast frame adds 16ms at 1px/ms
     raf.flush(100);
-    expect(viewer.imgEl.style.transform).toBe('translate(46px, 0px) scale(2)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(46px, 0px) scale(2)')
+    );
     expect(raf.pending()).toBe(1);
 
     sendTouch(
@@ -2416,7 +2484,9 @@ describe('momentum', () => {
 
     expect(raf.pending()).toBe(0);
     raf.flush(300);
-    expect(viewer.imgEl.style.transform).toBe('translate(46px, 0px) scale(2)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(46px, 0px) scale(2)')
+    );
   });
 });
 
@@ -2543,7 +2613,7 @@ describe('wheel', () => {
 
     // The image point under the cursor would sit at (400, 200) at 2x unpanned, so the pan pulls it back to (200, 100)
     expect(viewer.imgEl.style.transform).toBe(
-      'translate(-200px, -100px) scale(2)'
+      serializedTransform('translate(-200px, -100px) scale(2)')
     );
   });
 
@@ -2558,7 +2628,7 @@ describe('wheel', () => {
     });
     raf.flush(0);
     expect(viewer.imgEl.style.transform).toBe(
-      'translate(-200px, -100px) scale(2)'
+      serializedTransform('translate(-200px, -100px) scale(2)')
     );
 
     // About the center, the focal math alone would leave (-100, -50), inside the 1x room this image has
@@ -2570,7 +2640,9 @@ describe('wheel', () => {
     });
     raf.flush(0);
 
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
   });
 
   it('pans a zoomed image against the wheel by 1.5 times its delta', () => {
@@ -2587,7 +2659,7 @@ describe('wheel', () => {
     raf.flush(0);
 
     expect(viewer.imgEl.style.transform).toBe(
-      'translate(-15px, 30px) scale(2)'
+      serializedTransform('translate(-15px, 30px) scale(2)')
     );
     expect(e.defaultPrevented).toBe(true);
   });
@@ -2614,7 +2686,9 @@ describe('touch pan', () => {
       1010
     );
     raf.flush(0);
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(2)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(2)')
+    );
 
     sendTouch(
       viewer,
@@ -2624,7 +2698,9 @@ describe('touch pan', () => {
       1020
     );
     raf.flush(0);
-    expect(viewer.imgEl.style.transform).toBe('translate(5px, 0px) scale(2)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(5px, 0px) scale(2)')
+    );
   });
 
   // Both stay under the 10px a tap may wobble, so only whether the pan armed tells them apart
@@ -2674,7 +2750,9 @@ describe('touch pan', () => {
     sendTouch(viewer, 'touchcancel', [], [touch(1, 530, 400)], 1025);
 
     expect(raf.pending()).toBe(0);
-    expect(viewer.imgEl.style.transform).toBe('translate(30px, 0px) scale(2)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(30px, 0px) scale(2)')
+    );
   });
 });
 
@@ -2753,7 +2831,7 @@ describe('double-tap zoom', () => {
 
     // The second tap, 139px right of and 50px below the center, is the one brought to the center
     expect(viewer.imgEl.style.transform).toBe(
-      'translate(-347.5px, -125px) scale(2.5)'
+      serializedTransform('translate(-347.5px, -125px) scale(2.5)')
     );
     expect(controls.getCloseState().zoom).toBe(2.5);
   });
@@ -2853,7 +2931,7 @@ describe('exit latch', () => {
 });
 
 describe('settling a running animation', () => {
-  const LANDED = 'translate(-500px, -250px) scale(2.5)';
+  const LANDED = serializedTransform('translate(-500px, -250px) scale(2.5)');
 
   /** A double-click zoom to 2.5x about (700, 500) on a roomy image, run 100ms of its 250, so the image sits part-way. */
   function startZoomAnimation(viewer: Viewer): ViewerGestureControls {
@@ -2961,7 +3039,9 @@ describe('settling a running animation', () => {
       expect(controls.getCloseState().zoom).toBe(zoomPartWay);
       expect(raf.pending()).toBe(1);
       runFramesToEnd();
-      expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+      expect(viewer.imgEl.style.transform).toBe(
+        serializedTransform('translate(0px, 0px) scale(1)')
+      );
     }
   );
 
@@ -3018,7 +3098,9 @@ describe('settling a running animation', () => {
 
     expect(viewer.backdropEl.style.opacity).toBe('');
     expect(viewer.closeEl.style.opacity).toBe('');
-    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.imgEl.style.transform).toBe(
+      serializedTransform('translate(0px, 0px) scale(1)')
+    );
     expect(raf.pending()).toBe(0);
   });
 });
@@ -3035,7 +3117,7 @@ describe('image load', () => {
     });
     raf.flush(0);
     expect(viewer.imgEl.style.transform).toBe(
-      'translate(-200px, -100px) scale(2)'
+      serializedTransform('translate(-200px, -100px) scale(2)')
     );
 
     // A 550px-wide picture at 2x has 50px of room each way across
@@ -3046,7 +3128,7 @@ describe('image load', () => {
     viewer.imgEl.dispatchEvent(new Event('load'));
 
     expect(viewer.imgEl.style.transform).toBe(
-      'translate(-50px, -100px) scale(2)'
+      serializedTransform('translate(-50px, -100px) scale(2)')
     );
     expect(controls.getCloseState().zoom).toBe(2);
   });

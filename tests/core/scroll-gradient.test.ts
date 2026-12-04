@@ -720,7 +720,7 @@ describe('scroll-gradient', () => {
       document.body.classList.remove(TRUNCATE_CLASS);
     });
 
-    /** A value 100px wide at 10px font, so the cut probe sits at x = 90, spanned by one internal link. Overflowing, it is 200px wide in a 100px wrapper; otherwise it fits. */
+    /** A value 100px wide at 10px font, so the cut probe sits at x = 90, spanned by one internal link. Overflowing, it is 200px wide in a 100px wrapper; otherwise it fits. In the document, since a detached element has no computed font size. */
     function fieldWithLinkAtProbe(options: { overflowing: boolean }): {
       container: HTMLElement;
       content: HTMLElement;
@@ -731,14 +731,15 @@ describe('scroll-gradient', () => {
         contentClientWidth: options.overflowing ? 100 : 80,
       });
       const content = field.querySelector<HTMLElement>('.property-value')!;
-      // jsdom inherits no font size from an ancestor, so the value's own computed size must be set on it
       content.style.fontSize = '10px';
       content.getBoundingClientRect = () => new DOMRect(0, 0, 100, 20);
       const link = document.createElement('a');
       link.className = 'internal-link';
       link.getBoundingClientRect = () => new DOMRect(50, 0, 100, 20);
       content.appendChild(link);
-      const container = document.createElement('div');
+      const container = document.body.appendChild(
+        document.createElement('div')
+      );
       container.appendChild(field);
       return { container, content };
     }

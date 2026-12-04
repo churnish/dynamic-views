@@ -55,7 +55,7 @@ import {
 } from '../../src/core/content-visibility';
 import { PENDING_DELETE_FOCUS_TTL_MS } from '../../src/core/constants';
 import type { VirtualCardRect } from '../../src/core/keyboard-nav';
-import { matchFocusVisible } from '../helpers/scroll-port';
+import { stubFocusVisible } from '../helpers/scroll-port';
 import { CardViewHarness } from '../helpers/card-view-harness';
 import { StubResizeObserver } from '../helpers/resize-observer';
 import {
@@ -3188,7 +3188,7 @@ describe('restoreFocusAfterDelete', () => {
     const view = restoreStub();
     const container = navContainer(view);
     const card = stubSuccessor(view, container);
-    matchFocusVisible(card);
+    stubFocusVisible(card, true);
 
     restoreFocusAfterDelete.call(view, PENDING);
 
@@ -3237,7 +3237,7 @@ describe('restoreFocusAfterDelete', () => {
     const fresh = container.appendChild(document.createElement('div'));
     fresh.className = 'card';
     fresh.tabIndex = -1;
-    matchFocusVisible(fresh);
+    stubFocusVisible(fresh, true);
     view.mountVirtualItemByIndex.mockReset().mockReturnValue(fresh);
 
     focusDeferredDeleteSuccessor.call(view);
@@ -3357,7 +3357,7 @@ describe('card focus restore after a redraw', () => {
 
     const fresh = h.fullRender();
     // As after keyboard input, so a focus made before the activation would start the fade through handleFocusin
-    matchFocusVisible(fresh);
+    stubFocusVisible(fresh, true);
     expect(document.activeElement).toBe(document.body);
     h.view.restoreCardFocus(snapshot);
 
@@ -3387,7 +3387,9 @@ describe('card focus restore after a redraw', () => {
 
   it('puts focus back on a mouse-focused checkbox at the same ordinal, with no focus indicator and the ring left off', () => {
     const h = redrawHarness();
-    h.card.querySelectorAll('input')[1].focus();
+    const clicked = h.card.querySelectorAll('input')[1];
+    stubFocusVisible(clicked, false);
+    clicked.focus();
     const snapshot = h.view.captureCardFocus();
 
     const fresh = h.replaceCard();
@@ -3407,7 +3409,7 @@ describe('card focus restore after a redraw', () => {
     const h = redrawHarness();
     const box = h.card.querySelectorAll('input')[0];
     box.focus();
-    matchFocusVisible(box);
+    stubFocusVisible(box, true);
     const snapshot = h.view.captureCardFocus();
 
     const freshBox = h.replaceCard().querySelectorAll('input')[0];
@@ -3434,6 +3436,7 @@ describe('card focus restore after a redraw', () => {
 
   it('puts focus back on a ringless card without a focus indicator, the ring left off', () => {
     const h = redrawHarness();
+    stubFocusVisible(h.card, false);
     h.card.focus();
     const snapshot = h.view.captureCardFocus();
 
@@ -3452,11 +3455,12 @@ describe('card focus restore after a redraw', () => {
   // Engines before Chrome 145 and Safari 18.4 ignore focusVisible, so after keyboard input the script focus matches :focus-visible and handleFocusin lights the ring
   it('switches off a ring an engine ignoring focusVisible lit on a ringless card', () => {
     const h = redrawHarness();
+    stubFocusVisible(h.card, false);
     h.card.focus();
     const snapshot = h.view.captureCardFocus();
 
     const fresh = h.fullRender();
-    matchFocusVisible(fresh);
+    stubFocusVisible(fresh, true);
     let litOnFocus = false;
     h.feed().addEventListener('focusin', () => {
       litOnFocus = isKeyboardNavActive(h.feed());

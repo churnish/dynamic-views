@@ -211,9 +211,18 @@ describe('color-scale-probe', () => {
   });
 });
 
-// The veil re-points in _property-colors.scss read the names publishColorScales writes, on exactly the cards the tint text arms re-point. Reads the compiled stylesheet, which the build and CI compile before the tests; jsdom resolves no var(), so each assertion names the variable a declaration reads.
+// The veil re-points in _property-colors.scss read the names publishColorScales writes, on exactly the cards the tint text arms re-point. Reads the compiled stylesheet, which the build and CI compile before the tests. Every name a re-point reads is published on body with its own name for a value, so a card's resolved value names the variable its declaration read.
 describe('veil re-points against the stylesheet', () => {
   let styleEl: HTMLStyleElement;
+
+  /** Every name a veil re-point reads: each theme's hue colors and accent, and the rungs the icon ladders take. */
+  const REPOINT_SOURCES = (['light', 'dark'] as const).flatMap((theme) => [
+    ...THEME_COLOR_PRESETS.map(
+      (hue) => `--dynamic-views-${theme}-color-${hue}`
+    ),
+    `--dynamic-views-${theme}-text-accent`,
+    ...RUNGS.map((rung) => `--dynamic-views-scale-${theme}-${rung}`),
+  ]);
 
   beforeAll(() => {
     styleEl = document.createElement('style');
@@ -224,8 +233,15 @@ describe('veil re-points against the stylesheet', () => {
     document.head.append(styleEl);
   });
 
+  beforeEach(() => {
+    for (const name of REPOINT_SOURCES) {
+      document.body.style.setProperty(name, name);
+    }
+  });
+
   afterEach(() => {
     document.body.className = '';
+    document.body.removeAttribute('style');
     document.body.empty();
   });
 
@@ -339,14 +355,20 @@ describe('veil re-points against the stylesheet', () => {
     'leaves the live palette and icon ladder on %s',
     (_, bodyClass, viewClasses, cardClasses) => {
       const declared = cardDeclarations(bodyClass, viewClasses, cardClasses);
-
-      expect(declared.getPropertyValue('--dynamic-views-preset-red')).toBe('');
-      expect(declared.getPropertyValue('--dynamic-views-preset-accent')).toBe(
-        ''
+      // The view's own values, which a card that re-points nothing inherits unchanged
+      const live = getComputedStyle(
+        document.body.querySelector<HTMLElement>('.dynamic-views')!
       );
-      expect(
-        declared.getPropertyValue('--dynamic-views-title-icon-normal')
-      ).toBe('');
+
+      for (const name of [
+        '--dynamic-views-preset-red',
+        '--dynamic-views-preset-accent',
+        '--dynamic-views-title-icon-normal',
+      ]) {
+        expect(declared.getPropertyValue(name)).toBe(
+          live.getPropertyValue(name)
+        );
+      }
     }
   );
 });

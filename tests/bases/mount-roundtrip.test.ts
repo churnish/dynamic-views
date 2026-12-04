@@ -1138,9 +1138,9 @@ describe.each([
     });
   }
 
-  /** A mounted card whose computed padding is `top` + `bottom`, as the stylesheet would give it. */
+  /** A mounted card whose computed padding is `top` + `bottom`, as the stylesheet would give it. In the document, since a detached element has no computed padding. */
   function mountedCard(top: number, bottom: number, hidden: boolean) {
-    const el = document.createElement('div');
+    const el = document.body.appendChild(document.createElement('div'));
     el.style.paddingTop = `${top}px`;
     el.style.paddingBottom = `${bottom}px`;
     if (hidden) {
@@ -1150,7 +1150,10 @@ describe.each([
     return makeItem({ el, height: 250 });
   }
 
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
 
   it('re-sizes every content-hidden card from one fresh padding read', () => {
     const readStyle = vi.spyOn(window, 'getComputedStyle');

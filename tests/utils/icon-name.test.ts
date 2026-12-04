@@ -71,12 +71,15 @@ describe('resolveLucideIconName', () => {
     }
   );
 
-  // The spy is never cleared, so this counts every lookup in the file: one
-  // build total, whatever order the cases run in.
-  it('builds the registry once across every lookup in this file', () => {
-    resolveLucideIconName('mails');
-    resolveLucideIconName('lucide-star');
-    resolveLucideIconName('nope');
+  // A fresh copy of the module, so its memo starts empty whatever the cases before it looked up, and the spy's history holds only this case's calls, since Vitest clears it before each test.
+  it('builds the registry once across lookups', async () => {
+    vi.resetModules();
+    const fresh = await import('../../src/utils/icon-name');
+
+    fresh.resolveLucideIconName('mails');
+    fresh.resolveLucideIconName('lucide-star');
+    fresh.resolveLucideIconName('nope');
+
     expect(getIconIds).toHaveBeenCalledTimes(1);
   });
 });
@@ -100,5 +103,6 @@ describe('resolveLucideIconName — legacy aliases', () => {
     expect(resolveLucideIconName('photo.png')).toBeNull();
     expect(resolveLucideIconName('#e63946')).toBeNull();
     expect(resolveLucideIconName('UPPER')).toBeNull();
+    expect(getIcon).not.toHaveBeenCalled();
   });
 });

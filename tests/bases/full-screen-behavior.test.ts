@@ -57,6 +57,22 @@ const NAVBAR_ANIMATED = 'dynamic-views-navbar-animated';
 const HIDDEN_NAV = 'is-hidden-nav';
 const OPAQUE_MASK = 'linear-gradient(rgb(0,0,0),rgb(0,0,0))';
 const RULE_MASK = 'linear-gradient(rgb(0,0,0) 80%, transparent)';
+
+/** `mask` as an inline mask-image reads back, so an expectation matches the gradient the source wrote in whatever form the serializer gives it (jsdom spaces the arguments). */
+function inlineMask(mask: string): string {
+  const probe = document.createElement('div');
+  probe.style.setProperty('mask-image', mask);
+  return probe.style.getPropertyValue('mask-image');
+}
+
+/** `mask` as the root mask restores a split's own gradient: taken from the computed style, then read back from the inline one (jsdom's computed value also spells transparent as rgba(0, 0, 0, 0)). */
+function restoredMask(mask: string): string {
+  const probe = document.body.appendChild(document.createElement('div'));
+  probe.style.setProperty('mask-image', mask);
+  const computed = getComputedStyle(probe).getPropertyValue('mask-image');
+  probe.remove();
+  return inlineMask(computed);
+}
 const FADE = { animation: 'FADE' };
 const HEADER_OUT =
   'translateY(calc(-1 * calc(var(--view-header-height, 44px) + var(--view-header-top-offset, 0px))))';
@@ -154,12 +170,12 @@ function mountView(platform: Platform, options: MountOptions = {}) {
   if (platform === 'android') document.body.classList.add('is-android');
   const split = maskedSplit ? addMaskedRootSplit() : null;
   const dom = makeDOM();
-  // On the body and on view-content alike: jsdom inherits no custom property
   if (safeAreaTop !== undefined) {
-    for (const el of [document.body, dom.viewContent]) {
-      el.style.setProperty('--safe-area-inset-top', `${safeAreaTop}px`);
-      el.style.setProperty('--view-header-height', '44px');
-    }
+    document.body.style.setProperty(
+      '--safe-area-inset-top',
+      `${safeAreaTop}px`
+    );
+    document.body.style.setProperty('--view-header-height', '44px');
   }
   const setPaneHeight = stubLiftLayout(dom, paneHeight);
   const search = searchRow ? addSearchRow(dom) : null;
@@ -1551,7 +1567,9 @@ describe('native interface', () => {
       scrollBy(view, -21);
       runToggleFrame(view);
 
-      expect(view.split!.style.getPropertyValue('mask-image')).toBe(RULE_MASK);
+      expect(view.split!.style.getPropertyValue('mask-image')).toBe(
+        restoredMask(RULE_MASK)
+      );
     }
   );
 });
@@ -1566,7 +1584,7 @@ describe('mask', () => {
       runToggleFrame(view);
 
       expect(view.split!.style.getPropertyValue('mask-image')).toBe(
-        OPAQUE_MASK
+        inlineMask(OPAQUE_MASK)
       );
       expect(view.split!.style.getPropertyPriority('mask-image')).toBe(
         'important'
@@ -1583,7 +1601,9 @@ describe('mask', () => {
       scrollBy(view, -21);
       runToggleFrame(view);
 
-      expect(view.split!.style.getPropertyValue('mask-image')).toBe(RULE_MASK);
+      expect(view.split!.style.getPropertyValue('mask-image')).toBe(
+        restoredMask(RULE_MASK)
+      );
       expect(view.split!.style.getPropertyPriority('mask-image')).toBe(
         'important'
       );
@@ -1597,7 +1617,9 @@ describe('mask', () => {
     const shownAt = Date.now();
 
     waitUntil(shownAt + 1999);
-    expect(view.split!.style.getPropertyValue('mask-image')).toBe(RULE_MASK);
+    expect(view.split!.style.getPropertyValue('mask-image')).toBe(
+      restoredMask(RULE_MASK)
+    );
 
     waitUntil(shownAt + 2000);
     expect(view.split!.style.getPropertyValue('mask-image')).toBe('');
@@ -1612,7 +1634,9 @@ describe('mask', () => {
     const atTop = Date.now();
 
     waitUntil(atTop + 49);
-    expect(view.split!.style.getPropertyValue('mask-image')).toBe(RULE_MASK);
+    expect(view.split!.style.getPropertyValue('mask-image')).toBe(
+      restoredMask(RULE_MASK)
+    );
 
     waitUntil(atTop + 50);
     expect(view.split!.style.getPropertyValue('mask-image')).toBe('');
@@ -1952,7 +1976,9 @@ describe('resize', () => {
     window.dispatchEvent(new Event('resize'));
 
     waitUntil(shownAt + 2599);
-    expect(view.split!.style.getPropertyValue('mask-image')).toBe(RULE_MASK);
+    expect(view.split!.style.getPropertyValue('mask-image')).toBe(
+      restoredMask(RULE_MASK)
+    );
     waitUntil(shownAt + 2600);
     expect(view.split!.style.getPropertyValue('mask-image')).toBe('');
   });
@@ -2527,7 +2553,9 @@ describe('mask across views', () => {
     scrollBy(other, 31);
     waitUntil(shownAt + 2000);
 
-    expect(shown.split!.style.getPropertyValue('mask-image')).toBe(OPAQUE_MASK);
+    expect(shown.split!.style.getPropertyValue('mask-image')).toBe(
+      inlineMask(OPAQUE_MASK)
+    );
   });
 
   it('restores the split’s own gradient from a view built while another was hidden (iOS)', () => {
@@ -2541,7 +2569,9 @@ describe('mask across views', () => {
     wait(600);
     scrollBy(late, -21);
 
-    expect(first.split!.style.getPropertyValue('mask-image')).toBe(RULE_MASK);
+    expect(first.split!.style.getPropertyValue('mask-image')).toBe(
+      restoredMask(RULE_MASK)
+    );
   });
 });
 

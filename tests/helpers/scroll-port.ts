@@ -98,9 +98,10 @@ export function makeCard(
   return card;
 }
 
-/** Makes `el` answer `:focus-visible` as a keyboard focus does, since jsdom never matches it. */
-export function matchFocusVisible(el: HTMLElement): void {
+/** Makes `el` answer `:focus-visible` as a keyboard focus (`visible`) or a click or script focus does, since jsdom's own answer cannot tell them apart: it matches every focused element. */
+export function stubFocusVisible(el: HTMLElement, visible: boolean): void {
   const matches = el.matches.bind(el);
-  el.matches = (selector: string) =>
-    selector === ':focus-visible' || matches(selector);
+  vi.spyOn(el, 'matches').mockImplementation((selector: string) =>
+    selector === ':focus-visible' ? visible : matches(selector)
+  );
 }

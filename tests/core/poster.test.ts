@@ -84,8 +84,8 @@ function makeMouseEvent(target: HTMLElement): MouseEvent {
 
 /**
  * Stubs getComputedStyle with plain style props plus a getPropertyValue backed by
- * `cssVars`. jsdom does not inherit custom properties, so container-level line-count
- * caps can only be supplied through this stub.
+ * `cssVars`, which stand in for the container-level line-count caps the
+ * stylesheet would give.
  */
 function mockComputedStyle(
   props: Record<string, string>,

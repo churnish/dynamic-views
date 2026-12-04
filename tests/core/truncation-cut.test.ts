@@ -51,11 +51,14 @@ describe('pickCutLink', () => {
 });
 
 describe('readCutLinkKind', () => {
-  /** A 100px-wide value at 10px font, so the probe sits at x = 90, spanned by one link of the given classes. */
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  /** A 100px-wide value at 10px font, so the probe sits at x = 90, spanned by one link of the given classes. In the document, since a detached element has no computed font size. */
   function contentWithLinkAtProbe(linkClasses: string): HTMLElement {
-    const content = document.createElement('div');
+    const content = document.body.appendChild(document.createElement('div'));
     content.className = 'property-value';
-    // jsdom inherits no font size from an ancestor, so the value's own computed size must be set on it
     content.style.fontSize = '10px';
     content.getBoundingClientRect = () => new DOMRect(0, 0, 100, 20);
     const link = document.createElement('a');
@@ -138,6 +141,7 @@ describe('the cut link fill against the stylesheet', () => {
   afterAll(() => {
     styleEl.remove();
     document.body.className = '';
+    document.body.style.removeProperty('--link-color');
     document.body.empty();
   });
 
@@ -146,6 +150,8 @@ describe('the cut link fill against the stylesheet', () => {
     'keeps the value fill on .%s when the cut lands in a link',
     (wrapperClass) => {
       document.body.className = 'dynamic-views-truncate-property-values';
+      // A link color no other variable resolves to, which --dynamic-views-link-color takes from Obsidian's --link-color
+      document.body.style.setProperty('--link-color', 'rgb(1, 2, 3)');
       const view = document.body.createDiv('dynamic-views');
       const content = view
         .createDiv('card-properties')
@@ -154,10 +160,13 @@ describe('the cut link fill against the stylesheet', () => {
 
       expect(
         getComputedStyle(content).getPropertyValue('-webkit-text-fill-color')
-      ).toContain('--dynamic-views-link-color');
-      expect(
-        getComputedStyle(wrapper).getPropertyValue('-webkit-text-fill-color')
-      ).toBe('currentcolor');
+      ).toBe('rgb(1, 2, 3)');
+      // Its own text color, as currentColor computes to, where an inherited fill would be the link's rgb(1, 2, 3)
+      const wrapperStyle = getComputedStyle(wrapper);
+      expect(wrapperStyle.getPropertyValue('-webkit-text-fill-color')).toBe(
+        wrapperStyle.color
+      );
+      expect(wrapperStyle.color).not.toBe('rgb(1, 2, 3)');
       view.remove();
     }
   );
