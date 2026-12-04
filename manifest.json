@@ -2,7 +2,7 @@
   "id": "dynamic-views",
   "name": "Dynamic Views",
   "minAppVersion": "1.16.0",
-  "description": "Elegant grid and masonry card views for Bases.",
+  "description": "Elegant grid and masonry card layouts for Bases.",
   "author": "churnish",
   "isDesktopOnly": false,
   "version": "0.15.0"
