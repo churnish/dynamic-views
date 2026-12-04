@@ -80,7 +80,7 @@ export const WIKILINK_TARGET = String.raw`((?:[^\]|#]|](?!]))+)(?:[|#](?:[^\]]|]
 /** The suffix Obsidian 1.16 reads on an embed's link text (before `|`) to invert the image in a dark color scheme. Case-sensitive, as native's own match is. */
 export const INVERT_EMBED_SUFFIX = '#invert';
 
-/** Fragment appended to an inverted embed's resource URL. It rides the URL into every img that draws it — card formats, multi-image frames, the image viewer clone — where `styles/card/_image.scss` matches it. A fragment is never sent with the request, so the picture loaded is the same. Distinct from `#invert` so an external URL that itself ends in `#invert`, which native does not invert, never matches. */
+/** Fragment appended to an inverted embed's resource URL. It rides the URL into every card img that draws it — card formats, multi-image frames — where `styles/card/_image.scss` matches it; the image viewer clone, outside the view, is deliberately left uninverted, as Obsidian's own image viewer shows these embeds. A fragment is never sent with the request, so the picture loaded is the same. Distinct from `#invert` so an external URL that itself ends in `#invert`, which native does not invert, never matches. */
 export const INVERTED_IMAGE_URL_FRAGMENT = '#dynamic-views-invert';
 
 /** A card image URL without the invert marker — the identity two embeds of one picture share, inverted or not. */

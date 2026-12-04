@@ -96,6 +96,7 @@
    the dimmed background with the value drawn on it, so it sits behind the card's
    text as an image does: drawn centered across the card at full strength, it
    collided with the title on every short card. */
+/* Each chain starts with the `#invert` value (_image.scss), empty unless the img is an inverted embed under a dark color scheme, so the image is inverted before the overlay dims or lightens it. */
 
 /* Dark overlay: Dark tint (forced) + Adapt under a dark theme */
 .dynamic-views.tint-dark .card.image-format-backdrop .card-backdrop img,
@@ -114,9 +115,8 @@ body.theme-dark
   .dynamic-views.tint-adapt
   .card.image-format-backdrop
   .card-backdrop.image-text {
-  filter: brightness(
-      calc(1 - var(--dynamic-views-backdrop-overlay-dark, 60) * 0.01)
-    )
+  filter: var(--dynamic-views-image-invert,)
+    brightness(calc(1 - var(--dynamic-views-backdrop-overlay-dark, 60) * 0.01))
     blur(var(--dynamic-views-backdrop-overlay-blur, 0px));
 }
 
@@ -137,7 +137,7 @@ body.theme-light
   .dynamic-views.tint-adapt
   .card.image-format-backdrop
   .card-backdrop.image-text {
-  filter: invert(1)
+  filter: var(--dynamic-views-image-invert,) invert(1)
     brightness(calc(1 - var(--dynamic-views-backdrop-overlay-light, 70) * 0.01))
     invert(1) blur(var(--dynamic-views-backdrop-overlay-blur, 0px));
 }

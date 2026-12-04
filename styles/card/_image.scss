@@ -119,11 +119,8 @@ body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
   }
 }
 
-/* `#invert` embeds, drawn as Obsidian draws them in a note under a dark color scheme (measured filter). Keyed on the src marker extraction appends (INVERTED_IMAGE_URL_FRAGMENT in image.ts), so every img that draws the picture matches with no class to keep in step: card formats, multi-image frames, and the image viewer clone, which is a child of body. An attribute selector on the img itself, not `:has()`. The value sits in a custom property so the poster and backdrop overlays, whose own `filter` wins on specificity, prepend it to their chains. */
-body.theme-dark .dynamic-views img[src$='#dynamic-views-invert'],
-body.theme-dark
-  .dynamic-views-image-embed.is-zoomed
-  img[src$='#dynamic-views-invert'] {
+/* `#invert` embeds, drawn as Obsidian draws them in a note under a dark color scheme (measured filter). Keyed on the src marker extraction appends (INVERTED_IMAGE_URL_FRAGMENT in image.ts), so every card img that draws the picture matches with no class to keep in step: card formats and multi-image frames. The image viewer is deliberately left uninverted, matching Obsidian's own image viewer, which does not invert these embeds (measured, 1.16.0): its clone carries the marker too but sits outside `.dynamic-views` (a child of body), so never widen this selector to reach it (guarded in tests/core/image-invert-scope.test.ts). An attribute selector on the img itself, not `:has()`. The value sits in a custom property so the poster and backdrop overlays, whose own `filter` wins on specificity, prepend it to their chains. */
+body.theme-dark .dynamic-views img[src$='#dynamic-views-invert'] {
   --dynamic-views-image-invert: invert(1) hue-rotate(180deg);
   filter: var(--dynamic-views-image-invert);
 }

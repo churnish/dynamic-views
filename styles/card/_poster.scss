@@ -114,6 +114,15 @@ body:not(.dynamic-views-disable-hover-zoom):not(.is-mobile)
   .card.image-format-poster
   .card-poster
   img {
+  transition: transform var(--dynamic-views-anim-duration-fast) ease;
+}
+
+/* Overlay mode eases the tint as well as the zoom. */
+body:not(.dynamic-views-disable-hover-zoom):not(.is-mobile)
+  .dynamic-views.poster-mode-overlay
+  .card.image-format-poster
+  .card-poster
+  img {
   transition:
     transform var(--dynamic-views-anim-duration-fast) ease,
     opacity var(--dynamic-views-anim-duration-moderate) ease,
@@ -391,6 +400,7 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
    (mathematically identical to a color overlay). The dark rest state is
    none, which easing pads with each function's identity; the light rest
    state spells its identity chain out, for the reason on its rule.
+   Each chain starts with the `#invert` value (_image.scss), empty unless the img is an inverted embed under a dark color scheme, so the image is inverted before it is dimmed and rest and revealed lists share a prefix for easing.
    ============================================ */
 
 /* Overlay blur always applies. A snippet sets --dynamic-views-poster-overlay-blur to change the amount, and 0px turns it off. The plugin never declares that variable, so a value set on body wins by inheritance with no specificity to beat; 3px otherwise. */
@@ -405,12 +415,12 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
 /* One tint's revealed overlay filter — the six arms below differ only in which tint they apply and when */
 @mixin poster-overlay-filter($tint) {
   @if $tint == dark {
-    filter: brightness(
-        calc(1 - var(--dynamic-views-poster-overlay-dark, 70) * 0.01)
-      )
+    filter: var(--dynamic-views-image-invert,)
+      brightness(calc(1 - var(--dynamic-views-poster-overlay-dark, 70) * 0.01))
       blur(var(--dynamic-views-poster-overlay-blur-applied, 0px));
   } @else if $tint == light {
-    filter: invert(1)
+    filter: var(--dynamic-views-image-invert,)
+      invert(1)
       brightness(calc(1 - var(--dynamic-views-poster-overlay-light, 70) * 0.01))
       invert(1)
       blur(var(--dynamic-views-poster-overlay-blur-applied, 0px));
@@ -429,7 +439,7 @@ body.theme-dark
   .card.image-format-poster
   .card-poster
   img {
-  filter: none;
+  filter: var(--dynamic-views-image-invert, none);
 }
 
 /* Light overlay defaults (unrevealed — double invert = identity). No trailing blur(0px): interpolation pads the shorter list with the missing function's identity, so the reveal still eases into the blur, and a blur at rest, even 0px, makes the filter pixel-moving in Blink on every resting poster image. */
@@ -443,7 +453,7 @@ body.theme-light
   .card-poster
   img {
   /* Not none: padded from none, each invert eases up from invert(0) and passes invert(0.5), a gray flash */
-  filter: invert(1) brightness(1) invert(1);
+  filter: var(--dynamic-views-image-invert,) invert(1) brightness(1) invert(1);
 }
 
 /* Dark overlay revealed (tap/press) */
