@@ -62,12 +62,4 @@ describe('createTapPairDetector', () => {
     expect(detector.release(tap(500, 400, 1200))).toBe(false);
     expect(detector.release(tap(500, 400, 1300))).toBe(true);
   });
-
-  it('drops the waiting tap on forget', () => {
-    const detector = createTapPairDetector();
-    detector.release(tap(500, 400, 1000));
-    detector.forget();
-
-    expect(detector.release(tap(500, 400, 1100))).toBe(false);
-  });
 });

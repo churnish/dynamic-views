@@ -34,6 +34,17 @@ function findFinger(
   );
 }
 
+/** A finger's position as it is now, apart from the object it came from. */
+function copyContact(finger: FingerContact | null): FingerContact | null {
+  return (
+    finger && {
+      identifier: finger.identifier,
+      clientX: finger.clientX,
+      clientY: finger.clientY,
+    }
+  );
+}
+
 export function createFingerTracker(): FingerTracker {
   let lastPrimary: FingerContact | null = null;
   let lastSecondary: FingerContact | null = null;
@@ -58,8 +69,9 @@ export function createFingerTracker(): FingerTracker {
         if (!primary) primary = finger;
         else secondary = finger;
       }
-      lastPrimary = primary;
-      lastSecondary = secondary;
+      // Copies, not the event's own objects: a browser reusing a `Touch` across events would move the held one along with the finger, leaving no previous position to move from
+      lastPrimary = copyContact(primary);
+      lastSecondary = copyContact(secondary);
       return { primary, secondary, primaryPrevious, secondaryPrevious };
     },
   };

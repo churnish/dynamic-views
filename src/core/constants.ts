@@ -111,9 +111,6 @@ export const SCRUB_DIRECTION_THRESHOLD = 10;
 /** How long (ms) a touch swipe's click suppressor waits for the click the lift synthesizes. A swipe does not always produce one on WebKit, and a suppressor left armed would eat the next deliberate tap. */
 export const SWIPE_CLICK_SUPPRESS_MS = 300;
 
-/** Delay in ms after gesture ends before allowing click events */
-export const GESTURE_TIMEOUT_MS = 50;
-
 /** How long a dismissed image viewer keeps suppressing touch-press interact on its source card, so the dismiss tap is not read as a press on the card underneath. */
 export const VIEWER_DISMISS_SUPPRESS_MS = 300;
 

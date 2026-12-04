@@ -4,12 +4,15 @@
 
 import { Platform } from 'obsidian';
 
-import type { ViewerExits } from './exits';
+import type { ViewerAnimations } from './animations';
 import type { FrameTween } from './frame-tween';
 import type { ImageStage } from './image-stage';
 import type { InputCensus } from './input-census';
 import { DRAG_ARM_PX, TAP_ZOOM, WHEEL } from './tuning';
 import { limitZoom, wheelZoomChange, zoomAround } from './zoom-math';
+
+/** On the clone from a drag's arming move to its release: the closed-hand cursor. */
+const GRABBING_CLASS = 'is-grabbing';
 
 export interface PointerRouteParts {
   imgEl: HTMLImageElement;
@@ -17,7 +20,7 @@ export interface PointerRouteParts {
   container: HTMLElement;
   stage: ImageStage;
   tween: FrameTween;
-  exits: ViewerExits;
+  animations: ViewerAnimations;
   census: InputCensus;
   /** When the viewer opened, by `Date.now()`. */
   openedAt: number;
@@ -33,7 +36,7 @@ export function attachPointerRoute(parts: PointerRouteParts): () => void {
     container,
     stage,
     tween,
-    exits,
+    animations,
     census,
     openedAt,
     signal,
@@ -43,42 +46,34 @@ export function attachPointerRoute(parts: PointerRouteParts): () => void {
   let pressY = 0;
   let pressTime = 0;
   let dragging = false;
-  let lastX = 0;
-  let lastY = 0;
 
   // On the clone, not `body`: measured, a `body.is-grabbing` toggle restyles the whole document (5.5ms on and 5.3ms off at 60 cards), and the clone covers the window anyway
   const showGrabbing = (grabbing: boolean): void => {
-    container.classList.toggle('is-grabbing', grabbing);
+    container.classList.toggle(GRABBING_CLASS, grabbing);
   };
 
   // measured: native's wheel works anywhere over its content box, so the space around the image zooms and pans too
   const onWheel = (e: WheelEvent): void => {
     if (stage.exiting) return;
+    // A desktop trackpad pinch arrives as a Ctrl wheel; an iPad trackpad pinch zooms neither this image viewer nor native's (observed on iPadOS)
+    const zooming = e.ctrlKey || e.metaKey;
+    // measured: native leaves a plain wheel at 1x, and one over a double-click zoom-out still running to 1x, to the page, uncanceled and with the animation running on. Read from where any running animation lands, so a pinch-to-close spring-back counts too.
+    if (!zooming && animations.restingZoom() <= 1) return;
     // A zoom animation still running lands first, so the wheel starts from where it was headed
     tween.finishNow();
-    // A desktop trackpad pinch arrives as a Ctrl wheel; an iPad trackpad pinch zooms neither this image viewer nor native's (observed on iPadOS)
-    if (e.ctrlKey || e.metaKey) {
+    if (zooming) {
       e.preventDefault();
       const zoom = limitZoom(
         stage.zoom + wheelZoomChange(e.deltaY, e.deltaMode, Platform.isMacOS)
       );
       if (zoom === stage.zoom) return;
-      const box = mediaEl.getBoundingClientRect();
-      const focusX = e.clientX - box.left - box.width / 2;
-      const focusY = e.clientY - box.top - box.height / 2;
-      stage.panX = zoomAround(stage.panX, stage.zoom, zoom, focusX);
-      stage.panY = zoomAround(stage.panY, stage.zoom, zoom, focusY);
-      stage.zoom = zoom;
-      // measured: back at 1x native's pan reads 0, so zooming out never strands the image off center
-      if (zoom <= 1) {
-        stage.panX = 0;
-        stage.panY = 0;
-      }
+      const focus = stage.centerOffset(e.clientX, e.clientY);
+      stage.panX = zoomAround(stage.panX, stage.zoom, zoom, focus.x);
+      stage.panY = zoomAround(stage.panY, stage.zoom, zoom, focus.y);
+      stage.setZoom(zoom);
       stage.schedulePaint();
       return;
     }
-    // measured: native leaves a plain wheel at 1x to the page, uncanceled
-    if (stage.zoom <= 1) return;
     e.preventDefault();
     stage.panX -= WHEEL.panGain * e.deltaX;
     stage.panY -= WHEEL.panGain * e.deltaY;
@@ -88,11 +83,11 @@ export function attachPointerRoute(parts: PointerRouteParts): () => void {
   const zoomOnDoubleClick = (e: MouseEvent): void => {
     // measured: native ignores a double-click on the media box around the image
     if (e.target !== imgEl || stage.exiting) return;
-    // measured: native ignores a double-click under about 400ms after a tap lifts, the taps having zoomed through the touch route already
+    // measured: native ignores a double-click under about 400ms (`TOUCH_SYNTHESIS_WINDOW_MS`) after a tap lifts, the taps having zoomed through the touch route already
     if (census.isTouchMadeMouse()) return;
     // measured: native ignores a double-click within about 300ms of opening, so the click that opened it cannot pair with the next one
     if (Date.now() - openedAt < TAP_ZOOM.openGuardMs) return;
-    exits.toggleZoomAt(e.clientX, e.clientY);
+    animations.toggleZoomAt(e.clientX, e.clientY);
   };
 
   // measured: native's drag starts only on the image
@@ -122,14 +117,10 @@ export function attachPointerRoute(parts: PointerRouteParts): () => void {
       }
       dragging = true;
       showGrabbing(true);
-      // measured: the arming move pans its whole travel, so this first step and its velocity sample run from the press
-      lastX = pressX;
-      lastY = pressY;
-      stage.restartPanClock(pressTime);
+      // measured: the arming move pans its whole travel, so this first step and its speed sample run from the press
+      stage.startPan(pressX, pressY, pressTime);
     }
-    stage.samplePan(e.clientX - lastX, e.clientY - lastY, e.timeStamp);
-    lastX = e.clientX;
-    lastY = e.clientY;
+    stage.followPan(e.clientX, e.clientY, e.timeStamp);
     stage.schedulePaint();
   };
 

@@ -39,14 +39,14 @@ describe('createFingerTracker', () => {
 
     const second = finger(2, 300, 100);
     const landing = tracker.update([first, second]);
-    expect(landing.primaryPrevious).toBe(first);
+    expect(landing.primaryPrevious).toEqual(first);
     expect(landing.secondary).toBe(second);
     expect(landing.secondaryPrevious).toBeNull();
 
     const spread = [finger(1, 80, 100), finger(2, 320, 100)];
     const moving = tracker.update(spread);
-    expect(moving.primaryPrevious).toBe(first);
-    expect(moving.secondaryPrevious).toBe(second);
+    expect(moving.primaryPrevious).toEqual(first);
+    expect(moving.secondaryPrevious).toEqual(second);
   });
 
   it('matches fingers by identifier, not list order', () => {
@@ -87,8 +87,8 @@ describe('createFingerTracker', () => {
 
       const dropped = tracker.update([first, second]);
 
-      expect(dropped.primaryPrevious).toBe(first);
-      expect(dropped.secondaryPrevious).toBe(second);
+      expect(dropped.primaryPrevious).toEqual(first);
+      expect(dropped.secondaryPrevious).toEqual(second);
     });
 
     it('fills the slot of a lifted second finger with the third, as new', () => {
@@ -97,12 +97,12 @@ describe('createFingerTracker', () => {
       tracker.update([first, second, third]);
 
       const dropped = tracker.update([first, third]);
-      expect(dropped.primaryPrevious).toBe(first);
+      expect(dropped.primaryPrevious).toEqual(first);
       expect(dropped.secondary).toBe(third);
       expect(dropped.secondaryPrevious).toBeNull();
 
       const next = tracker.update([first, third]);
-      expect(next.secondaryPrevious).toBe(third);
+      expect(next.secondaryPrevious).toEqual(third);
     });
 
     it('promotes the second and pairs it with the third, as new, when the first lifts', () => {
@@ -112,14 +112,29 @@ describe('createFingerTracker', () => {
 
       const dropped = tracker.update([second, third]);
       expect(dropped.primary).toBe(second);
-      expect(dropped.primaryPrevious).toBe(second);
+      expect(dropped.primaryPrevious).toEqual(second);
       expect(dropped.secondary).toBe(third);
       expect(dropped.secondaryPrevious).toBeNull();
 
       const next = tracker.update([second, third]);
-      expect(next.primaryPrevious).toBe(second);
-      expect(next.secondaryPrevious).toBe(third);
+      expect(next.primaryPrevious).toEqual(second);
+      expect(next.secondaryPrevious).toEqual(third);
     });
+  });
+
+  // A browser reusing one `Touch` object across events would move a held reference along with the finger, leaving no previous position to move from
+  it('keeps each previous position as it was when taken, whatever later happens to the object it came from', () => {
+    const tracker = createFingerTracker();
+    const first = { identifier: 1, clientX: 100, clientY: 100 };
+    const second = { identifier: 2, clientX: 300, clientY: 100 };
+    tracker.update([first, second]);
+
+    first.clientX = 80;
+    second.clientX = 320;
+    const moved = tracker.update([first, second]);
+
+    expect(moved.primaryPrevious).toEqual(finger(1, 100, 100));
+    expect(moved.secondaryPrevious).toEqual(finger(2, 300, 100));
   });
 
   it('tells coincident fingers apart by identifier', () => {

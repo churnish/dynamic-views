@@ -18,7 +18,10 @@ import {
   resolveYouTubeThumbnail,
 } from './youtube-preview';
 import type { OpenAnimation } from './image-viewer-open';
-import { VIEWER_LOADING_CLASS } from './image-viewer-pose';
+import {
+  VIEWER_LOADING_CLASS,
+  VIEWER_MEASURING_CLASS,
+} from './image-viewer-pose';
 import type { ViewerContext } from './image-viewer-session';
 
 /** One image viewer's navigation through its image set. */
@@ -29,7 +32,7 @@ export interface ViewerNavigator {
   claimOpening: () => void;
   /** The YouTube full-resolution probe of the frame the image viewer opened on, unless that frame is awaited, whose probe runs once its source is applied. */
   probeOpeningFrame: () => void;
-  /** Drops the navigation step in flight, its listeners included. */
+  /** Drops the navigation step in flight, its listeners included, and the full-resolution swap's load hook. */
   abort: () => void;
 }
 
@@ -57,6 +60,8 @@ export function createViewerNavigator(
 
   // The frame's set entry, kept across navigation. The titlebar and the YouTube upgrade need the entry itself, and `imgEl.src` is not it: the getter reads a raw URL back serialized, and an image waiting on a frame still carries the previous frame's source. The located entry is that image's raw URL by construction; the fallback only serves cards with no navigable set.
   let currentRawUrl = located.rawUrl;
+  // The full-resolution swap's load hook, on a controller of its own so a later swap and the close drop it
+  let upgradeLoad: AbortController | null = null;
 
   /**
    * Swap a card's YouTube thumbnail for its full-resolution rung.
@@ -74,11 +79,29 @@ export function createViewerNavigator(
       const fullUrl = result.url;
       // A closing clone stays connected through its close animation, where a swap would change the picture mid-shrink and start a download for a clone about to go
       if (!imgEl.isConnected || cloneEl.dataset.closing) return; // Closing, closed, or removed by cleanupAllViewers
-      if (currentIndex !== indexAtStart) return; // Arrow-navigated away
+      if (currentIndex !== indexAtStart) return; // Navigated away
       if (currentRawUrl !== rawUrl) return; // Superseded by a later swap
       imgEl.src = fullUrl;
       // Recorded so a later probe for this frame can tell it has been superseded. The titlebar deliberately keeps the name it opened with: it is a label, not an address, and rewriting it mid-view to a different rung is visible noise.
       currentRawUrl = fullUrl;
+      // The swap can leave the picture incomplete across the open's one attach call, which then refuses, and on the opened frame nothing else asks again: a reopen whose memoized answer lands before the open's first frame, with the full resolution in the HTTP cache but not in memory (measured on desktop)
+      upgradeLoad?.abort();
+      const swapLoad = new AbortController();
+      upgradeLoad = swapLoad;
+      imgEl.addEventListener(
+        'load',
+        () => {
+          // An open still running attaches the gestures from its own finish, and an attach before then would write transforms the animation swallows
+          if (
+            imgEl.classList.contains(VIEWER_MEASURING_CLASS) ||
+            session.openAnimation
+          ) {
+            return;
+          }
+          gestures.ensureGestures();
+        },
+        { once: true, signal: swapLoad.signal }
+      );
     });
   };
 
@@ -219,6 +242,9 @@ export function createViewerNavigator(
       // An awaited frame is probed once its source is applied, as a step's is: probed now, a quick answer would swap in the full resolution only for the frame's own source to overwrite it
       if (awaitedIndex < 0) upgradeYouTubeResolution(currentRawUrl);
     },
-    abort: () => navStep?.abort(),
+    abort: () => {
+      navStep?.abort();
+      upgradeLoad?.abort();
+    },
   };
 }

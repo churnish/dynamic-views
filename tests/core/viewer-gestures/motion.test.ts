@@ -4,6 +4,7 @@ import {
   blendVelocity,
   canLaunchCoast,
   coastFrame,
+  createSpeedSampler,
   exitDuration,
   hasCoastSettled,
   viewerCurve,
@@ -21,6 +22,42 @@ describe('blendVelocity', () => {
 
   it('keeps the average when no time has passed', () => {
     expect(blendVelocity(0.6, 30, 0)).toBe(0.6);
+  });
+});
+
+describe('createSpeedSampler', () => {
+  it('samples each move from the one before, timed from it, and returns the distance', () => {
+    const sampler = createSpeedSampler();
+    sampler.reset(100, 1000);
+
+    // 20px in 20ms reads 1 px/ms, blended half and half with rest
+    expect(sampler.sample(120, 1020)).toBe(20);
+    expect(sampler.speed).toBe(0.5);
+    // 10px in 10ms reads 1 px/ms again
+    expect(sampler.sample(130, 1030)).toBe(10);
+    expect(sampler.speed).toBe(0.75);
+  });
+
+  it('keeps the speed for a move in the same tick, but still moves', () => {
+    const sampler = createSpeedSampler();
+    sampler.reset(0, 500);
+
+    expect(sampler.sample(8, 500)).toBe(8);
+    expect(sampler.speed).toBe(0);
+    expect(sampler.sample(18, 510)).toBe(10);
+    expect(sampler.speed).toBe(0.5);
+  });
+
+  it('starts again at rest on reset', () => {
+    const sampler = createSpeedSampler();
+    sampler.reset(0, 0);
+    sampler.sample(40, 20);
+
+    sampler.reset(300, 1000);
+
+    expect(sampler.speed).toBe(0);
+    expect(sampler.sample(310, 1010)).toBe(10);
+    expect(sampler.speed).toBe(0.5);
   });
 });
 

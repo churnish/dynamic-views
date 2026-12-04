@@ -421,6 +421,19 @@ describe('closeImageViewer scrub handover', () => {
     expect(parts.card.dataset.zoomResume).toBeUndefined();
   });
 
+  // The tracker keeps one position per session and re-registers it once a leave has dropped it
+  it('resumes at the last move of a mouse that left the window and came back', () => {
+    window.matchMedia = vi.fn(() => ({ matches: true })) as never;
+    const received = roundTrip((overlay) => {
+      sendToOverlay(overlay, 'pointermove', 'mouse', 30, 30);
+      sendToOverlay(overlay, 'pointerleave', 'mouse', -1, -1);
+      sendToOverlay(overlay, 'pointermove', 'mouse', 40, 40);
+      sendToOverlay(overlay, 'pointermove', 'mouse', 50, 50);
+    });
+
+    expect(received).toEqual([{ type: 'resumeAt', x: 50 }]);
+  });
+
   it('resets when the mouse has left the window', () => {
     window.matchMedia = vi.fn(() => ({ matches: true })) as never;
     const received = roundTrip((overlay) =>

@@ -5,7 +5,10 @@
  */
 
 import { getOwnerWindow } from '../utils/owner-window';
-import { createViewerExits, type ViewerExits } from './viewer-gestures/exits';
+import {
+  createViewerAnimations,
+  type ViewerAnimations,
+} from './viewer-gestures/animations';
 import {
   createFrameTween,
   type FrameTween,
@@ -47,32 +50,37 @@ export interface ViewerGestureControls {
   getCloseState: () => GestureCloseState;
 }
 
+/** What the image viewer hands the gestures. */
+export interface ViewerGestureParts {
+  /** The image the gestures transform. */
+  imgEl: HTMLImageElement;
+  /** The clone. It carries `is-pannable`, `is-dismissing` and `is-grabbing`, takes the input census, and its height spans the drag-down fade and exit. */
+  container: HTMLElement;
+  /** The inset media box the image sits in. It takes the wheel, double-click and touch listeners, and every other measurement reads it: the pan bounds, the zoom centers, the swipe width, the drag-down commit height and the slide distances. */
+  mediaEl: HTMLElement;
+  /** The backdrop and close button the drag-down and pinch-to-close fade with the finger. */
+  chrome: FadingChrome;
+  /** Destroys the image viewer once a drag-down or pinch-to-close exit has carried the clone away, so the caller must skip its own close animation. */
+  onDismiss?: () => void;
+  /** Steps the image viewer one image for a committed swipe (1 next, -1 previous) and returns whether it moved. Left out, every swipe springs back. */
+  onSwipeNavigate?: (direction: 1 | -1) => boolean;
+}
+
 /** The modules an attach builds, kept for the controls. */
 interface AttachedGestures {
   stage: ImageStage;
   tween: FrameTween;
-  exits: ViewerExits;
+  animations: ViewerAnimations;
   listeners: AbortController;
   releasePointerDrag: (() => void) | null;
 }
 
-/**
- * Sets up the image viewer's gestures without attaching them: a gesture writes `imgEl.style.transform`, which the running open animation outranks, so an early write would be swallowed and then jump into effect when the animation ends.
- * @param imgEl - The image the gestures transform.
- * @param container - The clone. It carries `is-pannable`, `is-dismissing` and `is-grabbing`, takes the input census, and its height spans the drag-down fade and exit.
- * @param mediaEl - The inset media box the image sits in. It takes the wheel, double-click and touch listeners, and every other measurement reads it: the pan bounds, the zoom centers, the swipe width, the drag-down commit height and the slide distances.
- * @param chrome - The backdrop and close button the drag-down and pinch-to-close fade with the finger.
- * @param onDismiss - Destroys the image viewer once a drag-down or pinch-to-close exit has carried the clone away, so the caller must skip its own close animation.
- * @param onSwipeNavigate - Steps the image viewer one image for a committed swipe (1 next, -1 previous) and returns whether it moved. Left out, every swipe springs back.
- */
+/** Sets up the image viewer's gestures without attaching them: a gesture writes `imgEl.style.transform`, which the running open animation outranks, so an early write would be swallowed and then jump into effect when the animation ends. */
 export function setupImageViewerGestures(
-  imgEl: HTMLImageElement,
-  container: HTMLElement,
-  mediaEl: HTMLElement,
-  chrome: FadingChrome,
-  onDismiss?: () => void,
-  onSwipeNavigate?: (direction: 1 | -1) => boolean
+  parts: ViewerGestureParts
 ): ViewerGestureControls {
+  const { imgEl, container, mediaEl, chrome, onDismiss, onSwipeNavigate } =
+    parts;
   // Taken here, in the image viewer's own open path, so the double-click guard times from the open rather than from attach
   const openedAt = Date.now();
   // Written at setup rather than attach, since nothing attaches while the first picture is broken: the overlay covers the window, so a drag started on the image would have nowhere to land
@@ -81,9 +89,9 @@ export function setupImageViewerGestures(
   let attached: AttachedGestures | null = null;
 
   const attach = (): void => {
-    const stage = createImageStage(imgEl, mediaEl, container, chrome, win);
+    const stage = createImageStage({ imgEl, mediaEl, container, chrome, win });
     const tween = createFrameTween(win);
-    const exits = createViewerExits({
+    const animations = createViewerAnimations({
       imgEl,
       mediaEl,
       container,
@@ -97,7 +105,7 @@ export function setupImageViewerGestures(
     const gestures: AttachedGestures = {
       stage,
       tween,
-      exits,
+      animations,
       listeners,
       releasePointerDrag: null,
     };
@@ -111,7 +119,7 @@ export function setupImageViewerGestures(
       container,
       stage,
       tween,
-      exits,
+      animations,
       census,
       openedAt,
       signal,
@@ -121,7 +129,7 @@ export function setupImageViewerGestures(
       container,
       stage,
       tween,
-      exits,
+      animations,
       census,
       signal,
     });
@@ -140,9 +148,10 @@ export function setupImageViewerGestures(
   return {
     cleanup: () => {
       if (!attached) return;
-      const { stage, tween, exits, listeners, releasePointerDrag } = attached;
+      const { stage, tween, animations, listeners, releasePointerDrag } =
+        attached;
       // Before the tween drops, which would strand a slide-in part-way
-      exits.endSlide();
+      animations.endSlide();
       listeners.abort();
       releasePointerDrag?.();
       stage.cancelScheduledPaint();
@@ -153,9 +162,9 @@ export function setupImageViewerGestures(
 
     resetZoom: () => {
       if (!attached || attached.stage.exiting) return;
-      const { stage, tween, exits } = attached;
+      const { stage, tween, animations } = attached;
       // A broken incoming picture retries through here mid-slide, and the retry must swap in with nothing sliding over it
-      exits.dropOutgoingSlide();
+      animations.dropOutgoingSlide();
       // Finished, not dropped: a spring-back caught mid-run would leave the chrome part-faded with nothing to finish it
       tween.finishNow();
       stage.stopCoast();
@@ -164,7 +173,7 @@ export function setupImageViewerGestures(
       stage.panY = 0;
       stage.swipeX = 0;
       stage.dismissY = 0;
-      container.classList.remove('is-dismissing');
+      stage.setDismissing(false);
       // `slideHold` stays: a swipe commit navigating right now resets through here and still needs it, and a running slide-in's finish above has already cleared it
       stage.clampPan();
       stage.paint();
@@ -182,13 +191,7 @@ export function setupImageViewerGestures(
       const { stage, tween } = attached;
       // A zoom animation still running lands first, so the step starts from where it was headed
       tween.finishNow();
-      const before = stage.zoom;
-      stage.zoom = nextKeyZoom(before, direction);
-      // Coming back to 1x drops the pan, as the wheel's does
-      if (stage.zoom <= 1 && before > 1) {
-        stage.panX = 0;
-        stage.panY = 0;
-      }
+      stage.setZoom(nextKeyZoom(stage.zoom, direction));
       stage.schedulePaint();
     },
 

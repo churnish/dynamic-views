@@ -43,8 +43,6 @@ export const VIEWER_BACKDROP_CLASS = 'dynamic-views-viewer-backdrop';
 export const VIEWER_TITLEBAR_CLASS = 'dynamic-views-viewer-titlebar';
 export const VIEWER_TITLEBAR_TEXT_CLASS = 'dynamic-views-viewer-titlebar-text';
 export const VIEWER_CLOSE_CLASS = 'dynamic-views-viewer-close';
-/** The live image only: a running slide's snapshot sits a level deeper, inside its own wrapper, and must never answer for it. */
-export const VIEWER_IMAGE_SELECTOR = `.${VIEWER_MEDIA_CLASS} > img`;
 
 /** The image an embed shows — a card's or its clone's: a multi-image surface's frame on screen, or the embed's only one. A multi-image surface swaps the current/next classes rather than the elements, so DOM order alone can name the hidden one. During a slide that is the frame the step brings in, not the current-role one sliding out: the roles swap only once the slide lands, and an image viewer opened mid-slide opens on the frame the user stepped to. */
 export function currentEmbedImage(el: HTMLElement): HTMLImageElement | null {
@@ -164,32 +162,26 @@ export const VIEWER_FLIP_IDENTITY: ViewerFlipPose = {
 /**
  * Fades the backdrop and titlebar out for a close, each from where it stands: the backdrop from the opacity a drag-down or a fade-in still running left it at, the titlebar from its own, with no animation when a zoom or a dismiss has already hidden it. A deliberate divergence: native pops the backdrop to its full 0.9 opacity and the titlebar to 1 before fading (Obsidian 1.14.2). The close button is left unanimated, as in native.
  *
- * Returns the backdrop's fade, which a close with no image to animate waits on, or null when the clone has no backdrop.
+ * Returns the backdrop's fade, which a close with no image to animate waits on.
  */
 export function fadeOutViewerChrome(
-  cloneEl: HTMLElement,
+  {
+    backdropEl,
+    titlebarEl,
+  }: { backdropEl: HTMLElement; titlebarEl: HTMLElement },
   win: Window
-): Animation | null {
-  const backdropEl = cloneEl.querySelector<HTMLElement>(
-    `.${VIEWER_BACKDROP_CLASS}`
-  );
+): Animation {
   // Computed rather than inline: the two agree after a drag-down, which writes the opacity inline, and only the computed value sees the fade-in of an open still waiting on its picture
-  const backdropFade =
-    backdropEl?.animate(
-      [{ opacity: win.getComputedStyle(backdropEl).opacity }, { opacity: 0 }],
-      VIEWER_ANIM_TIMING
-    ) ?? null;
-  const titlebarEl = cloneEl.querySelector<HTMLElement>(
-    `.${VIEWER_TITLEBAR_CLASS}`
+  const backdropFade = backdropEl.animate(
+    [{ opacity: win.getComputedStyle(backdropEl).opacity }, { opacity: 0 }],
+    VIEWER_ANIM_TIMING
   );
-  if (titlebarEl) {
-    const titlebarOpacity = win.getComputedStyle(titlebarEl).opacity;
-    if (titlebarOpacity !== '0') {
-      titlebarEl.animate(
-        [{ opacity: titlebarOpacity }, { opacity: 0 }],
-        VIEWER_ANIM_TIMING
-      );
-    }
+  const titlebarOpacity = win.getComputedStyle(titlebarEl).opacity;
+  if (titlebarOpacity !== '0') {
+    titlebarEl.animate(
+      [{ opacity: titlebarOpacity }, { opacity: 0 }],
+      VIEWER_ANIM_TIMING
+    );
   }
   return backdropFade;
 }

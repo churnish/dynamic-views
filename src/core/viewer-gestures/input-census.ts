@@ -2,10 +2,22 @@
  * Counts every contact on the clone, whatever makes it and wherever on the clone it lands, so the routes can tell a finger from a pen and a real mouse event from one a touch made.
  */
 
-import { isTouchSynthesizedMouseEvent } from '../hover-and-touch';
+import { TOUCH_SYNTHESIS_WINDOW_MS } from './tuning';
 
 /** lib.dom declares `touchType` only on `TouchInit`, though WebKit sets it on every `Touch`; Chromium leaves it undefined. */
 export type TouchWithType = Touch & { readonly touchType?: TouchType };
+
+/**
+ * Whether a mouse event was synthesized from touch rather than made by a mouse, from the touches still down and the time since the last one lifted, so the image viewer's double-click leaves a double-tap to the touch route that already handled it.
+ *
+ * No `PointerEvent` test: `dblclick` is a plain `MouseEvent` in both Chromium and WebKit (measured), so one would be unreachable.
+ */
+export function isTouchSynthesizedMouseEvent(
+  touchesDown: number,
+  msSinceTouchEnd: number
+): boolean {
+  return touchesDown > 0 || msSinceTouchEnd < TOUCH_SYNTHESIS_WINDOW_MS;
+}
 
 export interface InputCensus {
   /** Whether a mouse event now came from a touch of any type, Pencil included: one still down, or one lifted moments ago. */

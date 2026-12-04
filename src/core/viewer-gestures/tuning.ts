@@ -38,6 +38,9 @@ export const TAP_ZOOM = {
   durationMs: 250,
 } as const;
 
+/** measured: a mouse event counts as one a touch made while a touch is down and for this long after the last lifts; on Android, native ignores a `dblclick` 381ms after a tap's `touchend` and zooms on one 422ms after. */
+export const TOUCH_SYNTHESIS_WINDOW_MS = 400;
+
 /** measured: a one-finger drag swipes past 20px with over 2.5 times as much travel across as down, and dismisses past 20px down with over 1.5 times as much down as across; zoomed, it swipes only once the pan is within 10px of its bound. */
 export const ONE_FINGER = {
   armTravelPx: 20,

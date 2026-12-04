@@ -76,21 +76,6 @@ export function canPointerSwipe(e: PointerEvent, mobile: boolean): boolean {
   return isTouchPointer(e);
 }
 
-/** How long after the last touch lifts a mouse event still counts as synthesized from it. Measured on the native image viewer on Android: a `dblclick` 381ms after a tap's `touchend` is ignored, one 422ms after zooms. */
-const TOUCH_SYNTHESIS_WINDOW_MS = 400;
-
-/**
- * Whether a mouse event was synthesized from touch rather than made by a mouse, from the touches still down and the time since the last one lifted, so the image viewer's double-click leaves a double-tap to the touch path that already handled it.
- *
- * No `PointerEvent` test: `dblclick` is a plain `MouseEvent` in both Chromium and WebKit (measured), so one would be unreachable.
- */
-export function isTouchSynthesizedMouseEvent(
-  touchesDown: number,
-  msSinceTouchEnd: number
-): boolean {
-  return touchesDown > 0 || msSinceTouchEnd < TOUCH_SYNTHESIS_WINDOW_MS;
-}
-
 /** The independent interactions that can hold a card in its `.interact` state. */
 export type InteractSource = 'hover' | 'press' | 'reveal';
 

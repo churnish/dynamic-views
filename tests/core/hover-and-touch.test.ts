@@ -10,7 +10,6 @@ import {
   endCardHover,
   isHoverPointer,
   isTouchPointer,
-  isTouchSynthesizedMouseEvent,
   setInteractSource,
   setupCardHoverIntent,
   setupHoverIntent,
@@ -466,20 +465,6 @@ describe('isTouchPointer', () => {
     expect(
       isTouchPointer(new PointerEvent('pointerdown', { pointerType: 'mouse' }))
     ).toBe(false);
-  });
-});
-
-describe('isTouchSynthesizedMouseEvent', () => {
-  it('a touch still down counts as synthesized', () => {
-    expect(isTouchSynthesizedMouseEvent(1, Infinity)).toBe(true);
-  });
-
-  it('a touch that ended 399ms ago still counts as synthesized', () => {
-    expect(isTouchSynthesizedMouseEvent(0, 399)).toBe(true);
-  });
-
-  it('a touch that ended 400ms ago no longer counts as synthesized', () => {
-    expect(isTouchSynthesizedMouseEvent(0, 400)).toBe(false);
   });
 });
 

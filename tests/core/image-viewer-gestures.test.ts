@@ -128,14 +128,14 @@ function createGestures(
   onDismiss?: () => void,
   onSwipeNavigate?: (direction: 1 | -1) => boolean
 ): ViewerGestureControls {
-  return setupImageViewerGestures(
-    viewer.imgEl,
-    viewer.container,
-    viewer.mediaEl,
-    { backdropEl: viewer.backdropEl, closeEl: viewer.closeEl },
+  return setupImageViewerGestures({
+    imgEl: viewer.imgEl,
+    container: viewer.container,
+    mediaEl: viewer.mediaEl,
+    chrome: { backdropEl: viewer.backdropEl, closeEl: viewer.closeEl },
     onDismiss,
-    onSwipeNavigate
-  );
+    onSwipeNavigate,
+  });
 }
 
 /** Builds and attaches gestures in one step — `ensureGestures()` is the only attachment path, so nothing runs without it. */
@@ -157,7 +157,7 @@ function buildRoomyViewer(): Viewer {
   );
 }
 
-/** A 2000×1600 image in a 1000×800 media box, so the pan has room even at 1x and only a deliberate drop, never the clamp, can bring it back to 0. */
+/** A 2000×1600 image in a 1000×800 media box, past the 100% cap the CSS sets, so its pan has room even at 1x should anything measure it there. */
 function buildOversizedViewer(): Viewer {
   return buildViewer(
     { width: 2000, height: 1600 },
@@ -807,6 +807,44 @@ describe('touch routing', () => {
     ).toBeNull();
   });
 
+  // At (150, 500) a press left at the window's corner reads as a drag down, at (300, 60) as a swipe
+  it.each([
+    ['drag-down', 150, 500],
+    ['swipe', 300, 60],
+  ])(
+    'follows no finger already down when the gestures attach, which would %s from the corner',
+    (_label, x, y) => {
+      const viewer = buildViewer();
+      const onDismiss = vi.fn();
+      const onSwipeNavigate = vi.fn(() => true);
+      const controls = createGestures(viewer, onDismiss, onSwipeNavigate);
+      sendTouch(viewer, 'touchstart', [touch(1, x, y)], [touch(1, x, y)], 0);
+      controls.ensureGestures();
+
+      sendTouch(
+        viewer,
+        'touchmove',
+        [touch(1, x + 2, y + 3)],
+        [touch(1, x + 2, y + 3)],
+        100
+      );
+      sendTouch(
+        viewer,
+        'touchmove',
+        [touch(1, x + 3, y + 5)],
+        [touch(1, x + 3, y + 5)],
+        116
+      );
+      sendTouch(viewer, 'touchend', [], [touch(1, x + 3, y + 5)], 130);
+      runFramesToEnd();
+
+      expect(viewer.imgEl.style.transform).toBe('');
+      expect(controls.getCloseState()).toEqual({ zoom: 1, exiting: false });
+      expect(onDismiss).not.toHaveBeenCalled();
+      expect(onSwipeNavigate).not.toHaveBeenCalled();
+    }
+  );
+
   it('ignores touches Chromium marks as belonging to a pen', () => {
     const viewer = buildViewer();
     setupGestures(
@@ -911,7 +949,7 @@ describe('pointer drag pan', () => {
     expect(grabbingOnCalls).toHaveLength(1);
   });
 
-  // The oversized image has pan room at 1x too, so a drag let through there would show
+  // A drag let through would show as `is-grabbing`, and zoomed in as a pan too
   it.each([
     ['a touch pointer', { pointerType: 'touch' }, true],
     ['a non-primary pointer', { isPrimary: false }, true],
@@ -2152,6 +2190,176 @@ describe('pinch anchoring', () => {
 
     expect(viewer.imgEl.style.transform).toBe('translate(40px, 0px) scale(1)');
   });
+
+  // Timed from the first finger's landing, the survivor's 25px in 280ms would sample the 300px between the two fingers over 400ms: past 0.4px/ms once halved, a fling
+  it.each([
+    ['a swipe', [0, 200], [300, 200], [325, 200]],
+    ['a drag-down', [200, 100], [200, 400], [200, 425]],
+  ] as const)(
+    'times %s by the finger a pinch leaves behind from where it rests, so a slow one springs back',
+    (_label, [firstX, firstY], [restX, restY], [releaseX, releaseY]) => {
+      const viewer = buildViewer();
+      const onDismiss = vi.fn();
+      const onSwipeNavigate = vi.fn(() => true);
+      const controls = setupGestures(viewer, onDismiss, onSwipeNavigate);
+
+      sendTouch(
+        viewer,
+        'touchstart',
+        [touch(1, firstX, firstY)],
+        [touch(1, firstX, firstY)],
+        0
+      );
+      sendTouch(
+        viewer,
+        'touchstart',
+        [touch(1, firstX, firstY), touch(2, restX, restY)],
+        [touch(2, restX, restY)],
+        50
+      );
+      sendTouch(
+        viewer,
+        'touchend',
+        [touch(2, restX, restY)],
+        [touch(1, firstX, firstY)],
+        120
+      );
+      sendTouch(
+        viewer,
+        'touchmove',
+        [touch(2, releaseX, releaseY)],
+        [touch(2, releaseX, releaseY)],
+        400
+      );
+      sendTouch(viewer, 'touchend', [], [touch(2, releaseX, releaseY)], 410);
+      runFramesToEnd();
+
+      expect(onSwipeNavigate).not.toHaveBeenCalled();
+      expect(controls.getCloseState()).toEqual({ zoom: 1, exiting: false });
+      expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    }
+  );
+
+  it('re-anchors on the finger three fingers landing at once leave behind', () => {
+    const viewer = buildViewer();
+    setupGestures(viewer);
+    const left = touch(1, 100, 100);
+    const right = touch(2, 300, 100);
+    const lower = touch(3, 200, 300);
+
+    sendTouch(
+      viewer,
+      'touchstart',
+      [left, right, lower],
+      [left, right, lower],
+      1000
+    );
+    sendTouch(viewer, 'touchend', [lower], [left, right], 1010);
+    // 15px below where it rests: against a press never taken, its whole position reads as travel, far enough to arm a dismiss
+    sendTouch(
+      viewer,
+      'touchmove',
+      [touch(3, 200, 315)],
+      [touch(3, 200, 315)],
+      1020
+    );
+
+    expect(viewer.container.classList.contains('is-dismissing')).toBe(false);
+    expect(viewer.imgEl.style.transform).toBe('');
+  });
+
+  it('pans a zoomed image on from where the finger rests once two fingers that landed together lift', () => {
+    const viewer = buildRoomyViewer();
+    setupGestures(viewer);
+    zoomTo2x(viewer);
+
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 500, 400)],
+      [touch(1, 500, 400)],
+      1000
+    );
+    sendTouch(
+      viewer,
+      'touchmove',
+      [touch(1, 530, 400)],
+      [touch(1, 530, 400)],
+      1010
+    );
+    raf.flush(0);
+    const before = readPose(viewer).x;
+    const others = [touch(2, 300, 600), touch(3, 700, 600)];
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 530, 400), ...others],
+      others,
+      1020
+    );
+    // Three fingers down freeze the pan, so this 70px travel moves nothing
+    sendTouch(
+      viewer,
+      'touchmove',
+      [touch(1, 600, 400), ...others],
+      [touch(1, 600, 400)],
+      1030
+    );
+    sendTouch(viewer, 'touchend', [touch(1, 600, 400)], others, 1040);
+    sendTouch(
+      viewer,
+      'touchmove',
+      [touch(1, 610, 400)],
+      [touch(1, 610, 400)],
+      1050
+    );
+    raf.flush(0);
+
+    // The 10px moved since the lift, not the 70px travelled while three were down
+    expect(readPose(viewer).x - before).toBe(10);
+  });
+
+  it('re-anchors on the finger a pinch-to-close spring-back leaves behind', () => {
+    const viewer = buildViewer();
+    setupGestures(viewer);
+
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 150, 50)],
+      [touch(1, 150, 50)],
+      1000
+    );
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 150, 50), touch(2, 250, 50)],
+      [touch(2, 250, 50)],
+      1010
+    );
+    // 90px apart against 100: a pinch-to-close released at 0.9, which springs back
+    const pinched = [touch(1, 155, 50), touch(2, 245, 50)];
+    sendTouch(viewer, 'touchmove', pinched, pinched, 1020);
+    sendTouch(
+      viewer,
+      'touchend',
+      [touch(2, 245, 50)],
+      [touch(1, 155, 50)],
+      1030
+    );
+    runFramesToEnd();
+    // 5px across and 24px down from where the survivor rests, 100px across from where the first finger landed: a swipe against the stale anchor, a dismiss against the fresh one
+    sendTouch(
+      viewer,
+      'touchmove',
+      [touch(2, 250, 74)],
+      [touch(2, 250, 74)],
+      2000
+    );
+
+    expect(viewer.container.classList.contains('is-dismissing')).toBe(true);
+    expect(viewer.imgEl.style.transform).toBe('translate(0px, 24px) scale(1)');
+  });
 });
 
 describe('momentum', () => {
@@ -2659,7 +2867,7 @@ describe('settling a running animation', () => {
 
   it.each([
     [
-      'a plain wheel',
+      'a plain wheel, the zoom being headed past 1x',
       (viewer: Viewer) => {
         sendWheel(viewer, { deltaY: 10, clientX: 500, clientY: 400 });
       },
@@ -2697,6 +2905,80 @@ describe('settling a running animation', () => {
       expect(controls.getCloseState().zoom).toBe(2.5);
     }
   );
+
+  /** A double-click zoom back from 2.5x on a roomy image, run 100ms of its 250, so the image sits part-way to 1x. */
+  function startZoomOut(viewer: Viewer): ViewerGestureControls {
+    const controls = startZoomAnimation(viewer);
+    raf.flush(250);
+    sendDoubleClick(viewer.imgEl, 700, 500);
+    raf.flush(1000);
+    raf.flush(1100);
+    return controls;
+  }
+
+  // measured: native leaves a plain wheel over a zoom-out to the page, uncanceled, and its animation runs on
+  it.each([
+    ['a double-click zoom-out', startZoomOut],
+    [
+      'a pinch-to-close spring-back',
+      (viewer: Viewer) => {
+        const controls = setupGestures(viewer);
+        sendTouch(
+          viewer,
+          'touchstart',
+          [touch(1, 450, 400)],
+          [touch(1, 450, 400)],
+          1000
+        );
+        sendTouch(
+          viewer,
+          'touchstart',
+          [touch(1, 450, 400), touch(2, 550, 400)],
+          [touch(2, 550, 400)],
+          1010
+        );
+        const pinched = [touch(1, 455, 400), touch(2, 545, 400)];
+        sendTouch(viewer, 'touchmove', pinched, pinched, 1020);
+        sendTouch(viewer, 'touchend', [], pinched, 1030);
+        raf.flush(1000);
+        raf.flush(1100);
+        return controls;
+      },
+    ],
+  ])(
+    'leaves a plain wheel alone over %s, which runs on to 1x',
+    (_label, startAnimation) => {
+      const viewer = buildRoomyViewer();
+      const controls = startAnimation(viewer);
+      const partWay = viewer.imgEl.style.transform;
+      const zoomPartWay = controls.getCloseState().zoom;
+      expect(zoomPartWay).not.toBe(1);
+
+      const e = sendWheel(viewer, { deltaY: 10, clientX: 500, clientY: 400 });
+
+      expect(e.defaultPrevented).toBe(false);
+      expect(viewer.imgEl.style.transform).toBe(partWay);
+      expect(controls.getCloseState().zoom).toBe(zoomPartWay);
+      expect(raf.pending()).toBe(1);
+      runFramesToEnd();
+      expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    }
+  );
+
+  it('lands a running zoom-out before a Ctrl wheel, so the wheel zooms from 1x', () => {
+    const viewer = buildRoomyViewer();
+    const controls = startZoomOut(viewer);
+
+    const e = sendWheel(viewer, {
+      ctrlKey: true,
+      deltaY: -150,
+      clientX: 500,
+      clientY: 400,
+    });
+
+    expect(e.defaultPrevented).toBe(true);
+    expect(controls.getCloseState().zoom).toBe(2);
+  });
 
   it('lands a running zoom before a key step reads it, so the step starts from 2.5x', () => {
     const viewer = buildRoomyViewer();

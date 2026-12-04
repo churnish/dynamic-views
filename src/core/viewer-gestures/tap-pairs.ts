@@ -16,8 +16,6 @@ export interface TapRelease {
 export interface TapPairDetector {
   /** Takes a tap; true when it completes a pair. */
   release(tap: TapRelease): boolean;
-  /** Drops the tap waiting for a partner. */
-  forget(): void;
 }
 
 export function createTapPairDetector(): TapPairDetector {
@@ -49,6 +47,5 @@ export function createTapPairDetector(): TapPairDetector {
       lastY = y;
       return false;
     },
-    forget,
   };
 }

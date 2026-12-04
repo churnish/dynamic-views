@@ -29,6 +29,37 @@ export function blendVelocity(
     : previous;
 }
 
+/** One axis of a drag's speed, sampled move by move. */
+export interface SpeedSampler {
+  /** The moving average. The coast decays it in place and a stop zeroes it, so it is writable. */
+  speed: number;
+  /** Measures the next sample from `position` at `time`, at rest. */
+  reset(position: number, time: number): void;
+  /** Takes the move to `position` at `time` into the average, and returns its distance. */
+  sample(position: number, time: number): number;
+}
+
+export function createSpeedSampler(): SpeedSampler {
+  let lastPosition = 0;
+  let sampledAt = 0;
+  const sampler: SpeedSampler = {
+    speed: 0,
+    reset(position, time) {
+      sampler.speed = 0;
+      lastPosition = position;
+      sampledAt = time;
+    },
+    sample(position, time) {
+      const distance = position - lastPosition;
+      sampler.speed = blendVelocity(sampler.speed, distance, time - sampledAt);
+      lastPosition = position;
+      sampledAt = time;
+      return distance;
+    },
+  };
+  return sampler;
+}
+
 /** One coast frame on one axis. measured: native moves by the speed first and decays it after; the reverse order rests about 5% short. */
 export function coastFrame(axis: CoastAxis, elapsedMs: number): CoastAxis {
   return {

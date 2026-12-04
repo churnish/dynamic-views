@@ -1,9 +1,9 @@
 /**
- * Image viewer lifecycle across the module-scope registries every view shares: two views' image viewers side by side, the bulk entry points `closeAllViewers` and `hasOpenViewer`, a second close on a closing clone, a view torn down mid-close, a held Space, a setup that fails after the frame claim or after its keys are pushed, and the YouTube upgrade's guards against a probe that answers late.
+ * Image viewer lifecycle across the module-scope registries every view shares: two views' image viewers side by side, the bulk entry points `closeAllViewers` and `hasOpenViewer`, a second close on a closing clone, a view torn down mid-close, a held Space, a setup that fails after the frame claim or after its keys are pushed, the YouTube upgrade's guards against a probe that answers late and its own gesture attach, the clone's input bindings, a second open pre-empting the first, the focus a close hands back, and the release of a closed clone's downloads.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { PopoverSuggest, type App } from 'obsidian';
+import { Platform, PopoverSuggest, type App } from 'obsidian';
 
 vi.mock('../../src/core/multi-image/preload', async (importOriginal) => ({
   ...(await importOriginal<
@@ -26,6 +26,7 @@ import {
   setViewerImageSet,
   setViewerScrubHandle,
 } from '../../src/core/image-viewer';
+import type { ViewerGestureControls } from '../../src/core/image-viewer-gestures';
 import { VIEWER_ANIM_FALLBACK_MS } from '../../src/core/image-viewer-pose';
 import {
   createViewerHost,
@@ -37,6 +38,7 @@ import {
   type YouTubeThumbnailResult,
 } from '../../src/core/youtube-preview';
 import { deferred } from '../helpers/preload-fixtures';
+import { installFakeRaf } from '../helpers/frame-queue';
 import {
   flushMicrotasks,
   mainWindowPreloadState,
@@ -77,6 +79,69 @@ function open(embed: HTMLElement, view: ViewerHost = firstView): void {
 const pressEscape = (): void => {
   lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'Escape' }));
 };
+
+/** The gesture controls of the image viewer open on `embed`, kept so a test can still probe them once the close has deregistered the session. */
+const gesturesOf = (embed: HTMLElement): ViewerGestureControls =>
+  firstView.sessions.get(embed)!.gestures!;
+
+/** Whether `controls` are attached, probed through the key zoom — a no-op until they are — and put back to 1x after. */
+function gesturesAttached(controls: ViewerGestureControls): boolean {
+  controls.zoomByStep(1);
+  const attached = controls.getCloseState().zoom > 1;
+  controls.resetZoom();
+  return attached;
+}
+
+/** A touch Event with `fingersDown` fingers left on the screen, since jsdom has no Touch or TouchEvent constructor. */
+function touchEvent(type: string, fingersDown: number): Event {
+  const e = new Event(type, { bubbles: true, cancelable: true });
+  const touches = Array.from({ length: fingersDown }, (_, identifier) => ({
+    identifier,
+    clientX: 100 + identifier * 50,
+    clientY: 100,
+  }));
+  Object.defineProperty(e, 'touches', { value: touches });
+  Object.defineProperty(e, 'changedTouches', {
+    value: [{ identifier: fingersDown, clientX: 100, clientY: 100 }],
+  });
+  return e;
+}
+
+/** Runs `body` with `Platform.isMobile` set, as in Obsidian's mobile app, and puts it back after. */
+function asMobileApp(body: () => void): void {
+  const wasMobile = Platform.isMobile;
+  Platform.isMobile = true;
+  try {
+    body();
+  } finally {
+    Platform.isMobile = wasMobile;
+  }
+}
+
+/** Answers `complete` and the natural size for the sources in `loaded` only, read against each image's own `src` attribute, so a test can let exactly one source arrive. */
+function stubLoadedSources(loaded: Set<string>): void {
+  const isLoaded = (img: HTMLImageElement): boolean =>
+    loaded.has(img.getAttribute('src') ?? '');
+  vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockImplementation(
+    function (this: HTMLImageElement) {
+      return isLoaded(this);
+    }
+  );
+  vi.spyOn(
+    HTMLImageElement.prototype,
+    'naturalWidth',
+    'get'
+  ).mockImplementation(function (this: HTMLImageElement) {
+    return isLoaded(this) ? 480 : 0;
+  });
+  vi.spyOn(
+    HTMLImageElement.prototype,
+    'naturalHeight',
+    'get'
+  ).mockImplementation(function (this: HTMLImageElement) {
+    return isLoaded(this) ? 360 : 0;
+  });
+}
 
 describe('image viewers open in two views', () => {
   let secondView: ViewerHost;
@@ -175,41 +240,77 @@ describe('hasOpenViewer', () => {
   });
 });
 
-describe('a second close on a closing clone', () => {
-  /** `.card > .card-thumbnail.multi-image > .dynamic-views-image-embed > img` — a close restores its scrub surface with one call into the scrub handle registered for it, so counting them counts the restores. */
-  function buildScrubCard(): { scrub: HTMLElement; embed: HTMLElement } {
-    const card = document.createElement('div');
-    card.className = 'card';
-    const scrub = document.createElement('div');
-    scrub.className = 'card-thumbnail multi-image';
-    const embed = document.createElement('div');
-    embed.className = 'dynamic-views-image-embed';
-    const img = document.createElement('img');
-    img.setAttribute('src', 'app://local/scrub.png');
-    embed.appendChild(img);
-    scrub.appendChild(embed);
-    card.appendChild(scrub);
-    document.body.appendChild(card);
-    stubRect(card, CARD_RECT);
-    stubRect(scrub, { left: 0, top: 0, right: 100, bottom: 100 });
-    return { scrub, embed };
-  }
+/** `.card > .card-thumbnail.multi-image > .dynamic-views-image-embed > img` — a close restores its scrub surface with one call into the scrub handle registered for it, so counting them counts the restores. */
+function buildScrubCard(): {
+  card: HTMLElement;
+  scrub: HTMLElement;
+  embed: HTMLElement;
+} {
+  const card = document.createElement('div');
+  card.className = 'card';
+  const scrub = document.createElement('div');
+  scrub.className = 'card-thumbnail multi-image';
+  const embed = document.createElement('div');
+  embed.className = 'dynamic-views-image-embed';
+  const img = document.createElement('img');
+  img.setAttribute('src', 'app://local/scrub.png');
+  embed.appendChild(img);
+  scrub.appendChild(embed);
+  card.appendChild(scrub);
+  document.body.appendChild(card);
+  stubRect(card, CARD_RECT);
+  stubRect(scrub, { left: 0, top: 0, right: 100, bottom: 100 });
+  return { card, scrub, embed };
+}
 
-  describe("Native interface's overlay classes", () => {
-    // Native interface hides its buttons only over a `.lightbox` without `is-closing`, and fades them back once it gains it
-    it('marks the clone a lightbox while open and closing from the first frame of its close', () => {
-      const { embed } = buildScrubCard();
-      open(embed);
-      const clone = firstView.sessions.get(embed)!.clone;
-      expect(clone.classList.contains('lightbox')).toBe(true);
-      expect(clone.classList.contains('is-closing')).toBe(false);
+/** A card on YouTube thumbnails, the shape a multi-image cover over video links leaves — each rung-sized, as a card fetches them. `videos` names the video behind each frame, `${tag}1` to `${tag}3` by default. */
+function buildYouTubeCard(
+  tag: string,
+  videos = [1, 2, 3].map((n) => `${tag}${n}`)
+): {
+  embed: HTMLElement;
+  urls: string[];
+} {
+  const card = document.createElement('div');
+  card.className = 'card';
+  const embed = document.createElement('div');
+  embed.className = 'dynamic-views-image-embed';
+  const img = document.createElement('img');
+  const urls = videos.map(
+    (video) => `https://i.ytimg.com/vi_webp/${video}/mqdefault.webp`
+  );
+  img.setAttribute('src', urls[0]);
+  embed.appendChild(img);
+  card.appendChild(embed);
+  document.body.appendChild(card);
+  stubRect(card, CARD_RECT);
+  setViewerImageSet(
+    embed,
+    mainWindowPreloadState(urls, new AbortController().signal)
+  );
+  return { embed, urls };
+}
 
-      pressEscape();
-      expect(clone.isConnected).toBe(true);
-      expect(clone.classList.contains('is-closing')).toBe(true);
-    });
+/** The live image of the image viewer open on `embed`. */
+const imageOf = (embed: HTMLElement): HTMLImageElement =>
+  firstView.sessions.get(embed)!.clone.querySelector('img')!;
+
+describe("Native interface's overlay classes", () => {
+  // Native interface hides its buttons only over a `.lightbox` without `is-closing`, and fades them back once it gains it
+  it('marks the clone a lightbox while open and closing from the first frame of its close', () => {
+    const { embed } = buildScrubCard();
+    open(embed);
+    const clone = firstView.sessions.get(embed)!.clone;
+    expect(clone.classList.contains('lightbox')).toBe(true);
+    expect(clone.classList.contains('is-closing')).toBe(false);
+
+    pressEscape();
+    expect(clone.isConnected).toBe(true);
+    expect(clone.classList.contains('is-closing')).toBe(true);
   });
+});
 
+describe('a second close on a closing clone', () => {
   it('cancels the running close and tears down at once, restoring the source only once', () => {
     const { embed } = buildScrubCard();
     const restores: string[] = [];
@@ -337,34 +438,6 @@ describe('a setup that fails after its keys are pushed', () => {
 });
 
 describe('the YouTube full-resolution upgrade', () => {
-  /** A card on YouTube thumbnails, the shape a multi-image cover over video links leaves — each rung-sized, as a card fetches them. `videos` names the video behind each frame, `${tag}1` to `${tag}3` by default. */
-  function buildYouTubeCard(
-    tag: string,
-    videos = [1, 2, 3].map((n) => `${tag}${n}`)
-  ): {
-    embed: HTMLElement;
-    urls: string[];
-  } {
-    const card = document.createElement('div');
-    card.className = 'card';
-    const embed = document.createElement('div');
-    embed.className = 'dynamic-views-image-embed';
-    const img = document.createElement('img');
-    const urls = videos.map(
-      (video) => `https://i.ytimg.com/vi_webp/${video}/mqdefault.webp`
-    );
-    img.setAttribute('src', urls[0]);
-    embed.appendChild(img);
-    card.appendChild(embed);
-    document.body.appendChild(card);
-    stubRect(card, CARD_RECT);
-    setViewerImageSet(
-      embed,
-      mainWindowPreloadState(urls, new AbortController().signal)
-    );
-    return { embed, urls };
-  }
-
   /** Hands the next YouTube probe the image viewer makes an answer the test resolves itself. */
   function nextProbe(): (url: string) => Promise<void> {
     const { promise, resolve } = deferred<YouTubeThumbnailResult>();
@@ -374,9 +447,6 @@ describe('the YouTube full-resolution upgrade', () => {
       await flushMicrotasks();
     };
   }
-
-  const imageOf = (embed: HTMLElement): HTMLImageElement =>
-    firstView.sessions.get(embed)!.clone.querySelector('img')!;
 
   const stepBy = (direction: 'ArrowRight' | 'ArrowLeft'): void => {
     lastScopeHandler(app)(new KeyboardEvent('keydown', { key: direction }));
@@ -504,5 +574,304 @@ describe('the YouTube full-resolution upgrade', () => {
     expect(imageOf(embed).src).toBe(
       'https://i.ytimg.com/vi_webp/ytsuperseded1/maxresdefault.webp'
     );
+  });
+
+  describe('on an open whose picture is complete', () => {
+    let raf: ReturnType<typeof installFakeRaf>;
+
+    beforeEach(() => {
+      raf = installFakeRaf();
+    });
+
+    afterEach(() => {
+      raf.restore();
+    });
+
+    /** Opens on a YouTube card whose card rung has arrived, with the probe's answer, the full-resolution rung, swapped in before the open's first frame — a reopen, whose answer is memoized. */
+    async function openWithSwapBeforeFirstFrame(tag: string): Promise<{
+      embed: HTMLElement;
+      img: HTMLImageElement;
+      fullUrl: string;
+      loaded: Set<string>;
+    }> {
+      const answerOpen = nextProbe();
+      const { embed, urls } = buildYouTubeCard(tag);
+      const fullUrl = `https://i.ytimg.com/vi_webp/${tag}1/maxresdefault.webp`;
+      const loaded = new Set([urls[0]]);
+      stubLoadedSources(loaded);
+      open(embed);
+      await answerOpen(fullUrl);
+      return { embed, img: imageOf(embed), fullUrl, loaded };
+    }
+
+    // The full resolution in the HTTP cache but not in memory leaves the swapped picture incomplete across the open's one attach call, and on the opened frame nothing else asks again
+    it("attaches the gestures on the swapped picture's load when the open's own attach found it incomplete", async () => {
+      const { embed, img, fullUrl, loaded } =
+        await openWithSwapBeforeFirstFrame('ytattach');
+      const controls = gesturesOf(embed);
+
+      // The card image has no size here, so the open reveals without animating and makes its one attach at once
+      raf.flush();
+      expect(img.classList.contains('dynamic-views-viewer-measuring')).toBe(
+        false
+      );
+      expect(gesturesAttached(controls)).toBe(false);
+
+      loaded.add(fullUrl);
+      img.dispatchEvent(new Event('load'));
+
+      expect(gesturesAttached(controls)).toBe(true);
+    });
+
+    // Gestures attached mid-open would write transforms the open's animation swallows; the open attaches them itself once it ends
+    it('leaves the attach to an open still running when the swapped picture loads first', async () => {
+      const { embed, img, fullUrl, loaded } =
+        await openWithSwapBeforeFirstFrame('ytmidopen');
+      const controls = gesturesOf(embed);
+
+      loaded.add(fullUrl);
+      img.dispatchEvent(new Event('load'));
+      expect(gesturesAttached(controls)).toBe(false);
+
+      raf.flush();
+      expect(gesturesAttached(controls)).toBe(true);
+    });
+
+    it('drops the hook with the close, so a load after it attaches nothing to the removed clone', async () => {
+      const { embed, img, fullUrl, loaded } =
+        await openWithSwapBeforeFirstFrame('ytclosed');
+      const controls = gesturesOf(embed);
+      raf.flush();
+
+      // Nothing to land on, so the close tears down at once
+      pressEscape();
+      expect(img.isConnected).toBe(false);
+      loaded.add(fullUrl);
+      img.dispatchEvent(new Event('load'));
+
+      expect(gesturesAttached(controls)).toBe(false);
+    });
+  });
+});
+
+describe("the clone's input bindings", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function openOn(tag: string): {
+    clone: HTMLElement;
+    img: HTMLImageElement;
+    media: HTMLElement;
+  } {
+    const { embed } = buildCard(tag);
+    open(embed);
+    const clone = firstView.sessions.get(embed)!.clone;
+    return {
+      clone,
+      img: clone.querySelector('img')!,
+      media: clone.querySelector<HTMLElement>('.dynamic-views-viewer-media')!,
+    };
+  }
+
+  const click = (target: Element): void => {
+    target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  };
+
+  it('a click on the media box closes', () => {
+    const { clone, media } = openOn('input-media');
+
+    click(media);
+
+    expect(clone.dataset.closing).toBe('1');
+  });
+
+  // As native: only its media box closes, never the image, and the safe-area padding around the box does nothing
+  it("a click on the image or in the clone's safe-area padding does not", () => {
+    const { clone, img } = openOn('input-image');
+
+    click(img);
+    click(clone);
+
+    expect(clone.dataset.closing).toBeUndefined();
+  });
+
+  // A system-canceled gesture (a palm, an edge back gesture) ends in touchcancel, and the guard must release on it as on touchend
+  it.each(['touchend', 'touchcancel'])(
+    'a multi-touch gesture ended by %s ignores the click its release synthesizes, and only that one',
+    (endType) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { clone, media } = openOn(`input-guard-${endType}`);
+
+      media.dispatchEvent(touchEvent('touchstart', 1));
+      media.dispatchEvent(touchEvent('touchstart', 2));
+      media.dispatchEvent(touchEvent(endType, 0));
+      click(media);
+      expect(clone.dataset.closing).toBeUndefined();
+
+      vi.runOnlyPendingTimers();
+      click(media);
+
+      expect(clone.dataset.closing).toBe('1');
+    }
+  );
+
+  it("cancels the image's context menu and keeps it from the document", () => {
+    const { img } = openOn('input-menu');
+    const documentMenu = vi.fn();
+    document.addEventListener('contextmenu', documentMenu);
+    const e = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+    });
+
+    img.dispatchEvent(e);
+    document.removeEventListener('contextmenu', documentMenu);
+
+    expect(e.defaultPrevented).toBe(true);
+    expect(documentMenu).not.toHaveBeenCalled();
+  });
+
+  // Hidden from the document's long-press recognizer, whose synthesized context menu would buzz the phone
+  it('keeps a touch on the clone from the document in the mobile app', () => {
+    asMobileApp(() => {
+      const { media } = openOn('input-mobile-touch');
+      const documentTouch = vi.fn();
+      document.addEventListener('touchstart', documentTouch);
+
+      media.dispatchEvent(touchEvent('touchstart', 1));
+      document.removeEventListener('touchstart', documentTouch);
+
+      expect(documentTouch).not.toHaveBeenCalled();
+    });
+  });
+
+  // A live binding would tear the closing clone down at once, as a second close does, or still cancel the menu
+  it('are all gone from the first stage of a close', () => {
+    const { clone, img, media } = openOn('input-removed');
+    // jsdom loads no picture, so this close fades the chrome out over the picture it waits on
+    pressEscape();
+
+    click(media);
+    clone.querySelector<HTMLElement>('.dynamic-views-viewer-close')!.click();
+    const e = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+    });
+    img.dispatchEvent(e);
+
+    expect(clone.isConnected).toBe(true);
+    expect(e.defaultPrevented).toBe(false);
+  });
+});
+
+describe('a second open on the same view', () => {
+  // The pointer is on the new card, and the new image viewer takes focus itself
+  it('closes the first with no hover, scrub or focus handed back, and the new one takes focus', () => {
+    const first = buildScrubCard();
+    const scrubCalls: string[] = [];
+    setViewerScrubHandle(first.embed, {
+      resumeAt: () => scrubCalls.push('resumeAt'),
+      reset: () => scrubCalls.push('reset'),
+    });
+    // Cards carry a roving tabindex in the views
+    first.card.tabIndex = -1;
+    const focusFirstCard = vi.spyOn(first.card, 'focus');
+    const second = buildCard('preempt-second');
+    open(first.embed);
+    const firstClone = firstView.sessions.get(first.embed)!.clone;
+
+    open(second.embed);
+
+    expect(firstClone.isConnected).toBe(false);
+    expect(firstView.sessions.has(first.embed)).toBe(false);
+    expect(scrubCalls).toEqual([]);
+    // The click's mouse press seeded a cursor over the first card, so a restore that ran would claim hover
+    expect(first.card.classList.contains('interact-hover')).toBe(false);
+    expect(focusFirstCard).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(
+      firstView.sessions.get(second.embed)!.clone
+    );
+  });
+});
+
+describe('the focus a close hands back', () => {
+  /** Opens on a focusable card, checks the clone took focus, closes with Escape and runs the close to its teardown. */
+  function closeFromFocusedClone(tag: string): HTMLElement {
+    const { card, embed } = buildCard(tag);
+    // Cards carry a roving tabindex in the views
+    card.tabIndex = -1;
+    open(embed);
+    expect(document.activeElement).toBe(firstView.sessions.get(embed)!.clone);
+    pressEscape();
+    completeRecordedAnimations(animateCalls);
+    return card;
+  }
+
+  it('returns to the source card on the desktop', () => {
+    const card = closeFromFocusedClone('focus-desktop');
+
+    expect(document.activeElement).toBe(card);
+  });
+
+  // Native hands focus back only where a physical keyboard is, which the desktop alone guarantees
+  it('stays off the card in the mobile app', () => {
+    asMobileApp(() => {
+      const card = closeFromFocusedClone('focus-mobile');
+
+      expect(document.activeElement).not.toBe(card);
+    });
+  });
+});
+
+describe('the clone', () => {
+  // The press stamps `mobile-tap` on the embed and clears it from that element alone, so a clone taken mid-press would keep it for good
+  it('drops the mobile-tap class a press left on the embed', () => {
+    const { embed } = buildCard('clone-mobile-tap');
+    embed.classList.add('mobile-tap');
+
+    open(embed);
+
+    const clone = firstView.sessions.get(embed)!.clone;
+    expect(clone.classList.contains('mobile-tap')).toBe(false);
+    expect(embed.classList.contains('mobile-tap')).toBe(true);
+  });
+});
+
+describe("a closed image viewer's downloads", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // A removed img keeps downloading to completion, and the clone can hold a download no card does
+  it("strips the clone's picture once a reopen has had time to join its download", () => {
+    const { embed } = buildCard('release-strip');
+    open(embed);
+    const img = imageOf(embed);
+
+    // jsdom loads no picture, so this close fades the chrome out over the picture it waits on
+    pressEscape();
+    completeRecordedAnimations(animateCalls);
+
+    expect(img.isConnected).toBe(false);
+    expect(img.hasAttribute('src')).toBe(true);
+    vi.runOnlyPendingTimers();
+    expect(img.hasAttribute('src')).toBe(false);
+  });
+
+  // The rung's time limit, armed on the clone at open for a request still running, would keep the removed clone reachable until it fires
+  it("ends the clone's YouTube rung wait, so only the picture's release is left pending", () => {
+    const { embed } = buildYouTubeCard('release-rung');
+    open(embed);
+    // jsdom's own zero-delay `selectionchange` from focusing the clone, run so the timers counted below are the teardown's alone
+    vi.advanceTimersByTime(1);
+
+    cleanupAllViewers(firstView);
+
+    expect(vi.getTimerCount()).toBe(1);
   });
 });

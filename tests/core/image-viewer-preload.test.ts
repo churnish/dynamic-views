@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import type { App } from 'obsidian';
+import { Platform, type App } from 'obsidian';
 
 vi.mock('../../src/core/multi-image/preload', async (importOriginal) => ({
   ...(await importOriginal<
@@ -31,6 +31,8 @@ import {
 import {
   VIEWER_ANIM_FALLBACK_MS,
   VIEWER_ANIM_TIMING,
+  VIEWER_SETTLE_BACKSTOP_MS,
+  VIEWER_SETTLE_MS,
 } from '../../src/core/image-viewer-pose';
 import type { ViewerHost } from '../../src/core/image-viewer-session';
 import { VIEWER_DISMISS_SUPPRESS_MS } from '../../src/core/constants';
@@ -120,7 +122,7 @@ describe('Image viewer preload claim', () => {
     vi.mocked(focusFrame).mockClear();
     const onSwipeNavigate = vi
       .mocked(setupImageViewerGestures)
-      .mock.calls.at(-1)?.[5];
+      .mock.calls.at(-1)?.[0].onSwipeNavigate;
     const img = host.sessions.get(embed)!.clone.querySelector('img')!;
     const srcBefore = img.src;
 
@@ -619,9 +621,11 @@ describe.each<[label: string, pixelsAtOpen: number]>([
 
       expect(clone.isConnected).toBe(false);
       expect(host.sessions.size).toBe(0);
-      // The fade's backstop went with its finish. What remains is the close's own dismiss-suppression timer.
-      expect(vi.getTimerCount()).toBe(1);
+      // The fade's backstop went with its finish. What remains is the close's own dismiss-suppression timer and the delayed release of the clone's picture, and neither re-arms.
+      expect(vi.getTimerCount()).toBe(2);
       vi.advanceTimersByTime(VIEWER_DISMISS_SUPPRESS_MS);
+      expect(vi.getTimerCount()).toBe(1);
+      vi.runOnlyPendingTimers();
       expect(vi.getTimerCount()).toBe(0);
       // The wait's listeners went with the close: the picture finishing now reveals nothing and attaches nothing
       finishDownload(img);
@@ -866,6 +870,217 @@ describe('Image viewer open on a complete picture', () => {
       transform: 'translate(-150px, -175px) scale(0.25)',
       clipPath: 'inset(100px 0px 100px 0px)',
     });
+  });
+
+  describe('a close read against the gestures', () => {
+    /** Opens with a measurable pose and runs the grow to its end, so the gestures are attached. The media box and the clone are sized as the gesture tests size them, for a drag-down to measure. */
+    const openAndGrow = (
+      tag: string
+    ): { clone: HTMLElement; img: HTMLImageElement; media: HTMLElement } => {
+      const { embed } = buildCard(tag);
+      stubRect(embed.querySelector('img')!, {
+        width: 100,
+        height: 100,
+        right: 100,
+        bottom: 100,
+      });
+      handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+      const clone = host.sessions.get(embed)!.clone;
+      const img = clone.querySelector('img')!;
+      const media = clone.querySelector<HTMLElement>(
+        '.dynamic-views-viewer-media'
+      )!;
+      stubRect(img, { width: 400, height: 400, right: 400, bottom: 400 });
+      Object.defineProperty(img, 'offsetWidth', { get: () => 400 });
+      Object.defineProperty(img, 'offsetHeight', { get: () => 400 });
+      Object.defineProperty(media, 'offsetWidth', { get: () => 400 });
+      Object.defineProperty(media, 'offsetHeight', { get: () => 400 });
+      Object.defineProperty(clone, 'offsetHeight', { get: () => 800 });
+      raf.flush();
+      raf.flush();
+      animateCalls.find((call) => call.target === img)!.animation.onfinish?.();
+      return { clone, img, media };
+    };
+
+    /** One finger's touch event on the media box, where the touch route listens; jsdom has no Touch or TouchEvent constructor. */
+    const sendTouch = (
+      media: HTMLElement,
+      type: 'touchstart' | 'touchmove' | 'touchend',
+      clientY: number,
+      timeStamp: number
+    ): void => {
+      const finger = { identifier: 1, clientX: 200, clientY };
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(e, 'touches', {
+        value: type === 'touchend' ? [] : [finger],
+      });
+      Object.defineProperty(e, 'changedTouches', { value: [finger] });
+      Object.defineProperty(e, 'timeStamp', { value: timeStamp });
+      media.dispatchEvent(e);
+    };
+
+    const pressEscape = (): void => {
+      lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'Escape' }));
+    };
+
+    // The shrink can land only where the card shows the image, at 1x
+    it('tears down at once, with nothing animated, at 2x', () => {
+      const { clone, media } = openAndGrow('close-zoomed');
+      media.dispatchEvent(
+        new WheelEvent('wheel', {
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: true,
+          deltaY: -150,
+        })
+      );
+      raf.flush();
+      const controls = vi
+        .mocked(setupImageViewerGestures)
+        .mock.results.at(-1)!.value;
+      expect(controls.getCloseState().zoom).toBe(2);
+      const animationsBeforeClose = animateCalls.length;
+
+      pressEscape();
+
+      expect(clone.isConnected).toBe(false);
+      expect(host.sessions.size).toBe(0);
+      expect(animateCalls).toHaveLength(animationsBeforeClose);
+    });
+
+    // As native's own exits do, a drag-down already carrying the clone away ignores a close, and its landing tears down with no shrink on top
+    it('ignores an Escape during a drag-down exit, and the exit tears down once on landing', () => {
+      const { clone, img, media } = openAndGrow('close-mid-exit');
+      const removeClone = vi.spyOn(clone, 'remove');
+      // A 200px drag-down in 100ms, released: past both of a dismiss's commit tests
+      sendTouch(media, 'touchstart', 50, 1000);
+      sendTouch(media, 'touchmove', 250, 1100);
+      sendTouch(media, 'touchend', 250, 1110);
+      const animationsBeforeClose = animateCalls.length;
+
+      pressEscape();
+
+      expect(clone.dataset.closing).toBeUndefined();
+      expect(clone.isConnected).toBe(true);
+      for (let now = 0; raf.pending() > 0 && now <= 5000; now += 100) {
+        raf.flush(now);
+      }
+      expect(clone.isConnected).toBe(false);
+      expect(removeClone).toHaveBeenCalledTimes(1);
+      expect(host.sessions.size).toBe(0);
+      expect(
+        animateCalls
+          .slice(animationsBeforeClose)
+          .some((call) => call.target === img)
+      ).toBe(false);
+    });
+  });
+});
+
+describe('Image viewer open on a complete picture in the mobile app', () => {
+  let savedImageState: ImageStateDescriptors;
+  let wasMobile: boolean;
+  // jsdom has no visual viewport, which the mobile app's open listens on beside the window
+  let visualViewport: EventTarget;
+
+  let app: App;
+  let host: ViewerHost;
+  let raf: FakeRaf;
+
+  const open = (tag: string): HTMLElement => {
+    const { embed } = buildCard(tag);
+    handleImageViewerTrigger(triggerClick(embed, 10, 10), app, host, false);
+    return host.sessions.get(embed)!.clone;
+  };
+
+  beforeEach(() => {
+    ({ app, host } = setupViewerHarness());
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    raf = installFakeRaf();
+    savedImageState = saveImageState();
+    forceImageState(
+      () => true,
+      () => 50
+    );
+    wasMobile = Platform.isMobile;
+    Platform.isMobile = true;
+    visualViewport = new EventTarget();
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: visualViewport,
+    });
+  });
+
+  afterEach(() => {
+    teardownViewerHarness({ app, host });
+    restoreImageState(savedImageState);
+    raf.restore();
+    vi.useRealTimers();
+    Platform.isMobile = wasMobile;
+    Reflect.deleteProperty(window, 'visualViewport');
+  });
+
+  // The on-screen keyboard, the address bar and a rotation resize the viewport after the clone mounts, and a rect read mid-flight grows from the wrong place
+  it('measures only once the viewport has been still for the settle time', () => {
+    open('mobile-settle');
+
+    vi.advanceTimersByTime(VIEWER_SETTLE_MS - 1);
+    expect(raf.pending()).toBe(0);
+    vi.advanceTimersByTime(1);
+
+    expect(raf.pending()).toBe(1);
+  });
+
+  it.each<[label: string, target: () => EventTarget]>([
+    ['the window', () => window],
+    ['the visual viewport', () => visualViewport],
+  ])('a resize of %s restarts the settle time', (_label, target) => {
+    open('mobile-resize');
+    vi.advanceTimersByTime(90);
+
+    target().dispatchEvent(new Event('resize'));
+
+    vi.advanceTimersByTime(VIEWER_SETTLE_MS - 1);
+    expect(raf.pending()).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(raf.pending()).toBe(1);
+  });
+
+  it('opens at the backstop on a viewport that never settles, and listens no more after', () => {
+    open('mobile-backstop');
+    let elapsed = 0;
+    while (elapsed + 90 < VIEWER_SETTLE_BACKSTOP_MS) {
+      vi.advanceTimersByTime(90);
+      elapsed += 90;
+      window.dispatchEvent(new Event('resize'));
+    }
+
+    vi.advanceTimersByTime(VIEWER_SETTLE_BACKSTOP_MS - elapsed - 1);
+    expect(raf.pending()).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(raf.pending()).toBe(1);
+
+    // A later resize arms nothing, and the settle timer went with the backstop
+    window.dispatchEvent(new Event('resize'));
+    vi.advanceTimersByTime(VIEWER_SETTLE_MS);
+    expect(raf.pending()).toBe(1);
+  });
+
+  // Left behind, the backstop would measure the removed clone and attach gestures to it
+  it('a close inside the wait leaves no timer, listener or frame of the open behind', () => {
+    const clone = open('mobile-close');
+    vi.advanceTimersByTime(50);
+
+    lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'Escape' }));
+
+    // The picture never showed, so the close tears down at once
+    expect(clone.isConnected).toBe(false);
+    vi.advanceTimersByTime(VIEWER_SETTLE_BACKSTOP_MS);
+    expect(raf.pending()).toBe(0);
+    const timersAfterClose = vi.getTimerCount();
+    window.dispatchEvent(new Event('resize'));
+    visualViewport.dispatchEvent(new Event('resize'));
+    expect(vi.getTimerCount()).toBe(timersAfterClose);
   });
 });
 

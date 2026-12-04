@@ -8,7 +8,7 @@
 
 import { Platform, setIcon, type App } from 'obsidian';
 
-import { GESTURE_TIMEOUT_MS, VIEWER_DISMISS_SUPPRESS_MS } from './constants';
+import { VIEWER_DISMISS_SUPPRESS_MS } from './constants';
 import { IMAGE_VIEWER_DISABLED_CLASS } from './display-styles';
 import {
   awaitsFrame,
@@ -48,7 +48,6 @@ import {
   VIEWER_CLOSE_CLASS,
   VIEWER_FLIP_IDENTITY,
   VIEWER_HIDDEN_CLASS,
-  VIEWER_IMAGE_SELECTOR,
   VIEWER_LOADING_CLASS,
   VIEWER_MEASURING_CLASS,
   VIEWER_MEDIA_CLASS,
@@ -73,7 +72,7 @@ import { pointInRect } from '../utils/point-in-rect';
 const NATIVE_OVERLAY_CLASS = 'lightbox';
 const NATIVE_CLOSING_CLASS = 'is-closing';
 
-// Last hover pointer position over an open image viewer, keyed by the card's embed element. A WeakMap rather than `dataset`, so the pointermove handler writes one object instead of stringifying two numbers into attributes on every move.
+// Last hover pointer position over an open image viewer, keyed by the card's embed element. A WeakMap rather than `dataset`, so the pointermove handler updates one object in place instead of stringifying two numbers into attributes on every move.
 const viewerCursorPositions = new WeakMap<
   HTMLElement,
   { x: number; y: number }
@@ -241,13 +240,13 @@ interface CloseOptions {
 /**
  * Closes an image viewer, animating its clone back to its source card first.
  *
- * Three stages: everything that must not survive the current frame runs immediately, the shrink-to-card animation runs next (or is skipped), and the teardown that destroys the clone runs last. Splitting them is what lets the clone stay mounted and visible for the length of the animation without also staying live — its listeners, gestures and keymap scope are all gone from the first stage onwards.
+ * Three stages: everything that must not survive the current frame runs immediately, the shrink-to-card animation runs next (or is skipped), and the teardown that destroys the clone runs last. Splitting them is what lets the clone stay mounted and visible for the length of the animation without also staying live — its input bindings, gestures and keymap scope are all gone from the first stage onwards. The hover tracker alone keeps recording through the animation, so stage 3 restores the hover where the cursor finally rests.
  */
 function closeImageViewer(
   session: ViewerSession,
   { preempted = false, animate = true }: CloseOptions = {}
 ): void {
-  const { clone: cloneEl, original } = session;
+  const { clone: cloneEl, original, imgEl } = session;
   const closeState = session.gestures?.getCloseState() ?? IDLE_CLOSE_STATE;
   // A drag-down or pinch-to-close exit is already carrying the clone off, and destroys it when it lands. Native ignores a close during its own exits too. `animate: false` callers are teardown, and proceed.
   if (animate && closeState.exiting) return;
@@ -256,11 +255,9 @@ function closeImageViewer(
   const wasClosing = !!cloneEl.dataset.closing;
 
   // Read before stage 1, whose slide cleanup rewrites the transform: a close mid-gesture starts from the pose the finger left, not from center
-  const startTransform = cloneEl.querySelector<HTMLImageElement>(
-    VIEWER_IMAGE_SELECTOR
-  )?.style.transform;
+  const startTransform = imgEl.style.transform;
 
-  // Stage 1 — the clone stays mounted for the animation, so everything that must not outlive this frame goes now: the keymap scope, every listener, the gesture backend (which also drops the `is-grabbing` cursor), and any in-flight open animation. The session stays registered; every member is idempotent and stage 3 runs them again.
+  // Stage 1 — the clone stays mounted for the animation, so everything that must not outlive this frame goes now: the keymap scope, the input bindings, the gesture backend (which also drops the `is-grabbing` cursor), and any in-flight open animation. The hover tracker stays, recording the cursor through the animation for stage 3's restore. The session stays registered; every member is idempotent and stage 3 runs them again.
   cloneEl.dataset.closing = '1';
   // At stage 1 rather than teardown, so Native interface's buttons fade back while the clone shrinks into the card, as they do while the native image viewer closes
   cloneEl.classList.add(NATIVE_CLOSING_CLASS);
@@ -295,15 +292,13 @@ function closeImageViewer(
     }
   };
 
-  // Stage 2 — animate back into the card, or skip. Native animates only when it can land on the element it grew from: the source must still be there, the image viewer must still show the image it opened with, and zoom must be exactly 1. Anything else destroys instantly, save a close over a picture still downloading, whose chrome fades out alone. The lookup comes after stage 1, whose slide cleanup has removed any outgoing snapshot by now.
-  const imgEl = cloneEl.querySelector<HTMLImageElement>(VIEWER_IMAGE_SELECTOR);
+  // Stage 2 — animate back into the card, or skip. Native animates only when it can land on the element it grew from: the source must still be there, the image viewer must still show the image it opened with, and zoom must be exactly 1. Anything else destroys instantly, save a close over a picture still downloading, whose chrome fades out alone.
   // A picture still downloading has never shown, so it has no pose on screen to shrink back from
-  const downloading = !!imgEl?.classList.contains(VIEWER_LOADING_CLASS);
+  const downloading = imgEl.classList.contains(VIEWER_LOADING_CLASS);
   // Accepted divergence: through the 250ms pinch spring-back the zoom is still under 1, so a close there is instant, where native, which already counts as back at 1x by then, animates
   const canAnimate =
     animate &&
     !wasClosing &&
-    !!imgEl &&
     original.isConnected &&
     !cloneEl.dataset.navigated &&
     closeState.zoom === 1 &&
@@ -333,13 +328,11 @@ function closeImageViewer(
 
   // A close while the image viewer is still on the image it opened with and that picture is still downloading — the open's own wait included — leaves the chrome up over nothing, so the chrome fades out alone rather than vanishing. After a step it stays instant, as native's close is whenever it cannot land on the card.
   if (animate && !wasClosing && downloading && !cloneEl.dataset.navigated) {
-    const chromeFade = fadeOutViewerChrome(cloneEl, closeWin);
-    if (chromeFade) teardownAfter(chromeFade);
-    else runTeardown();
+    teardownAfter(fadeOutViewerChrome(session, closeWin));
     return;
   }
 
-  if (!canAnimate || !imgEl) {
+  if (!canAnimate) {
     runTeardown();
     return;
   }
@@ -354,7 +347,7 @@ function closeImageViewer(
   }
 
   // Every close starts from where the chrome and the image actually are: the chrome as `fadeOutViewerChrome` reads it, and the image from its dragged pose, which native pops to identity before animating
-  fadeOutViewerChrome(cloneEl, closeWin);
+  fadeOutViewerChrome(session, closeWin);
   // Clip travels with the transform, in the same call: the scale alone lands a whole letterboxed image on a card that shows a crop of it
   const closeAnim = imgEl.animate(
     [
@@ -499,7 +492,10 @@ function buildViewerClone(embedEl: HTMLElement): ViewerElements | null {
   };
 }
 
-/** Binds the clone's pointer, touch and click input, each with its removal on the session's cleanups — save the focus and hover listeners, which go with the discarded clone. */
+/** How long (ms) a media-box click stays ignored after a multi-touch gesture's last finger lifts, so the click the release synthesizes does not dismiss. The plugin's own choice, measured neither on native nor on a device. */
+const VIEWER_PINCH_CLICK_GUARD_MS = 50;
+
+/** Binds the clone's touch, context menu and click input on one controller, which a single member of the session's cleanups aborts — save the focus and hover listeners, which outlive stage 1: the hover tracker records the cursor through the close animation for stage 3's restore. */
 function bindViewerInput(
   ctx: ViewerContext,
   close: () => void,
@@ -507,28 +503,6 @@ function bindViewerInput(
 ): void {
   const { session, imgEl, mediaEl, closeEl } = ctx;
   const { clone: cloneEl, original: embedEl } = session;
-
-  // No sidebar-swipe opt-out (`data-ignore-swipe`) and no touch intercept: Obsidian's swipe recognizer listens on workspace containers inside `.app-container` (Obsidian 1.14.2), so it never sees a touch on a clone attached to `body`.
-  if (isMobile) {
-    // Obsidian runs its own long-press recognizer on the document: it stamps `mobile-tap` on the pressed element, and roughly 800ms later synthesizes a `contextmenu` and fires a 200ms haptic. Traced on an iPhone; the native image viewer never buzzes, so this is ours to suppress. The image viewer's `contextmenu` handler cannot help — the haptic hangs off Obsidian's timer, not off whether the event is canceled — so the press has to be hidden from the recognizer instead. Stopping propagation at the clone keeps the gesture backend, whose listeners sit on the clone and below it and therefore still run, and blinds only what is above.
-    const longPressController = new AbortController();
-    cloneEl.addEventListener(
-      'touchstart',
-      (e: TouchEvent) => e.stopPropagation(),
-      { passive: true, signal: longPressController.signal }
-    );
-    session.cleanups.push(() => longPressController.abort());
-  }
-
-  // Keeps every context menu off the image — the platform's own through preventDefault, and a document-level image menu another plugin binds through stopPropagation, as the trigger does for clicks. A divergence from native, which binds no contextmenu handler to its own image (Obsidian 1.14.2).
-  const onContextMenu = (e: MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-  };
-  imgEl.addEventListener('contextmenu', onContextMenu);
-  session.cleanups.push(() =>
-    imgEl.removeEventListener('contextmenu', onContextMenu)
-  );
 
   // Track multi-touch gesture state to prevent pinch from triggering close
   let gestureInProgress = false;
@@ -540,6 +514,31 @@ function bindViewerInput(
       gestureTimeoutId = null;
     }
   };
+
+  // Registered before any binding, so a setup that throws part-way still removes the ones that went on
+  const inputController = new AbortController();
+  const { signal } = inputController;
+  session.cleanups.push(() => {
+    inputController.abort();
+    clearGestureTimeout();
+  });
+
+  // No sidebar-swipe opt-out (`data-ignore-swipe`) and no touch intercept: Obsidian's swipe recognizer listens on workspace containers inside `.app-container` (Obsidian 1.14.2), so it never sees a touch on a clone attached to `body`.
+  if (isMobile) {
+    // Obsidian runs its own long-press recognizer on the document: it stamps `mobile-tap` on the pressed element, and roughly 800ms later synthesizes a `contextmenu` and fires a 200ms haptic. Traced on an iPhone; the native image viewer never buzzes, so this is ours to suppress. The image viewer's `contextmenu` handler cannot help — the haptic hangs off Obsidian's timer, not off whether the event is canceled — so the press has to be hidden from the recognizer instead. Stopping propagation at the clone keeps the gesture backend, whose listeners sit on the clone and below it and therefore still run, and blinds only what is above.
+    cloneEl.addEventListener(
+      'touchstart',
+      (e: TouchEvent) => e.stopPropagation(),
+      { passive: true, signal }
+    );
+  }
+
+  // Keeps every context menu off the image — the platform's own through preventDefault, and a document-level image menu another plugin binds through stopPropagation, as the trigger does for clicks. A divergence from native, which binds no contextmenu handler to its own image (Obsidian 1.14.2).
+  const onContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  imgEl.addEventListener('contextmenu', onContextMenu, { signal });
 
   const onTouchStart = (e: TouchEvent) => {
     if (e.touches.length > 1) {
@@ -554,19 +553,20 @@ function bindViewerInput(
       gestureTimeoutId = window.setTimeout(() => {
         gestureInProgress = false;
         gestureTimeoutId = null;
-      }, GESTURE_TIMEOUT_MS);
+      }, VIEWER_PINCH_CLICK_GUARD_MS);
     }
   };
 
   // No platform gate: the gestures take touch wherever it arrives, a desktop touchscreen included, so a pinch's release must not dismiss there either
-  cloneEl.addEventListener('touchstart', onTouchStart, { passive: true });
-  cloneEl.addEventListener('touchend', onTouchEnd, { passive: true });
-  session.cleanups.push(() => {
-    cloneEl.removeEventListener('touchstart', onTouchStart);
-    cloneEl.removeEventListener('touchend', onTouchEnd);
-    if (gestureTimeoutId !== null) {
-      window.clearTimeout(gestureTimeoutId);
-    }
+  cloneEl.addEventListener('touchstart', onTouchStart, {
+    passive: true,
+    signal,
+  });
+  cloneEl.addEventListener('touchend', onTouchEnd, { passive: true, signal });
+  // A multi-touch gesture the system takes away (a palm, an edge back gesture) ends in touchcancel, and without it the guard would hold for good, leaving every later media-box click dead
+  cloneEl.addEventListener('touchcancel', onTouchEnd, {
+    passive: true,
+    signal,
   });
 
   // A click on the media box that misses the image closes, as a click on native's media box does. A click in the safe-area padding lands on the clone and does nothing, also as in native; on the desktop the insets are 0 and the media box covers the whole clone. No guard against the opening click is needed: it was dispatched to the card's embed, whose trigger stops its propagation, and the clone is not on its path.
@@ -577,20 +577,14 @@ function bindViewerInput(
       close();
     }
   };
-  cloneEl.addEventListener('click', onOverlayClick);
-  session.cleanups.push(() =>
-    cloneEl.removeEventListener('click', onOverlayClick)
-  );
+  cloneEl.addEventListener('click', onOverlayClick, { signal });
 
   // stopPropagation keeps the click off the overlay-dismiss path
   const onCloseClick = (e: MouseEvent) => {
     e.stopPropagation();
     close();
   };
-  closeEl.addEventListener('click', onCloseClick);
-  session.cleanups.push(() =>
-    closeEl.removeEventListener('click', onCloseClick)
-  );
+  closeEl.addEventListener('click', onCloseClick, { signal });
 
   // No drag-out listener. The overlay covers the whole window, so there is nowhere in the vault for a drag started on it to land; the image is held inert by `draggable = false` in the gesture backend instead.
 
@@ -602,9 +596,16 @@ function bindViewerInput(
   );
 
   // Track the hovering pointer over the overlay so closeImageViewer can resume where it rests — scrubbing a multi-image cover or thumbnail, and the card's hover. Hover pointers only: a mouse, a trackpad, or a Pencil in range. Not mousemove, whose events carry no pointerType, so WebKit's compatibility events from a Pencil and a finger look alike. pointerover too, so a Pencil already hovering where the overlay opens is recorded before it moves.
+  // One position for the whole session, updated in place, so a move allocates nothing
+  const hoverCursor = { x: 0, y: 0 };
   const trackHoverPointer = (e: PointerEvent): void => {
     if (!isHoverPointer(e)) return;
-    viewerCursorPositions.set(embedEl, { x: e.clientX, y: e.clientY });
+    hoverCursor.x = e.clientX;
+    hoverCursor.y = e.clientY;
+    // Set only when the entry is not this object: missing after a hover leave, or still the opening click's seed
+    if (viewerCursorPositions.get(embedEl) !== hoverCursor) {
+      viewerCursorPositions.set(embedEl, hoverCursor);
+    }
   };
   cloneEl.addEventListener('pointerover', trackHoverPointer);
   cloneEl.addEventListener('pointermove', trackHoverPointer);
@@ -679,7 +680,7 @@ function openImageViewer(
   // Obsidian's mobile app, phone or tablet — not an input type, which the gestures route by pointer type instead. It gates only what the mobile app itself does differently: its long-press recognizer, and the visual-viewport settle before the open animation.
   const isMobile = Platform.isMobile;
 
-  const session = createSession(host, cloneEl, embedEl);
+  const session = createSession(host, elements, embedEl);
 
   // Wrap ALL setup in try-catch to prevent orphaned clone on error
   try {
@@ -692,18 +693,19 @@ function openImageViewer(
     let viewerNavigator: ViewerNavigator | null = null;
 
     // Attachment is deferred to the open animation's completion, or to the `load` of a picture the open waits on: a gesture writes `imgEl.style.transform`, which the running animation outranks, so anything the user did mid-animation would be swallowed and then jump, and a picture not yet complete has nothing on screen to pan
-    const gestures = setupImageViewerGestures(
+    const gestures = setupImageViewerGestures({
       imgEl,
-      cloneEl,
+      container: cloneEl,
       mediaEl,
-      { backdropEl, closeEl },
+      chrome: { backdropEl, closeEl },
       // A committed drag-down dismiss or pinch-to-close has already animated the clone off screen by the time this runs, so the FLIP shrink-back must not play on top of it — hence `animate: false`
-      () => closeImageViewer(session, { animate: false }),
+      onDismiss: () => closeImageViewer(session, { animate: false }),
       // An image viewer opened on a single image passes nothing, so its swipes spring back without building a slide.
-      imageSet && imageSet.length > 1
-        ? (direction) => viewerNavigator?.step?.(direction) ?? false
-        : undefined
-    );
+      onSwipeNavigate:
+        imageSet && imageSet.length > 1
+          ? (direction) => viewerNavigator?.step?.(direction) ?? false
+          : undefined,
+    });
     session.gestures = gestures;
     session.cleanups.push(gestures.cleanup);
 
