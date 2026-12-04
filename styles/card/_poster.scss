@@ -230,6 +230,15 @@ body.theme-light
   transition: opacity var(--dynamic-views-anim-duration-moderate);
 }
 
+/* A picture poster's fade waits for its picture, as the img itself does: a vault picture is never parked while unproven, so without this a damaged file paints the fade over an empty box until its failure removes the box (one frame per draw, measured). Visibility, not opacity, so the reveal's opacity transition stays untouched and the fade appears with the picture, not after it. `img +` leaves icon and text posters, which have no picture to wait for, their fade. */
+.dynamic-views.poster-mode-fade
+  .card.image-format-poster:not(.image-ready, .image-has-pixels)
+  .card-poster
+  img
+  + .poster-gradient {
+  visibility: hidden;
+}
+
 /* Light fade needs a CURVE where dark needs only a line.
    The three-stop ramp above is near-collinear on dark — 85% to 36.55% to 0%
    slopes -0.97 then -0.73, a 0.75x change the eye cannot find. The same three

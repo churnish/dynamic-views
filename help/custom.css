@@ -185,8 +185,10 @@ article a.external {
   background-color: transparent;
   padding: 0;
   border-radius: 0;
-  text-decoration: underline;
-  text-decoration-color: var(--tertiary);
+  /* One shorthand, color first: the CSS lint Obsidian runs on plugin repos flags text-decoration longhands and a value with a word before a space */
+  text-decoration: var(--tertiary) underline;
+  /* Safari before 26.2 takes a color only in the prefixed shorthand, and draws no underline from the unprefixed one when it holds var() */
+  -webkit-text-decoration: var(--tertiary) underline;
   text-underline-offset: 2px;
 }
 
@@ -198,16 +200,25 @@ article a.external {
 
 /* Unresolved links as Help's: muted gray (#5c5c5c / #b3b3b3) at 70%, underlined solid in the accent at 30%, turning the full-strength accent on hover at once, where Quartz showed them in the text color at 50% (80% on hover), easing over 0.2s. The local-only formatting test pages (exact copies of Obsidian Help's Basic and Advanced formatting syntax notes, kept out of git; see help/AGENTS.md) are left out: their links point to Help pages this site doesn't have, and show as regular links, as they do on Help, where those pages exist. */
 body:not([data-slug="syntax"], [data-slug="advanced-syntax"]) article a.internal.broken {
+  /* The underline's color in a variable, which the text-decoration shorthands read past the lint, the prefixed one for Safari before 26.2 (see the link rule above) */
+  /* Text color where color-mix() is unsupported (Safari before 16.2, Chrome before 111, Firefox before 113): a color-mix() inside the variable would leave both shorthands invalid, drawing no underline at all; the @supports block below sets the faded color */
+  --help-broken-underline: currentColor;
   color: var(--gray);
   opacity: 0.7;
-  text-decoration-style: solid;
-  text-decoration-color: color-mix(in oklch, var(--tertiary) 30%, transparent);
+  text-decoration: var(--help-broken-underline) underline;
+  -webkit-text-decoration: var(--help-broken-underline) underline;
   transition: none;
 
   &:hover {
+    --help-broken-underline: var(--tertiary);
     color: var(--tertiary);
     opacity: 1;
-    text-decoration-color: var(--tertiary);
+  }
+}
+
+@supports (color: color-mix(in oklch, red 30%, transparent)) {
+  body:not([data-slug="syntax"], [data-slug="advanced-syntax"]) article a.internal.broken {
+    --help-broken-underline: color-mix(in oklch, var(--tertiary) 30%, transparent);
   }
 }
 
@@ -229,13 +240,13 @@ body:is([data-slug="syntax"], [data-slug="advanced-syntax"]) article a.internal.
   font-weight: 500;
 }
 
-/* The open page as Help marks it: text color at 500 on a row darkened by 6.7% black (white in dark mode) with 8px corners, the background reaching 16px left of the text. The row is the link's list item, whose link carries the 5px vertical padding; its negative margin keeps the text in place. Help uses the same tint behind the hovered language button and the highlighted language. */
+/* The open page as Help marks it: text color at 500 on a row darkened by 6.7% black (white in dark mode) with 8px corners, the background reaching 16px left of the text. The row is the link's list item, which help/plugins/explorer-folds marks help-current-page, and whose link carries the 5px vertical padding; its negative margin keeps the text in place. Help uses the same tint behind the hovered language button and the highlighted language. */
 :root {
-  --help-hover-bg: color-mix(in oklch, black 6.7%, transparent);
+  --help-hover-bg: color-mix(in oklch, #000 6.7%, transparent);
 }
 
 :root[saved-theme="dark"] {
-  --help-hover-bg: color-mix(in oklch, white 6.7%, transparent);
+  --help-hover-bg: color-mix(in oklch, #fff 6.7%, transparent);
 }
 
 .explorer-content .nav-file-title.active {
@@ -243,7 +254,7 @@ body:is([data-slug="syntax"], [data-slug="advanced-syntax"]) article a.internal.
   font-weight: 500;
 }
 
-.explorer-content li.nav-file:has(> .nav-file-title.active) {
+.explorer-content li.nav-file.help-current-page {
   margin-left: -16px;
   padding-left: 16px;
   border-radius: 8px;
@@ -270,7 +281,7 @@ body:is([data-slug="syntax"], [data-slug="advanced-syntax"]) article a.internal.
     margin-left: 20.3px;
   }
 
-  .explorer-content > .explorer-ul > li.nav-file:has(> .nav-file-title.active) {
+  .explorer-content > .explorer-ul > li.nav-file.help-current-page {
     margin-left: 4.3px;
   }
 }
@@ -280,7 +291,7 @@ body:is([data-slug="syntax"], [data-slug="advanced-syntax"]) article a.internal.
     margin-left: -1px;
   }
 
-  .explorer-content > .explorer-ul > li.nav-file:has(> .nav-file-title.active) {
+  .explorer-content > .explorer-ul > li.nav-file.help-current-page {
     margin-left: -17px;
   }
 }
@@ -335,8 +346,9 @@ ul.toc-content.overflow > li > a.in-view {
   font-weight: 500;
   background-color: transparent;
   padding: 0;
-  text-decoration: underline;
-  text-decoration-color: var(--tertiary);
+  /* Color first, with the prefixed copy for Safari before 26.2, as in the page's links */
+  text-decoration: var(--tertiary) underline;
+  -webkit-text-decoration: var(--tertiary) underline;
   text-underline-offset: 2px;
 }
 
@@ -356,8 +368,9 @@ ul.toc-content.overflow > li > a.in-view {
     max-width: none;
   }
 
+  /* Quartz's 5px between rows stays; the gap shorthand, since the CSS lint Obsidian runs on plugin repos flags column-gap as a multi-column property */
   .page[data-frame="default"] > #quartz-body {
-    column-gap: 0;
+    gap: 5px 0;
     grid-template-columns: max(280px, calc((100% - 800px) / 2)) minmax(0, 800px) minmax(300px, 1fr);
   }
 
@@ -383,8 +396,9 @@ ul.toc-content.overflow > li > a.in-view {
     padding-inline: 0;
   }
 
+  /* Quartz's 5px between rows stays, as above */
   .page[data-frame="default"] > #quartz-body {
-    column-gap: 0;
+    gap: 5px 0;
     grid-template-columns: 280px minmax(0, 1fr);
   }
 
@@ -466,11 +480,11 @@ ul.toc-content.overflow > li > a.in-view {
 
 /* Outline: Help draws one line per nesting level, 1px at 12% black (white in dark mode), each where the level above starts its text, with the nested text 19px right of it. Quartz lists every heading flat with a depth class instead of nesting them, so each nested row paints its own lines as a background, one per level, and the rows touch, so they join into one line. */
 :root {
-  --help-outline-guide: color-mix(in oklch, black 12%, transparent);
+  --help-outline-guide: color-mix(in oklch, #000 12%, transparent);
 }
 
 :root[saved-theme="dark"] {
-  --help-outline-guide: color-mix(in oklch, white 12%, transparent);
+  --help-outline-guide: color-mix(in oklch, #fff 12%, transparent);
 }
 
 .toc-content li.depth-1 { --help-outline-depth: 1; }
@@ -899,9 +913,9 @@ article blockquote {
     transition: none;
   }
 
-  /* Quartz also slides the page aside while the menu is open (lock-scroll) and back when it closes; Help's page stays still */
-  .page > #quartz-body > :not(.sidebar.left:has(.explorer)),
-  .page > #quartz-body.lock-scroll > :not(.sidebar.left:has(.explorer)) {
+  /* Quartz also slides the page aside while the menu is open (lock-scroll) and back when it closes; Help's page stays still. The left sidebar, which holds the menu, is the one column Quartz leaves in place. */
+  .page > #quartz-body > :not(.sidebar.left),
+  .page > #quartz-body.lock-scroll > :not(.sidebar.left) {
     transition: none;
   }
 
@@ -910,8 +924,8 @@ article blockquote {
     display: none;
   }
 
-  /* The search field pinned over the open menu, and hidden with the menu, as Help's lives in its menu: a field left focused when the window narrows, or search opened with Ctrl/Cmd+K, stays out of view until the menu opens, where pinning it whenever search was open laid it over the page title. Shown in the header's row instead, the field squeezed the site name to 1px. */
-  :root:has(.explorer:not(.collapsed)) .sidebar.left > .flex-component {
+  /* The search field pinned over the open menu, and hidden with the menu, as Help's lives in its menu: a field left focused when the window narrows, or search opened with Ctrl/Cmd+K, stays out of view until the menu opens, where pinning it whenever search was open laid it over the page title. Shown in the header's row instead, the field squeezed the site name to 1px. Quartz's explorer script marks the root mobile-no-scroll while the menu is open. */
+  :root.mobile-no-scroll .sidebar.left > .flex-component {
     display: flex;
     position: fixed;
     top: 106px;
@@ -924,7 +938,7 @@ article blockquote {
     max-width: none;
   }
 
-  :root:has(.explorer:not(.collapsed)) .sidebar.right .darkmode {
+  :root.mobile-no-scroll .sidebar.right .darkmode {
     display: block;
     position: fixed;
     top: 76px;
@@ -1142,11 +1156,24 @@ article blockquote {
 
 /* The cursor while dragging in a graph, as on Help: a pointer while a page is dragged, a closed hand while the background is dragged to pan. help/plugins/graph-look marks the drag on the graph's box; Pixi writes its own cursor on the canvas's style, so the drag's cursor overrides it. */
 .help-graph-dragging-page canvas {
-  cursor: pointer !important;
+  /* Short of !important, only an animation outranks the inline cursor Pixi writes */
+  animation: help-graph-cursor-pointer 0s both;
 }
 
 .help-graph-panning canvas {
-  cursor: grabbing !important;
+  animation: help-graph-cursor-grabbing 0s both;
+}
+
+@keyframes help-graph-cursor-pointer {
+  from, to {
+    cursor: pointer;
+  }
+}
+
+@keyframes help-graph-cursor-grabbing {
+  from, to {
+    cursor: grabbing;
+  }
 }
 
 /* The local graph's two buttons where Help puts them: 18px icons 5px below the box's top edge (inside its border), the global-graph button 25px from the right and the Expand button 5px from it, in muted gray with a pointer cursor. On hover each turns the accent color (Help's .graph-icon:hover takes --text-accent), where Quartz gives its 24px global-graph button a gray background at half opacity. The Expand button is our own (help/patch-quartz.sh adds it), so it takes the whole button look here; Quartz's global-graph button keeps its click handler. */
@@ -1371,8 +1398,12 @@ article h1 > a[role="anchor"] {
   }
 
   /* Search results in a card as Help shows them: 5px below the field, its left edge on the field's, 400px wide, reaching over the text column (on phones, no wider than the window less Help's 24px on the left and 10px on the right), at most 600px tall and ending at least 10px above the window's bottom (the field stays put as the page scrolls, so the card's top is fixed: 123px from the window's top, 143px on phones), scrolling beyond that, on the page background with a 1px divider-gray border (#e4e4e4 / #333333), 8px corners, a 0 2px 8px shadow of 10% black (30% in dark mode) and 6px padding, above the page text at Help's z-index of 60. Shown only once something is typed, as Quartz shows results only then. Quartz listed them in its search window, under the field and as wide as it. */
+  /* Quartz's results box stays in place but takes no room and draws nothing, leaving the card below to draw the results; display: contents would do the same but trips the CSS lint Obsidian runs on plugin repos */
   > .search-layout.display-results {
-    display: contents;
+    height: 0;
+    border: none;
+    background: none;
+    box-shadow: none;
   }
 
   > .search-layout > .results-container {
@@ -1471,7 +1502,7 @@ article img {
 article img[src$="#interface"] {
   display: block;
   margin-block: 16px;
-  /* Interface screenshots as Help's #interface images: 8px corners (Obsidian's --radius-m), a soft four-layer drop shadow and a 1px outline of black at 15% around them, the same in dark mode (Help's white dark-mode edge belongs to its .interface boxes, not to #interface images). Quartz drops the anchor from `![[file.png#interface]]`, so these are written as `![alt](attachments/file.png#interface)`, whose src keeps it. An img cannot take Help's ::before overlay, so an inset outline draws the edge instead. */
+  /* Interface screenshots as Help's #interface images: 8px corners (Obsidian's --radius-m), a soft four-layer drop shadow and a 1px outline of black at 15% around them, the same in dark mode (Help's white dark-mode edge belongs to its .interface boxes, not to #interface images). Quartz drops the anchor from `![[file.png#interface]]`, so these are written as `![alt](attachments/file.png#interface)`, whose src keeps it. An img cannot take Help's ::before overlay, so an inset outline draws the edge instead. help/plugins/inline-icons marks the paragraph holding one with help-interface-paragraph. */
   border-radius: 8px;
   box-shadow:
     0 0.5px 0.9px rgba(0, 0, 0, 0.021),
@@ -1482,7 +1513,7 @@ article img[src$="#interface"] {
   outline-offset: -1px;
 }
 
-article p:has(> img[src$="#interface"], > .image-embed > img[src$="#interface"]) {
+article p.help-interface-paragraph {
   display: flow-root;
 }
 
@@ -1782,11 +1813,10 @@ article table tbody tr:nth-child(odd) {
   background-color: var(--help-table-alt-row);
 }
 
-/* Links in diagrams (boxes given the internal-link class) styled as Help's: its ordinary link style, at 500 and underlined in the accent color 2px below the text, which stays the text color. Quartz's link rule set them at 600 without an underline, and our link rule above covers only Quartz's own link classes. */
+/* Links in diagrams (boxes given the internal-link class) styled as Help's: at 500 and underlined 2px below the text. Quartz's link rule set them at 600 without an underline, and our link rule above covers only Quartz's own link classes. The underline takes the text color, not the accent: Chromium and Safari paint SVG text decorations with the text's fill and ignore a decoration color. */
 article .mermaid svg a.internal-link {
   font-weight: 500;
   text-decoration: underline;
-  text-decoration-color: var(--tertiary);
   text-underline-offset: 2px;
 }
 
@@ -1851,7 +1881,8 @@ article section.footnotes > h2.sr-only {
   margin: -1px;
   padding: 0;
   overflow: hidden;
-  clip-path: inset(50%);
+  /* clip, not clip-path, which the CSS lint Obsidian runs on plugin repos flags; either hides the whole box */
+  clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
 }
@@ -1870,8 +1901,8 @@ article a.footnote-backref {
   }
 }
 
-/* A page that links to no other page and that no page links to would show a graph of one lone dot, so the graph is hidden there; the graph-neighbors plugin marks such pages when the site is built. Navigating between pages swaps the marker in or out with the rest of the sidebar. */
-.sidebar.right:has(> .help-graph-isolated) > .graph {
+/* A page that links to no other page and that no page links to would show a graph of one lone dot, so the graph is hidden there; the graph-neighbors plugin marks such pages when the site is built, its marker placed before the graph (priority 9 to the graph's 10 in quartz.config.yaml), as the sibling selector needs. Navigating between pages swaps the marker in or out with the rest of the sidebar. */
+.sidebar.right > .help-graph-isolated ~ .graph {
   display: none;
 }
 
@@ -1908,19 +1939,19 @@ article :is(ul, ol) > li {
   }
 }
 
-/* A task list whose items are separated by blank lines puts each item's text, checkbox included, in a paragraph, so the task rules below match a checkbox in the item's first paragraph too: its first p, not its first child, since in a bulleted list Quartz's empty list-bullet span comes first. Quartz's own rule that hides a task's bullet matches only a checkbox directly in the item. */
-article li:has(> p:first-of-type > input[type="checkbox"]) {
+/* A task list whose items are separated by blank lines puts each item's text, checkbox included, in a paragraph, so the task rules below match a checkbox in the item's first paragraph too: its first p, not its first child, since in a bulleted list Quartz's empty list-bullet span comes first. Quartz's own rule that hides a task's bullet matches only a checkbox directly in the item, so this one hides it on every task item. */
+article li.task-list-item {
   list-style-type: none;
 }
 
-/* Only a task marked x is struck through and muted, as on Help (Obsidian's rule matches data-task x); other marks such as [?] and [-] show a checked box beside plain text. Quartz struck through every checked task. */
-article li:has(> input[type="checkbox"]:checked, > p:first-of-type > input[type="checkbox"]:checked) {
+/* Only a task marked x is struck through and muted, as on Help (Obsidian's rule matches data-task x); other marks such as [?] and [-] show a checked box beside plain text. Quartz struck through every checked task. help/plugins/task-items marks a checked task's item help-task-checked, at build time and as its box is checked or cleared. */
+article li.help-task-checked {
   text-decoration: none;
   color: inherit;
 }
 
 /* Built on the reset's own selector, so it outranks it. Quartz marks a task's character as data-task on an item whose checkbox it holds directly, and leaves it as data-task-char on an item whose checkbox sits in a paragraph. */
-article li:has(> input[type="checkbox"]:checked, > p:first-of-type > input[type="checkbox"]:checked):is([data-task="x"], [data-task="X"], [data-task-char="x"], [data-task-char="X"]) {
+article li.help-task-checked:is([data-task="x"], [data-task="X"], [data-task-char="x"], [data-task-char="X"]) {
   text-decoration: line-through;
   color: var(--gray);
 }
@@ -2079,7 +2110,7 @@ article .markdown-preview-view {
   }
 
   .explorer-content .folder-outer li.nav-file,
-  .explorer-content .folder-outer li.nav-file:has(> .nav-file-title.active) {
+  .explorer-content .folder-outer li.nav-file.help-current-page {
     margin-bottom: 0;
     margin-left: -1px;
     padding-left: 16px;

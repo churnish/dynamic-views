@@ -747,6 +747,50 @@ describe('createSlideNavigator', () => {
       expect(currImg.getAttribute('src')).toBe('');
     });
 
+    // A failure after the slide landed has no slide to wait for, so the cover leaves the blank frame at once
+    it('moves on at once from a frame that fails after its slide landed', () => {
+      vi.useFakeTimers();
+      const urls = [
+        'https://example.com/late-a.png',
+        'https://example.com/late-b.png',
+        'https://example.com/late-c.png',
+      ];
+      const { navigate, currImg, nextImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
+
+      navigate(1);
+      vi.advanceTimersByTime(300);
+      nextImg.dispatchEvent(new Event('error'));
+      expect(frameRaw(currImg)).not.toBe(urls[2]);
+
+      vi.advanceTimersByTime(0);
+      expect(frameRaw(currImg)).toBe(urls[2]);
+    });
+
+    // A failure mid-slide still lets the slide finish before the move-on starts over it
+    it('waits out a running slide before moving on from a frame that fails on its way in', () => {
+      vi.useFakeTimers();
+      const urls = [
+        'https://example.com/early-a.png',
+        'https://example.com/early-b.png',
+        'https://example.com/early-c.png',
+      ];
+      const { navigate, currImg, nextImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
+
+      navigate(1);
+      nextImg.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(349);
+      expect(frameRaw(currImg)).not.toBe(urls[2]);
+
+      vi.advanceTimersByTime(1);
+      expect(frameRaw(currImg)).toBe(urls[2]);
+    });
+
     it('falls back to the default duration when handed none', () => {
       vi.useFakeTimers();
       const urls = [

@@ -85,11 +85,11 @@ plugins:
       enableInHtmlEmbed: false
       enableCheckbox: true
     order: 40
-  # Removes the space between a task's checkbox and its text, as on Obsidian Help
+  # Removes the space between a task's checkbox and its text, as on Obsidian Help, and marks each checked task `help-task-checked` (at build time, kept current as tasks are checked) for custom.css, which then needs no :has()
   - source: '../dynamic-views/help/plugins/task-items'
     enabled: true
     order: 95
-  # Writes each interface icon into the page as its own <svg> at build time, so icons appear with the page text instead of loading after it as Quartz's <object> embeds do
+  # Writes each interface icon into the page as its own <svg> at build time, so icons appear with the page text instead of loading after it as Quartz's <object> embeds do, and marks a paragraph holding an interface screenshot `help-interface-paragraph` for custom.css, which then needs no :has()
   - source: '../dynamic-views/help/plugins/inline-icons'
     enabled: true
     order: 90
@@ -226,7 +226,7 @@ plugins:
     layout:
       position: afterBody
       priority: 93
-  # Opens only the folder holding the current page, folding the rest, as Obsidian Help does: Quartz's explorer cannot find a page's folder through permalinks
+  # Opens only the folder holding the current page, folding the rest, as Obsidian Help does: Quartz's explorer cannot find a page's folder through permalinks. Also marks the current page's row `help-current-page` for custom.css, which then needs no :has()
   - source: '../dynamic-views/help/plugins/explorer-folds'
     enabled: true
     layout:

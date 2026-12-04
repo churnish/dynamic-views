@@ -11,5 +11,7 @@ body:is([data-slug='syntax'], [data-slug='advanced-syntax'])
   a.internal.broken {
   color: var(--secondary);
   opacity: 1;
-  text-decoration-color: var(--tertiary);
+  /* The shorthand, color first, with the prefixed copy for Safari before 26.2, as the kit's link rule writes them: the CSS lint Obsidian runs on plugin repos flags text-decoration longhands */
+  text-decoration: var(--tertiary) underline;
+  -webkit-text-decoration: var(--tertiary) underline;
 }

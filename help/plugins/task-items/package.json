@@ -6,6 +6,7 @@
     ".": "./dist/index.js"
   },
   "peerDependencies": {
+    "esbuild": "*",
     "unist-util-visit": "*"
   },
   "quartz": {

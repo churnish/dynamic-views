@@ -321,6 +321,10 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
       nextImg.classList.add(HIDDEN_CLASS);
 
       // After animation completes, try to advance to next slide. Leaves the slide running: forcing it off let a second slide start over a running one without finishing it, and the timer left over cut a later slide short.
+      // A failure that arrives after the slide has landed — a server slower than the slide, the usual case for a picture not yet checked — moves on at once: the wait is only for a running slide, and kept it blank a further slide length (≈350ms, measured). Still through the timer, so a newer step or the card's teardown cancels it as before.
+      const moveOnDelay = animation.isAnimating
+        ? animationDuration + MOVE_ON_MARGIN_MS
+        : 0;
       const timeoutId = window.setTimeout(() => {
         pendingTimeouts.delete(timeoutId);
         pendingMoveOn = null;
@@ -328,7 +332,7 @@ export function createSlideNavigator(opts: SlideNavigatorOptions): {
           nextImg.classList.remove(HIDDEN_CLASS);
           navigateFrame(direction, honorGestureDirection, false, false);
         }
-      }, animationDuration + MOVE_ON_MARGIN_MS);
+      }, moveOnDelay);
       pendingTimeouts.add(timeoutId);
       pendingMoveOn = { timeoutId, hiddenEl: nextImg };
     };

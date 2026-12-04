@@ -1,4 +1,4 @@
-// Explorer folds for Dynamic Views Help: a Quartz component plugin of our own that renders nothing and only ships a script, opening only the folder that holds the current page, with every other folder folded, as Obsidian Help's sidebar does. Quartz's explorer (with useSavedState off in quartz.config.yaml) starts every folder folded and opens the current page's folder by comparing addresses, which never match here: permalinks give pages short addresses (`/groups`) outside their folder's (`view/`), and a folder whose address merely starts a page's (`view`, `view-appearance`) opens wrongly. Hand-written ESM, since Quartz links a local plugin without ever building it.
+// Explorer folds for Dynamic Views Help: a Quartz component plugin of our own that renders nothing and only ships a script, opening only the folder that holds the current page, with every other folder folded, as Obsidian Help's sidebar does. Quartz's explorer (with useSavedState off in quartz.config.yaml) starts every folder folded and opens the current page's folder by comparing addresses, which never match here: permalinks give pages short addresses (`/groups`) outside their folder's (`view/`), and a folder whose address merely starts a page's (`view`, `view-appearance`) opens wrongly. It also marks the current page's row (its list item) with help-current-page, which custom.css draws the row by. Hand-written ESM, since Quartz links a local plugin without ever building it.
 // Quartz's own esbuild, linked into node_modules/ through peerDependencies: Quartz ships a component's afterDOMLoaded string as written, so the script is minified here, as Quartz's own scripts are
 import { transformSync } from 'esbuild';
 
@@ -17,6 +17,13 @@ function foldToCurrentPage() {
   // Each folder's state as Quartz draws it: `open` on its contents, `is-collapsed` on its row and arrow when shut. Set with transitions off and committed by a forced layout, so the folds appear at once: Quartz measures the list to scroll it before this runs, which lays out the folds it drew, so a plain change would animate them.
   function applyFolds(list) {
     list.classList.add(INSTANT_CLASS);
+    // Quartz marks the current page's link, and only when it builds the list, so the row is marked as each build lands
+    for (const item of list.querySelectorAll('li.nav-file')) {
+      item.classList.toggle(
+        'help-current-page',
+        !!item.querySelector(':scope > .nav-file-title.active')
+      );
+    }
     for (const outer of list.querySelectorAll('.folder-outer')) {
       const open = !!outer.querySelector('a.active');
       outer.classList.toggle('open', open);

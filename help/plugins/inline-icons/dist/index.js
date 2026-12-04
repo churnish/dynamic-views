@@ -1,4 +1,4 @@
-// Inline icons for Dynamic Views Help: a Quartz transformer plugin of our own that writes each interface icon (`![[lucide-<name>.svg#icon]]`) into the page as its own <svg>, read from content/Attachments/icons/ at build time. Quartz embeds an SVG file as an <object>, which loads as a separate document after the page text, so the icons popped in a moment late. Hand-written ESM, since Quartz links a local plugin without ever building it.
+// Inline icons for Dynamic Views Help: a Quartz transformer plugin of our own that writes each interface icon (`![[lucide-<name>.svg#icon]]`) into the page as its own <svg>, read from content/Attachments/icons/ at build time. Quartz embeds an SVG file as an <object>, which loads as a separate document after the page text, so the icons popped in a moment late. It also marks each paragraph holding an interface screenshot (`#interface`) with a class custom.css lays it out by. Hand-written ESM, since Quartz links a local plugin without ever building it.
 import { readFileSync } from 'node:fs';
 import { fromHtml } from 'hast-util-from-html';
 import { SKIP, visit } from 'unist-util-visit';
@@ -32,11 +32,33 @@ function inlineIcons(tree) {
   });
 }
 
+// An interface screenshot (`![alt](file.png#interface)`): an img whose address keeps the anchor, alone or in Quartz's image embed
+const isInterfaceImage = (node) =>
+  node.type === 'element' && node.tagName === 'img' && String(node.properties?.src ?? '').endsWith('#interface');
+const holdsInterfaceImage = (node) =>
+  isInterfaceImage(node) ||
+  (node.type === 'element' &&
+    (node.properties?.className ?? []).includes('image-embed') &&
+    node.children.some(isInterfaceImage));
+
+// A paragraph holding an interface screenshot gets help-interface-paragraph, which custom.css lays it out by
+function markInterfaceParagraphs(tree) {
+  visit(tree, 'element', (node) => {
+    if (node.tagName !== 'p' || !node.children.some(holdsInterfaceImage)) return;
+    node.properties.className = [...(node.properties.className ?? []), 'help-interface-paragraph'];
+  });
+}
+
 export default function InlineIcons() {
   return {
     name: 'InlineIcons',
     htmlPlugins() {
-      return [() => (tree) => inlineIcons(tree)];
+      return [
+        () => (tree) => {
+          inlineIcons(tree);
+          markInterfaceParagraphs(tree);
+        },
+      ];
     },
   };
 }
