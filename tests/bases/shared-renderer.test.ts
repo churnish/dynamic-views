@@ -6343,11 +6343,17 @@ describe('renderCard — middle click', () => {
       viewSettings({ titleProperty: 'note.title', ...overrides })
     ).el;
 
-  const press = (target: Element, type: string, button: number) => {
+  const press = (
+    target: Element,
+    type: string,
+    button: number,
+    modifiers: MouseEventInit = {}
+  ) => {
     const event = new MouseEvent(type, {
       bubbles: true,
       cancelable: true,
       button,
+      ...modifiers,
     });
     target.dispatchEvent(event);
     return event;
@@ -6417,9 +6423,46 @@ describe('renderCard — middle click', () => {
 
     press(el.querySelector('.card-properties a.internal-link')!, 'auxclick', 1);
 
-    expect(openLinkText).toHaveBeenCalledExactlyOnceWith('Target', '', true);
+    expect(openLinkText).toHaveBeenCalledExactlyOnceWith('Target', '', 'tab');
     expect(getLeaf).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [{ metaKey: true, ctrlKey: true }, 'tab'],
+    [{ metaKey: true, ctrlKey: true, altKey: true }, 'split'],
+    [{ metaKey: true, ctrlKey: true, altKey: true, shiftKey: true }, 'window'],
+  ] as const)(
+    'opens an internal link in a property row where its modifiers say (%o → %s)',
+    (modifiers, paneType) => {
+      vi.mocked(findLinksInText).mockImplementation((text: string) => [
+        {
+          type: 'link',
+          raw: text,
+          link: {
+            type: 'internal',
+            url: 'Target',
+            caption: 'Target',
+            isEmbed: false,
+            isWebUrl: false,
+          },
+        },
+      ]);
+      const el = renderNote();
+
+      press(
+        el.querySelector('.card-properties a.internal-link')!,
+        'click',
+        0,
+        modifiers
+      );
+
+      expect(openLinkText).toHaveBeenCalledExactlyOnceWith(
+        'Target',
+        '',
+        paneType
+      );
+    }
+  );
 });
 
 describe('renderCard — title extension suffix', () => {

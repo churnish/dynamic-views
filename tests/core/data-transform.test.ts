@@ -17,7 +17,6 @@ import {
   StringValue,
   TFile,
   UrlValue,
-  getLinkpath,
 } from 'obsidian';
 import type { ImageOutcome } from '../../src/types';
 import { MARKER_SENTINEL } from '../../src/core/constants';
@@ -33,15 +32,6 @@ import {
   placeholderAddress,
   placeholderList,
 } from '../helpers/url-values';
-
-// The shared mock has no getLinkpath; this one drops the subpath from the first `#` on, as Obsidian's does (Obsidian 1.14.2), and both the backlink index and getBacklinksForFile resolve links through it
-vi.mock('obsidian', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('obsidian')>()),
-  getLinkpath: (linktext: string) => {
-    const hash = linktext.indexOf('#');
-    return hash === -1 ? linktext : linktext.substring(0, hash);
-  },
-}));
 
 // Mock dependencies
 vi.mock('../../src/core/property-display', async (importOriginal) => {
@@ -2265,18 +2255,14 @@ describe('basesEntryToCardData — icon property', () => {
 });
 
 describe('file.backlinks', () => {
-  /** A vault's references in the order MetadataCache.iterateAllRefs visits them (Obsidian 1.14.2): each Markdown file's frontmatter links, links and embeds, then every canvas's references. */
-  const REFS: Array<[sourcePath: string, link: string]> = [
-    ['A.md', 'B'],
-    ['A.md', 'B#Heading'],
-    ['A.md', 'sub/C'],
-    ['sub/C.md', 'B'],
-    ['sub/C.md', 'Missing'],
-    ['B.md', 'A'],
-    ['E.md', 'sub/C#^block'],
-    ['D.canvas', 'B.md'],
-    ['D.canvas', 'sub/C.md#^block'],
-  ];
+  /** `metadataCache.resolvedLinks`: each source's resolved targets, keyed in the order Obsidian resolved them. The canvas resolved first, as in the measured vault, so its sources lead. */
+  const RESOLVED_LINKS: Record<string, Record<string, number>> = {
+    'D.canvas': { 'B.md': 1, 'sub/C.md': 1 },
+    'A.md': { 'B.md': 2, 'sub/C.md': 1 },
+    'sub/C.md': { 'B.md': 1 },
+    'B.md': { 'A.md': 1 },
+    'E.md': { 'sub/C.md': 1 },
+  };
 
   const makeFile = (path: string): TFile => {
     const file = new TFile();
@@ -2287,67 +2273,22 @@ describe('file.backlinks', () => {
     return file;
   };
 
-  /** An app over REFS whose getBacklinksForFile is Obsidian's own: the whole walk, each reference resolved from its source, sources keyed in first-seen order. */
+  /** An app over RESOLVED_LINKS whose reads of `resolvedLinks` are counted. */
   const makeVault = () => {
-    const files = new Map(
-      ['A.md', 'B.md', 'sub/C.md', 'D.canvas', 'E.md'].map((path) => [
-        path,
-        makeFile(path),
-      ])
+    const files = ['A.md', 'B.md', 'sub/C.md', 'D.canvas', 'E.md'].map(
+      makeFile
     );
-    const byLinkpath = new Map<string, TFile>([
-      ['A', files.get('A.md')!],
-      ['B', files.get('B.md')!],
-      ['B.md', files.get('B.md')!],
-      ['sub/C', files.get('sub/C.md')!],
-      ['sub/C.md', files.get('sub/C.md')!],
-    ]);
     const app = new App();
-    app.vault.getAbstractFileByPath = (path: string) => files.get(path) ?? null;
-    const metadataCache = app.metadataCache as any;
-    metadataCache.getFirstLinkpathDest = (linkpath: string) =>
-      byLinkpath.get(linkpath) ?? null;
-    metadataCache.iterateAllRefs = vi.fn(
-      (callback: (sourcePath: string, ref: { link: string }) => void) => {
-        for (const [sourcePath, link] of REFS) {
-          callback(sourcePath, { link });
-        }
-      }
-    );
-    metadataCache.getBacklinksForFile = (file: TFile) => {
-      const data = new Map<string, unknown[]>();
-      metadataCache.iterateAllRefs(
-        (sourcePath: string, ref: { link: string }) => {
-          const target = metadataCache.getFirstLinkpathDest(
-            getLinkpath(ref.link),
-            sourcePath
-          );
-          if (target !== file) return;
-          data.set(sourcePath, [...(data.get(sourcePath) ?? []), ref]);
-        }
-      );
-      return { data };
-    };
-    const entries = [...files.values()].map((file) => ({
-      file,
-      getValue: vi.fn(),
-    }));
-    return { app, entries, iterateAllRefs: metadataCache.iterateAllRefs };
+    const resolvedLinksReads = vi.fn(() => RESOLVED_LINKS);
+    Object.defineProperty(app.metadataCache, 'resolvedLinks', {
+      get: resolvedLinksReads,
+    });
+    const entries = files.map((file) => ({ file, getValue: vi.fn() }));
+    return { app, entries, resolvedLinksReads };
   };
 
-  /** What the per-card getBacklinksForFile call gave a card: its sources' basenames in the order Obsidian reports them. */
-  const perCardBacklinks = (app: App, file: TFile): string | null => {
-    // Through the fake rather than the augment, which production code does not read
-    const { data } = (app.metadataCache as any).getBacklinksForFile(file) as {
-      data: Map<string, unknown[]>;
-    };
-    const sources = [...data.keys()];
-    if (sources.length === 0) return null;
-    const items = sources.map(
-      (path) => `[[${path.replace(/\.md$/, '').split('/').pop()}]]`
-    );
-    return MARKER_SENTINEL + JSON.stringify({ type: 'array', items });
-  };
+  const backlinkItems = (value: unknown): string[] =>
+    JSON.parse((value as string).slice(MARKER_SENTINEL.length)).items;
 
   const transform = (app: App, entries: any[], visibleProperties: string[]) =>
     transformBasesEntries(
@@ -2362,44 +2303,46 @@ describe('file.backlinks', () => {
       new WeakMap()
     );
 
-  it('gives every card of a batch the answer the per-card call gave, canvas references included', () => {
+  it('lists the sources of each card by basename in resolvedLinks order, canvas sources included', () => {
     const { app, entries } = makeVault();
 
     const cards = transform(app, entries, ['file.backlinks']);
 
-    cards.forEach((card, index) => {
-      expect(card.properties[0].value).toBe(
-        perCardBacklinks(app, entries[index].file)
-      );
-    });
-    // B: three sources, deduplicated, in walk order with the canvas last; E: none
-    expect(
-      JSON.parse(
-        (cards[1].properties[0].value as string).slice(MARKER_SENTINEL.length)
-      ).items
-    ).toEqual(['[[A]]', '[[C]]', '[[D.canvas]]']);
+    // A: B; B: the canvas first, then A and C; C: the canvas, A, E; D and E: none
+    expect(backlinkItems(cards[0].properties[0].value)).toEqual(['[[B]]']);
+    expect(backlinkItems(cards[1].properties[0].value)).toEqual([
+      '[[D.canvas]]',
+      '[[A]]',
+      '[[C]]',
+    ]);
+    expect(backlinkItems(cards[2].properties[0].value)).toEqual([
+      '[[D.canvas]]',
+      '[[A]]',
+      '[[E]]',
+    ]);
+    expect(cards[3].properties[0].value).toBeNull();
     expect(cards[4].properties[0].value).toBeNull();
   });
 
-  it('walks the vault references once for a whole batch', () => {
-    const { app, entries, iterateAllRefs } = makeVault();
+  it('reads resolvedLinks once for a whole batch', () => {
+    const { app, entries, resolvedLinksReads } = makeVault();
 
     transform(app, entries, ['file.backlinks']);
 
-    expect(iterateAllRefs).toHaveBeenCalledTimes(1);
+    expect(resolvedLinksReads).toHaveBeenCalledTimes(1);
   });
 
-  it('walks nothing for a batch that shows no backlinks', () => {
-    const { app, entries, iterateAllRefs } = makeVault();
+  it('reads nothing for a batch that shows no backlinks', () => {
+    const { app, entries, resolvedLinksReads } = makeVault();
 
     transform(app, entries, ['file.links']);
 
-    expect(iterateAllRefs).not.toHaveBeenCalled();
+    expect(resolvedLinksReads).not.toHaveBeenCalled();
   });
 
   // A grouped view transforms each group separately, and hands every group of one render the same context
-  it('walks the vault references once for every group sharing a context', () => {
-    const { app, entries, iterateAllRefs } = makeVault();
+  it('reads resolvedLinks once for every group sharing a context', () => {
+    const { app, entries, resolvedLinksReads } = makeVault();
     const context = createCardDataContext(
       makeSettings({ titleProperty: '' }),
       'none',
@@ -2411,12 +2354,12 @@ describe('file.backlinks', () => {
       transformBasesEntries(app, group, context, new WeakMap(), new WeakMap())
     );
 
-    expect(iterateAllRefs).toHaveBeenCalledTimes(1);
-    cards.forEach((card, index) => {
-      expect(card.properties[0].value).toBe(
-        perCardBacklinks(app, entries[index].file)
-      );
-    });
+    expect(resolvedLinksReads).toHaveBeenCalledTimes(1);
+    expect(backlinkItems(cards[1].properties[0].value)).toEqual([
+      '[[D.canvas]]',
+      '[[A]]',
+      '[[C]]',
+    ]);
   });
 });
 

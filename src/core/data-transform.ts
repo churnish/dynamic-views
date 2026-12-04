@@ -7,11 +7,8 @@ import {
   HTMLValue,
   StringValue,
   TFile,
-  getLinkpath,
   type App,
   type BasesEntry,
-  type MetadataCache,
-  type Reference,
 } from 'obsidian';
 import type { CardData } from './card-data';
 import type { ImageOutcome, ResolvedSettings } from '../types';
@@ -127,41 +124,31 @@ function resolveFileLinksProperty(
   return items.length === 0 ? null : toListMarker(items);
 }
 
-/** `MetadataCache.iterateAllRefs` (undocumented API, Obsidian 1.14.2): one callback per frontmatter link, link and embed in every Markdown file, then per reference in every canvas — the references `getBacklinksForFile` draws on for a single file. Declared here, not in the shared augments, because only the backlink index reads it. */
-interface MetadataCacheWithRefWalk extends MetadataCache {
-  iterateAllRefs(
-    callback: (sourcePath: string, reference: Reference) => void
-  ): void;
-}
-
-/** Each linked file's backlink sources, in the order `getBacklinksForFile` reports them. */
-type BacklinkIndex = Map<TFile, Set<string>>;
+/** Each linked file's path, mapped to the paths of the files that link to it, in Bases' own `file.backlinks` order. */
+type BacklinkIndex = Map<string, string[]>;
 
 /**
- * Every file's backlink sources, from one walk of the vault's references.
+ * Every file's backlink sources, from one pass over `metadataCache.resolvedLinks`.
  *
- * The walk and the per-reference resolution are `getBacklinksForFile`'s own, so each file gets the same sources in the same order, canvas references included. Not `resolvedLinks`: it orders sources by when each was resolved rather than by this walk, and lags an edit until its resolver queue drains.
+ * Bases' own `file.backlinks` lists sources in `resolvedLinks` key order, canvas sources included, and this index matched it on every card of a 6,562-card base (measured, Obsidian 1.15.1). Reading that value per card instead costs about 0.4 ms a card cold, against about 2 ms for this whole pass.
  */
 function buildBacklinkIndex(app: App): BacklinkIndex {
-  const metadataCache = app.metadataCache as MetadataCacheWithRefWalk;
   const index: BacklinkIndex = new Map();
-  metadataCache.iterateAllRefs((sourcePath, reference) => {
-    const target = metadataCache.getFirstLinkpathDest(
-      getLinkpath(reference.link),
-      sourcePath
-    );
-    if (!target) return;
-    let sources = index.get(target);
-    if (!sources) {
-      sources = new Set();
-      index.set(target, sources);
+  const { resolvedLinks } = app.metadataCache;
+  for (const sourcePath in resolvedLinks) {
+    for (const targetPath in resolvedLinks[sourcePath]) {
+      let sources = index.get(targetPath);
+      if (!sources) {
+        sources = [];
+        index.set(targetPath, sources);
+      }
+      sources.push(sourcePath);
     }
-    sources.add(sourcePath);
-  });
+  }
   return index;
 }
 
-/** A batch's backlink index, built by the first card that reads it, so a batch showing no backlinks never walks the vault. */
+/** A batch's backlink index, built by the first card that reads it, so a batch showing no backlinks never builds one. */
 type BacklinkIndexSource = (app: App) => BacklinkIndex;
 
 function createBacklinkIndexSource(): BacklinkIndexSource {
@@ -175,10 +162,7 @@ function resolveFileBacklinksProperty(
   filePath: string,
   backlinks: BacklinkIndexSource
 ): string | null {
-  const file = app.vault.getAbstractFileByPath(filePath);
-  if (!(file instanceof TFile)) return null;
-
-  const sources = backlinks(app).get(file);
+  const sources = backlinks(app).get(filePath);
   if (!sources) return null;
 
   const items: string[] = [];
@@ -502,7 +486,7 @@ export interface CardDataContext {
   urlProperties: readonly string[];
   /** Whether a row or the subtitle can show tags, so tag values are read at all. */
   needsTags: boolean;
-  /** The batch's backlink index: one vault walk for every card that shows `file.backlinks`, where `getBacklinksForFile` walked it once per card. */
+  /** The batch's backlink index: one pass over `resolvedLinks` for every card that shows `file.backlinks`. */
   backlinks: BacklinkIndexSource;
   /** Each property the color settings on Property read, once, with every setting's variable it feeds. */
   colorPropertyReads: readonly ColorPropertyRead[];

@@ -2315,9 +2315,12 @@ export class SharedCardRenderer {
           (e) => {
             e.preventDefault();
             e.stopPropagation();
-            // Mod reads as a bare new tab here, never Keymap.isModEvent's split or window, so the middle button is named outright
-            const newLeaf = e.button === 1 || e.metaKey || e.ctrlKey;
-            void this.app.workspace.openLinkText(link.url, '', newLeaf);
+            // isModEvent gives Mod a new tab, Mod+Alt a split and Mod+Alt+Shift a window, as on the card and title; a middle click reads as a new tab
+            void this.app.workspace.openLinkText(
+              link.url,
+              '',
+              Keymap.isModEvent(e)
+            );
           },
           signal
         );
@@ -2346,9 +2349,12 @@ export class SharedCardRenderer {
         (e) => {
           e.preventDefault();
           e.stopPropagation();
-          // Mod reads as a bare new tab here, never Keymap.isModEvent's split or window, so the middle button is named outright
-          const newLeaf = e.button === 1 || e.metaKey || e.ctrlKey;
-          void this.app.workspace.openLinkText(link.url, '', newLeaf);
+          // isModEvent gives Mod a new tab, Mod+Alt a split and Mod+Alt+Shift a window, as on the card and title; a middle click reads as a new tab
+          void this.app.workspace.openLinkText(
+            link.url,
+            '',
+            Keymap.isModEvent(e)
+          );
         },
         signal
       );

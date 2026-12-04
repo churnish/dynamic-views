@@ -79,8 +79,6 @@ declare module 'obsidian' {
     };
     /** Settings pane controller (undocumented API) */
     setting?: {
-      /** Navigate the open settings pane to a core or plugin tab; null when no such tab */
-      openTabById?(id: string): { id: string } | null;
       /** Close the settings pane */
       close?(): void;
     };

@@ -332,12 +332,6 @@ export function normalizePath(path: string): string {
   return path.replace(/\\/g, '/');
 }
 
-// Mock getLinkpath — strips a #heading or ^block subpath, as Obsidian's own does
-export function getLinkpath(linktext: string): string {
-  const match = /[#^]/.exec(linktext);
-  return match ? linktext.slice(0, match.index) : linktext;
-}
-
 // Mock setIcon
 export function setIcon(parent: HTMLElement, iconId: string): void {
   parent.setAttribute('data-icon', iconId);

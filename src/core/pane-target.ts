@@ -169,8 +169,7 @@ export function resolveUrlPaneType(
   return isLeafPinned(sourceLeaf) ? false : 'tab';
 }
 
-/** Web viewer when enabled and set to take external links, system browser
- *  otherwise. Callers gate on isWebUrl. */
+/** Web viewer when enabled and set to take external links, honoring paneType through its undocumented `openUrl`; window.open otherwise. Callers gate on isWebUrl. */
 export function openUrlInPane(
   app: App,
   url: string,
@@ -185,7 +184,6 @@ export function openUrlInPane(
     webViewer.openUrl(url, paneType);
     return;
   }
-  // Obsidian's own window.open path ends at shell.openExternal. A system browser
-  // has no panes, so paneType is dropped rather than translated.
+  // window.open reaches Web viewer too when it takes external links (measured, Obsidian 1.15.1), but as a new tab in the last-used window with modifiers ignored, so it serves only as the fallback; with Web viewer off it ends in the system browser, which has no panes for paneType.
   ownerWindow.open(url, '');
 }
