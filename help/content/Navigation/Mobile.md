@@ -18,6 +18,6 @@ To show the hidden interface without scrolling:
 
 ## Stop swipes from opening sidebars
 
-By default, on mobile, swipes in a view don't open [sidebars](https://obsidian.md/help/sidebar), so you don't accidentally open one when you [[Properties#Scroll long properties|scroll properties]] or swipe through [[Image formats/Thumbnail#Flip through images|thumbnail]] or [[Image formats/Cover#Flip through images|cover]] images. You can still open sidebars by swiping from the very left or right edge of the screen, or across the menus above the view. To let swipes in the view open sidebars too, turn off **Disable sidebar swipe** in **Settings → Dynamic Views → Other**.
+By default, on mobile, swipes in a view don't open [sidebars](https://obsidian.md/help/sidebar), so you don't accidentally open one when you [[Properties#Scroll long properties|scroll properties]] or swipe through [[Image formats/Thumbnail#Flip through images|thumbnail]] or [[Image formats/Cover#Flip through images|cover]] images. You can still open sidebars by swiping across the menus above the view. On iPhone and iPad, you can also swipe from the very left or right edge of the screen. To let swipes in the view open sidebars too, turn off **Disable sidebar swipe** in **Settings → Dynamic Views → Other**.
 
 When **Truncate long properties** in **Settings → Dynamic Views → Text** and **Disable image navigation** in **Settings → Dynamic Views → Images** are both on, nothing on a card moves sideways. Swipes in a view then open sidebars, and **Disable sidebar swipe** doesn't appear.

@@ -19,6 +19,8 @@ The **Image** section of the [View settings](https://obsidian.md/help/bases/view
 
 A card shows up to 10 images. When the base lists an image file rather than a note, its card shows that image, unless **Show file images** is **Never**.
 
+An image embedded with `#invert`, such as `![[Drawing.png#invert]]`, appears inverted on cards while Obsidian uses a dark [color scheme](https://obsidian.md/help/appearance#Color+scheme), as it does in the note.
+
 > [!info]+ Card links and YouTube videos
 > Images embedded in the note include the images of [[Link Embed and Auto Card Link|card links]] and the thumbnails of embedded [[YouTube]] videos, unless **Show card link images** or **Show YouTube thumbnails** is turned off in **Settings → Dynamic Views → Other**.
 
@@ -50,17 +52,13 @@ A color, icon, or text replaces the images [embedded](https://obsidian.md/help/e
 
 ### Attachments
 
-A link to a local [attachment](https://obsidian.md/help/attachments), such as `[[sunset.jpg]]`, or its path, such as `Attachments/sunset.jpg`, shows the image.
+A link to a local [attachment](https://obsidian.md/help/attachments), such as `[[sunset.jpg]]`, or its path, such as `Attachments/sunset.jpg`, shows the image. See [[#Accepted file formats]].
 
 A Markdown link to an image, such as `![Cover](cover.jpg)` or `[Cover](cover.jpg)`, shows the image only while [[Frontmatter Markdown Links]] is enabled.
 
-The following file types are supported: `.avif`, `.bmp`, `.gif`, `.jpeg`, `.jpg`, `.png`, `.svg`, `.webp`, and `.ico`.
-
 ### External images
 
-An external link (URL), such as `https://obsidian.md/images/banner.png`, shows the image. A Markdown link to an external image, such as `[Banner](https://obsidian.md/images/banner.png)`, shows it only while [[Frontmatter Markdown Links]] is enabled.
-
-The same file types are supported as for [[#Attachments|attachments]].
+An external link (URL), such as `https://obsidian.md/images/banner.png`, shows the image. A Markdown link to an external image, such as `[Banner](https://obsidian.md/images/banner.png)`, shows it only while [[Frontmatter Markdown Links]] is enabled. See [[#Accepted file formats]].
 
 ### Colors
 
@@ -68,7 +66,7 @@ A color, such as `#ffc0cb`, `pink`, or `rgb(255 192 203)`, fills the card image'
 
 ### Icons
 
-One or more emoji, such as `📚`, or a [Lucide](https://lucide.dev/icons/) icon name, such as `book-open` or `lucide-book-open`, shows the icon.
+One or more emoji, such as `📚`, or the name of a supported [Lucide](https://lucide.dev/icons/) icon.
 
 > [!tip]- Pick icons for your notes
 > To pick an emoji or Lucide icon from a list and save it to a property, use a community plugin like [[Pretty Properties]] or [[Notebook Navigator#Show note icons and colors on cards|Notebook Navigator]]. Note that icon packs downloaded in Notebook Navigator won't work with Dynamic Views.
@@ -78,6 +76,10 @@ One or more emoji, such as `📚`, or a [Lucide](https://lucide.dev/icons/) icon
 Text, such as `★★★★★`, `2026`, or `Draft`, shows as written, and can include [[#Icons|emoji]].
 
 Links and URLs don't show as text. A color name, such as `Gold`, shows the [[#Colors|color]], and an icon name, such as `star`, shows the [[#Icons|icon]]. To show the word instead, use [`html("Gold")`](https://obsidian.md/help/bases/functions#%60html()%60) in a formula.
+
+## Accepted file formats
+
+Attachments and external images can be `.avif`, `.bmp`, `.gif`, `.jpeg`, `.jpg`, `.png`, `.svg`, `.webp`, and `.ico` files.
 
 ## Dim images in dark mode
 

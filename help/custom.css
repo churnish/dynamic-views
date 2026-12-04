@@ -1549,7 +1549,7 @@ article .callout {
   border-radius: 8px;
 }
 
-/* Syntax colors as Help's: the code-blocks plugin (help/plugins/code-blocks) gives code blocks Prism's tokens, as Help's are, and these are Obsidian's own token rules from Help's stylesheet, in its order (later rules win ties), with the colors its --code-* variables take in each theme. */
+/* Syntax colors as Help shows them. The code-blocks plugin (help/plugins/code-blocks) splits code into Prism's tokens, as Help does. The colors below come from rendering every Prism token class on Help, alone and in every pair, in both themes: each class shows one color, and a token carrying two classes shows the color of the class on the higher level, so the levels below run from lowest to highest. Same-level classes never disagree, so their order within a level is free (alphabetical here). Strings in CSS code or in a style attribute show the property color over every level. */
 :root {
   --help-code-normal: var(--dark);
   --help-code-comment: var(--help-faint);
@@ -1567,68 +1567,64 @@ article .callout {
 article pre > code {
   color: var(--help-code-normal);
 
-  .token.important,
-  .token.bold {
+  /* Level 1: comments */
+  :is(.token.cdata, .token.comment, .token.doctype, .token.prolog) {
+    color: var(--help-code-comment);
+  }
+  /* Level 2: tags and constants */
+  :is(.token.constant, .token.deleted, .token.symbol, .token.tag) {
+    color: var(--help-code-tag);
+  }
+  /* Level 3: punctuation */
+  .token.punctuation {
+    color: var(--help-code-punctuation);
+  }
+  /* Level 4: values */
+  :is(.token.boolean, .token.number) {
+    color: var(--help-code-value);
+  }
+  /* Level 5: strings */
+  :is(.token.attr-name, .token.char, .token.inserted, .token.selector, .token.string) {
+    color: var(--help-code-string);
+  }
+  /* Level 6: operators */
+  .token.operator {
+    color: var(--help-code-operator);
+  }
+  /* Level 7: properties */
+  :is(.token.entity, .token.parameter, .token.property, .token.url, .token.variable) {
+    color: var(--help-code-property);
+  }
+  /* Level 8: functions */
+  :is(.token.atrule, .token.attr-value, .token.builtin, .token.class-name, .token.function, .token.property-access) {
+    color: var(--help-code-function);
+  }
+  /* Level 9: keywords */
+  .token.keyword {
+    color: var(--help-code-keyword);
+  }
+  /* Level 10: regular expressions and important */
+  :is(.token.important, .token.regex) {
+    color: var(--help-code-important);
+  }
+  /* Above every level: one more class in the selector outweighs any single token class */
+  &.language-css .token.string,
+  .style .token.string {
+    color: var(--help-code-property);
+  }
+
+  /* Type and opacity, which Help sets apart from color and which combine with it */
+  :is(.token.bold, .token.important) {
     font-weight: 700;
   }
   .token.italic {
     font-style: italic;
   }
-  .token.comment,
-  .token.prolog,
-  .token.doctype,
-  .token.cdata {
-    color: var(--help-code-comment);
-  }
   .token.namespace {
     opacity: 0.7;
   }
-  .token.tag,
-  .token.constant,
-  .token.symbol,
-  .token.deleted {
-    color: var(--help-code-tag);
-  }
-  .token.punctuation {
-    color: var(--help-code-punctuation);
-  }
-  .token.boolean,
-  .token.number {
-    color: var(--help-code-value);
-  }
-  .token.selector,
-  .token.attr-name,
-  .token.string,
-  .token.char,
-  .token.inserted {
-    color: var(--help-code-string);
-  }
-  .token.operator {
-    color: var(--help-code-operator);
-  }
-  .token.entity,
-  .token.parameter,
-  .token.property,
-  .token.url,
-  &.language-css .token.string,
-  .style .token.string,
-  .token.variable {
-    color: var(--help-code-property);
-  }
-  .token.atrule,
-  .token.attr-value,
-  .token.builtin,
-  .token.function,
-  .token.class-name,
-  .token.property-access {
-    color: var(--help-code-function);
-  }
-  .token.keyword {
-    color: var(--help-code-keyword);
-  }
-  .token.regex,
-  .token.important {
-    color: var(--help-code-important);
+  .token.entity {
+    cursor: help;
   }
 }
 

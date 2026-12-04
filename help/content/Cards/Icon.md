@@ -22,17 +22,13 @@ A [formula](https://obsidian.md/help/formulas) can return any of these values.
 
 ### Attachments
 
-A link to a local [attachment](https://obsidian.md/help/attachments), such as `[[rocket.svg]]`, or its path, such as `Attachments/rocket.svg`, shows the image at icon size.
+A link to a local [attachment](https://obsidian.md/help/attachments), such as `[[rocket.svg]]`, or its path, such as `Attachments/rocket.svg`, shows the image at icon size. See [[Image#Accepted file formats]].
 
 A Markdown link to an image, such as `![Rocket](rocket.svg)` or `[Rocket](rocket.svg)`, shows the image at icon size only while [[Frontmatter Markdown Links]] is enabled.
 
-The following file types are supported: `.avif`, `.bmp`, `.gif`, `.jpeg`, `.jpg`, `.png`, `.svg`, `.webp`, and `.ico`.
-
 ### External images
 
-An external link (URL), such as `https://obsidian.md/favicon.ico`, shows the image at icon size. A Markdown link to an external image, such as `[Favicon](https://obsidian.md/favicon.ico)`, shows it only while [[Frontmatter Markdown Links]] is enabled.
-
-The same file types are supported as for [[#Attachments|attachments]].
+An external link (URL), such as `https://obsidian.md/favicon.ico`, shows the image at icon size. A Markdown link to an external image, such as `[Favicon](https://obsidian.md/favicon.ico)`, shows it only while [[Frontmatter Markdown Links]] is enabled. See [[Image#Accepted file formats]].
 
 ### Colors
 
@@ -40,7 +36,7 @@ A color, such as `#ffc0cb`, `pink`, or `rgb(255 192 203)`, shows as a circle fil
 
 ### Icons
 
-One or more emoji, such as `📚`, or a [Lucide](https://lucide.dev/icons/) icon name, such as `book-open` or `lucide-book-open`, shows the icon.
+One or more emoji, such as `📚`, or the name of a supported [Lucide](https://lucide.dev/icons/) icon.
 
 > [!tip]- Pick icons for your notes
 > To pick an emoji or Lucide icon from a list and save it to a property, use a community plugin like [[Pretty Properties]] or [[Notebook Navigator#Show note icons and colors on cards|Notebook Navigator]]. Note that icon packs downloaded in Notebook Navigator won't work with Dynamic Views.

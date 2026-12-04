@@ -94,7 +94,7 @@ By default, on mobile, swipes across cards don't open [sidebars](https://obsidia
 
 ## Show icons and images
 
-A property row shows an icon or an image when its value comes from a [formula](https://obsidian.md/help/formulas) that uses the [`icon()` function](https://obsidian.md/help/bases/functions#%60icon()%60) with an icon name, or the [`image()` function](https://obsidian.md/help/bases/functions#%60image()%60) with a file path or URL.
+A property row can show an icon or an image from a [formula](https://obsidian.md/help/formulas). Use the [`icon()` function](https://obsidian.md/help/bases/functions#%60icon()%60) with the name of a supported [Lucide](https://lucide.dev/icons/) icon, or the [`image()` function](https://obsidian.md/help/bases/functions#%60image()%60) with a file path or URL. See [[Image#Accepted file formats]].
 
 For example, this formula shows a check mark for finished books, and an open book for all others:
 
@@ -110,6 +110,7 @@ if(cover, image(cover), icon("image-off"))
 
 To show a formula on cards, select it in the ![[lucide-list.svg#icon]] **Properties** menu, like any other property.
 
+- Icons and images are as tall as the text.
 - In a [list property](https://obsidian.md/help/properties#List), each item draws its own icon or image.
 - The [[Title, subtitle, and text preview|subtitle]] shows icons and images the same way.
 - If an image doesn't load, the row shows its text or link instead.

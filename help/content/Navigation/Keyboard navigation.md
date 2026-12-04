@@ -24,7 +24,11 @@ Keyboard navigation stops when you press `Escape`, select a card with your mouse
 | Delete the card's file | `Delete` | `Command+Backspace` |
 | Stop keyboard navigation | `Escape` | |
 
-On iPhone and iPad, use the macOS shortcuts. On Android, use the Windows and Linux shortcuts.
+On iPad and iPhone, use the macOS shortcuts. On Android, use the Windows and Linux shortcuts.
+
+## Use checkboxes and the URL button
+
+Press `Tab` on the card with the outline to move to its [[Properties#Check off checkbox properties|checkbox properties]] and its [[URL property#Use the URL button|URL button]]. Press `Space` to check or uncheck a checkbox, or `Enter` to open the URL. On iPad and iPhone, press `Option+Tab` instead of `Tab`.
 
 ## Open files as you move
 

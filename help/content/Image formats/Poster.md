@@ -34,7 +34,7 @@ By default, **Interact to show details** is off, and the card content always sho
 When it's on, the card shows only its image until you interact with it:
 
 - On desktop, hover over the card to show its content.
-- On mobile, tap the card. Once its content shows, tap the title to open the note. If the card has no title, touch and hold it, and then select **Open link**. To hide the content again, tap the card. Showing the content of another card in the view hides it on the first.
+- On mobile, tap the card. Once its content shows, tap the title to open the note. If the card has no title, touch and hold it, and then select **Open link** on a phone or **Open in new tab** on a tablet. To hide the content again, tap the card. Showing the content of another card in the view hides it on the first.
 
 Content that doesn't fit in the card scrolls once it shows.
 

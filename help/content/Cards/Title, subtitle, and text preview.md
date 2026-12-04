@@ -54,7 +54,7 @@ By default, selecting anywhere on a card opens its file. To open it in a new tab
 
 [Page preview](https://obsidian.md/help/plugins/page-preview), the file's context menu, and [dragging](https://obsidian.md/help/drag-and-drop) the file work from the title instead of from the whole card.
 
-In a view with no **Title property**, this setting has no effect, and selecting a card opens its file. A card whose **Title property** is empty shows a dash as its title, and the dash opens the file.
+In a view with no **Title property**, this setting has no effect, and selecting a card opens its file. A card whose **Title property** is empty or missing shows a dash as its title, and the dash opens the file.
 
 ## Show the file type
 
