@@ -1096,9 +1096,18 @@ export abstract class CardViewShared
       return;
     }
     const shown = pane ?? this.readPane();
-    const lastFocused = this.mountedCardEl(this.cardNavMemory.lastFocusedPath);
-    if (lastFocused && this.isCardWhollyOnScreen(lastFocused, shown)) {
-      this.cardRenderer.moveTabStop(lastFocused);
+    const lastFocusedPath = this.cardNavMemory.lastFocusedPath;
+    // From the snapshot, which holds every mounted card and its rect: a content-hidden card paints nothing, so it never counts as shown
+    const lastFocused =
+      lastFocusedPath === null
+        ? undefined
+        : shown.cards.find(({ card }) => card.dataset.path === lastFocusedPath);
+    if (
+      lastFocused &&
+      !lastFocused.card.classList.contains(CONTENT_HIDDEN_CLASS) &&
+      fitsInPane(lastFocused.rect, shown.portRect, shown.visibleTop)
+    ) {
+      this.cardRenderer.moveTabStop(lastFocused.card);
       return;
     }
     const target = this.tabStopCardInPane(shown);
@@ -1144,15 +1153,6 @@ export abstract class CardViewShared
     return this.containerEl.querySelector<HTMLElement>(
       `.card[data-path="${CSS.escape(path)}"]`
     );
-  }
-
-  /** Whether all of `card` shows in the pane `pane` read. A content-hidden card paints nothing, so it never counts. */
-  private isCardWhollyOnScreen(
-    card: HTMLElement,
-    { portRect, visibleTop }: PaneSnapshot
-  ): boolean {
-    if (card.classList.contains(CONTENT_HIDDEN_CLASS)) return false;
-    return fitsInPane(card.getBoundingClientRect(), portRect, visibleTop);
   }
   // #endregion Tab stop
 

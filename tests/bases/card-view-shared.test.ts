@@ -53,7 +53,6 @@ import {
   CONTENT_HIDDEN_CLASS,
   markStaleTextPreviewClamp,
 } from '../../src/core/content-visibility';
-import { installFakeRaf } from '../helpers/frame-queue';
 import { PENDING_DELETE_FOCUS_TTL_MS } from '../../src/core/constants';
 import type { VirtualCardRect } from '../../src/core/keyboard-nav';
 import { matchFocusVisible } from '../helpers/scroll-port';

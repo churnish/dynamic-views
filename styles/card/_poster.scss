@@ -1,5 +1,6 @@
 @use 'backdrop' as *;
 @use '../color-presets' as *;
+@use '../ink-bleed' as *;
 
 /* Poster setup: position, overflow, card-content scroll, poster element */
 /* Scrollable card content exists only outside `poster-static` — that is, only
@@ -69,16 +70,10 @@
     object-position: var(--dynamic-views-poster-contain-position, center);
   }
 
-  /* Room for the property block's inline bleed. .card-properties takes
-     --size-2-1 of inline padding pulled back by an equal negative margin, so a
-     checkbox's focus ring survives its clip (_properties.scss). Here
-     .card-content is a scroll container, which clips at its padding box: the
-     bleed made every poster card scroll sideways by 2px and cut the ring's
-     start strip. A matching padding pulled back by equal negative margins
-     moves the clip boundary out by exactly the bleed and moves nothing else. */
+  /* .card-content is a scroll container, which clips at its padding box: the property block's inline bleed and the tag rows' block bleed (_properties.scss) each reach past it, so without matching room every poster card scrolled 2px sideways and down, cut a checkbox ring's start strip, and lost the poster clip's no-overflow early return (measured). */
   .card.image-format-poster .card-content {
-    padding-inline: var(--size-2-1);
-    margin-inline: calc(-1 * var(--size-2-1));
+    @include ink-bleed(inline);
+    @include ink-bleed(block-end);
   }
 }
 

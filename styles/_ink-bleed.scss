@@ -1,0 +1,10 @@
+// Ink bleed: room past a clip or scroll boundary for ink drawn outside a box, such as a checkbox's focus ring (app.css: box-shadow 0 0 0 2px) or a tag's bottom border. Padding moves the boundary out and an equal negative margin cancels it, so nothing moves.
+// This module emits NO CSS, so `@use`-ing it cannot disturb the cascade order main.scss establishes.
+
+$ink-bleed: var(--size-2-1);
+
+// $sides: 'inline', 'block' or one edge such as 'block-end'. Every box on one bleed path takes the same width: a scroll container above a bleeding box must move its own boundary out by exactly as much, or the bleed scrolls.
+@mixin ink-bleed($sides) {
+  padding-#{$sides}: $ink-bleed;
+  margin-#{$sides}: calc(-1 * #{$ink-bleed});
+}

@@ -30,7 +30,8 @@ import {
   toVirtualCardRect,
   type VirtualCardRect,
 } from '../../src/core/keyboard-nav/nav-target';
-import { VIEW_DEFAULTS } from '../../src/constants';
+import { PLUGIN_SETTINGS, VIEW_DEFAULTS } from '../../src/constants';
+import { MARKER_SENTINEL } from '../../src/core/constants';
 import type { CardNavMemory, ResolvedSettings } from '../../src/types';
 import { deferred, flushMicrotasks, type Deferred } from '../helpers/async';
 import {
@@ -65,7 +66,7 @@ vi.mock('../../src/core/pane-target', async (importOriginal) => ({
 }));
 
 const NOTE_ENTRY = { file: { basename: 'Note' } } as unknown as BasesEntry;
-const SETTINGS = { ...VIEW_DEFAULTS } as ResolvedSettings;
+const SETTINGS = { ...PLUGIN_SETTINGS, ...VIEW_DEFAULTS } as ResolvedSettings;
 const CARD_WIDTH = 100;
 const CARD_HEIGHT = 80;
 
@@ -104,8 +105,8 @@ interface Fixture {
   };
   /** The view's cardNavMemory, whose last-focused note onFocusChange records as the view's own hooks do. */
   memory: CardNavMemory;
-  /** Render one more card at `index`, as a view's mount would, for `path` or `Note <index>.md`. */
-  mount: (index: number, path?: string) => CardHandle;
+  /** Render one more card at `index`, as a view's mount would, for `path` or `Note <index>.md`, with any further card data in `data`. */
+  mount: (index: number, path?: string, data?: Partial<CardData>) => CardHandle;
   /** What a view's full render does to the cards: the renderer's cleanup discards them all, then `paths` are drawn afresh. */
   fullRender: (paths: readonly string[]) => HTMLElement[];
   /** Removes the container's focus handlers, which the view's bindKeyboardNavContainer installs. */
@@ -113,7 +114,11 @@ interface Fixture {
 }
 
 /** `slots` renders each card into a slot of its own, as both views do, rather than straight into the container. The container gets the focus handlers a view binds, so focus leaving the cards switches the ring off as it does in a view. */
-function renderRow(count: number, slots = false): Fixture {
+function renderRow(
+  count: number,
+  slots = false,
+  data?: Partial<CardData>
+): Fixture {
   const app = makeApp();
   const renderer = new SharedCardRenderer(app as never, {} as never, {
     current: null,
@@ -144,13 +149,17 @@ function renderRow(count: number, slots = false): Fixture {
         0
       )
     );
-  const mount = (index: number, path = `Note ${index}.md`): CardHandle => {
+  const mount = (
+    index: number,
+    path = `Note ${index}.md`,
+    extra = data
+  ): CardHandle => {
     const parent = slots
       ? container.appendChild(document.createElement('div'))
       : container;
     const handle = renderer.renderCard(
       parent,
-      { path, title: path.replace(/\.md$/, '') } as CardData,
+      { path, title: path.replace(/\.md$/, ''), ...extra } as CardData,
       NOTE_ENTRY,
       SETTINGS,
       {
@@ -226,8 +235,8 @@ afterEach(() => {
 });
 
 /** renderRow, with the renderer and the container's focus handlers torn down after the test, so no Mod release listener outlives it. */
-function row(count: number, slots = false): Fixture {
-  const fixture = renderRow(count, slots);
+function row(count: number, slots = false, data?: Partial<CardData>): Fixture {
+  const fixture = renderRow(count, slots, data);
   renderers.push(fixture.renderer);
   focusCleanups.push(fixture.focusCleanup);
   return fixture;
@@ -315,6 +324,24 @@ describe('card keydown: arrows', () => {
     expect(isKeyboardNavActive(container)).toBe(false);
   });
 });
+
+/** A checked checkbox property and a URL button, the controls a card draws in the Tab order. */
+const CONTROLS = {
+  properties: [
+    {
+      name: 'done',
+      value:
+        MARKER_SENTINEL + JSON.stringify({ type: 'checkbox', checked: true }),
+    },
+  ],
+  hasValidUrl: true,
+  urlValue: 'https://example.com',
+} as unknown as Partial<CardData>;
+
+const checkboxOf = (card: HTMLElement) =>
+  card.querySelector<HTMLInputElement>('input.metadata-input-checkbox')!;
+const urlButtonOf = (card: HTMLElement) =>
+  card.querySelector<HTMLAnchorElement>('a.card-url-button')!;
 
 describe('roving tab stop', () => {
   it('puts the stop on the first card to mount while no card carries one', () => {
@@ -415,22 +442,37 @@ describe('roving tab stop', () => {
     expect(tabIndices([remounted, cards[1], cards[2]])).toEqual([-1, -1, 0]);
   });
 
-  // Otherwise Tab into a scrolled view lands on the first mounted card's checkbox, above the pane, before any card's stop
-  it("keeps only the stop card's checkboxes in the Tab order as the stop moves", () => {
-    const { cards, renderer } = row(3);
-    const boxes = cards.map((card) => {
-      const box = card.appendChild(document.createElement('input'));
-      box.type = 'checkbox';
-      box.className = 'metadata-input-checkbox';
-      box.tabIndex = -1;
-      return box;
-    });
+  // Otherwise Tab into a scrolled view lands on the first mounted card's control, above the pane, before any card's stop
+  it('draws checkbox properties and the URL button in the Tab order only in the stop card, and keeps them there as the stop moves', () => {
+    const { cards, renderer } = row(3, false, CONTROLS);
+    const boxes = cards.map(checkboxOf);
+    const buttons = cards.map(urlButtonOf);
+    expect(tabIndices(boxes)).toEqual([0, -1, -1]);
+    expect(tabIndices(buttons)).toEqual([0, -1, -1]);
 
     renderer.moveTabStop(cards[1]);
     expect(tabIndices(boxes)).toEqual([-1, 0, -1]);
+    expect(tabIndices(buttons)).toEqual([-1, 0, -1]);
+  });
 
-    renderer.moveTabStop(cards[2]);
-    expect(tabIndices(boxes)).toEqual([-1, -1, 0]);
+  // A click focuses the control alone, never the card, so without this Tab skipped the card's other controls
+  it('moves the stop to the card whose control takes focus', () => {
+    const { cards } = row(3, false, CONTROLS);
+
+    checkboxOf(cards[2]).focus();
+
+    expect(tabIndices(cards)).toEqual([-1, -1, 0]);
+    expect(tabIndices(cards.map(urlButtonOf))).toEqual([-1, -1, 0]);
+  });
+
+  it('rewrites nothing when the stop is placed on the card already holding it', () => {
+    const { cards, renderer } = row(2, false, CONTROLS);
+    const query = vi.spyOn(cards[0], 'querySelectorAll');
+
+    renderer.moveTabStop(cards[0]);
+
+    expect(query).not.toHaveBeenCalled();
+    expect(tabIndices(cards)).toEqual([0, -1]);
   });
 
   it('leaves no stop behind once the renderer is cleaned up, so the next render seeds afresh', () => {

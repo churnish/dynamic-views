@@ -115,7 +115,7 @@ $view-bg-schemes: (
   contain: paint;
 }
 
-/* Two-frame momentum kill on mobile for a resize mid-scroll — see killMomentum() in card-view-shared.ts. Both axes: WebKit keeps the async scrolling node while either axis is scroll or auto. !important: .bases-view is Obsidian-owned. */
+/* Momentum kill off desktop — see MOMENTUM_KILL_CLASS in card-view-shared.ts: two frames in killMomentum() for a resize settle mid-scroll or a mobile Tab mid-flick, and until the gesture goes quiet in the Tab glide hold (holdWheelGesture()). Both axes: WebKit keeps the async scrolling node while either axis is scroll or auto. !important: .bases-view is Obsidian-owned. */
 .bases-view.dynamic-views-momentum-kill {
   overflow: hidden !important;
 }

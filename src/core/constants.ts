@@ -117,7 +117,7 @@ export const VIEWER_DISMISS_SUPPRESS_MS = 300;
 /** Touch tap threshold (ms) — presses longer than this suppress file-open on lift. */
 export const TOUCH_TAP_THRESHOLD_MS = 200;
 
-/** Delay (ms) before touch press feedback appears. A press, a scroll and an image swipe are indistinguishable at pointerdown, so the press waits long enough for the other two to declare themselves by moving: short enough to feel immediate on a real press, long enough that a scroll or swipe never flashes the highlight, since one clears SCRUB_DIRECTION_THRESHOLD or is canceled well inside it. Measured on iPad Grid: a highlight switched on at pointerdown and off as a flick's finger lifted stopped the flick's momentum within 60–150ms. */
+/** Delay (ms) before touch press feedback appears: long enough for a scroll or an image swipe to clear SCRUB_DIRECTION_THRESHOLD or be canceled first, short enough to feel immediate on a real press. Why a press waits at all: `setupTouchPress`'s pointerdown handler. */
 export const TOUCH_PRESS_DEFER_MS = 120;
 
 /** Minimum time (ms) the press highlight stays visible once it has appeared. Measured from activation, not from pointerdown, so it adds to TOUCH_PRESS_DEFER_MS instead of overlapping it: the defer decides whether the highlight appears at all, this floor only decides how long it lingers once it has. */

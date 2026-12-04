@@ -1,4 +1,5 @@
 @use 'card/poster';
+@use 'ink-bleed' as *;
 
 // The property box's height: one line of the row's own text, resolved where it's used so each row takes its own line height.
 $property-value-height: 1lh;
@@ -68,8 +69,7 @@ $property-value-height: 1lh;
 
   /* Headroom for a scrolling row's tag borders, cancelled by the margin so the row keeps its box. On iOS and iPadOS a row that overflows scrolls as its own compositing layer, whose clip snaps to device pixels and cut 1–2 of the 3 device pixels in a tag's bottom border (iOS Simulator at 3x: the tag fit with ~0.15px to spare in layout). Scoped to .card-properties: the subtitle clips its own wrapper in card/_title-area.scss. */
   .card-properties .property-value-wrapper {
-    padding-block: var(--size-2-1);
-    margin-block: calc(-1 * var(--size-2-1));
+    @include ink-bleed(block);
   }
 
   /* A checkbox value is one 14px box that never needs to scroll, and the scroll container clipped its focus ring, which app.css draws 2px outside the box, at the wrapper's left edge in every name position (measured) */
@@ -157,8 +157,7 @@ $property-value-height: 1lh;
     overflow-x: clip;
     overflow-y: visible;
     /* Room for a checkbox's focus ring, which app.css draws 2px outside the box (box-shadow 0 0 0 2px): this box clips sideways, and a checkbox at its left edge lost the ring's outer strip (measured, names above or hidden). The negative margin cancels the padding, so nothing moves. */
-    padding-inline: var(--size-2-1);
-    margin-inline: calc(var(--size-2-1) * -1);
+    @include ink-bleed(inline);
     display: flex;
     flex-direction: column;
     gap: var(--size-4-2);

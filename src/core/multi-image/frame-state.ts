@@ -25,6 +25,9 @@ interface FrameEntry {
 
 const frameState = new WeakMap<HTMLImageElement, FrameEntry>();
 
+/** Multi-image covers and thumbnails: the surfaces a hover scrubs and a touch swipes through their images. */
+export const SCRUB_SURFACE_SELECTOR =
+  '.card-thumbnail.multi-image, .card-cover.multi-image';
 /** A multi-image surface's frame element on screen. */
 export const FRAME_CURRENT_CLASS = 'multi-image-frame-current';
 /** A multi-image surface's frame element a slide brings in, hidden while no slide runs. */

@@ -14,6 +14,7 @@ import {
   awaitsFrame,
   frameRaw,
   roleElements,
+  SCRUB_SURFACE_SELECTOR,
   watchFrameStepDown,
 } from './multi-image/frame-state';
 import { registerHistoryBack } from './history-back';
@@ -23,7 +24,6 @@ import {
   canHoverInput,
   endCardHover,
   isHoverPointer,
-  SCRUB_SURFACE_SELECTOR,
   setInteractSource,
 } from './hover-and-touch';
 import { armViewerDismissal, VIEWER_ACTIVE_CLASS } from './viewer-dismissal';

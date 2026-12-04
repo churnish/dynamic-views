@@ -226,6 +226,7 @@ dynamic-views/
 │   ├── _grid-masonry-shared.scss     # Shared card views layout: groups, group headings, card foundation, content-visibility
 │   ├── _grid-view.scss               # Grid: CSS Grid columns, subgrid, grid spacing
 │   ├── _hover-and-touch.scss          # Hover and touch visual feedback, cursor gating
+│   ├── _ink-bleed.scss               # Ink bleed mixin: room past a clip or scroll boundary for focus rings and tag borders, cancelled by a negative margin (emits no CSS)
 │   ├── _image-viewer.scss            # Image viewer overlay, chrome, cursor rules
 │   ├── _masonry-view.scss            # Masonry: absolute positioning, container rules, transitions
 │   ├── _properties.scss              # Property row system, labels, timestamps, paths, paired property layout

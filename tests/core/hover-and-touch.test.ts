@@ -521,7 +521,7 @@ describe('canPointerSwipe', () => {
 });
 
 /** Card DOM as shared-renderer builds it: the press is wired on `.card`, with the body and an image swipe surface as descendants, so a press can land on either. */
-function buildPressCard(swipeSurfaceClasses = 'card-cover card-cover-slide'): {
+function buildPressCard(): {
   cardEl: HTMLElement;
   bodyEl: HTMLElement;
   swipeEl: HTMLElement;
@@ -532,7 +532,7 @@ function buildPressCard(swipeSurfaceClasses = 'card-cover card-cover-slide'): {
   bodyEl.className = 'card-body';
   cardEl.appendChild(bodyEl);
   const swipeEl = document.createElement('div');
-  swipeEl.className = swipeSurfaceClasses;
+  swipeEl.className = 'card-cover multi-image';
   cardEl.appendChild(swipeEl);
   return { cardEl, bodyEl, swipeEl };
 }
@@ -652,6 +652,8 @@ describe('setupTouchPress', () => {
         pointerId: 3,
       })
     );
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
+    expect(onActivate).toHaveBeenCalledOnce();
 
     el.dispatchEvent(
       new PointerEvent('pointerleave', { pointerType: 'mouse', pointerId: 1 })
@@ -659,6 +661,24 @@ describe('setupTouchPress', () => {
     vi.runAllTimers();
 
     expect(onDeactivate).not.toHaveBeenCalled();
+  });
+
+  it('keeps a pending press through another pointer leaving the card', () => {
+    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
+    el.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        pointerType: 'touch',
+        pointerId: 3,
+      })
+    );
+
+    el.dispatchEvent(
+      new PointerEvent('pointerleave', { pointerType: 'mouse', pointerId: 1 })
+    );
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
+
+    expect(onActivate).toHaveBeenCalledOnce();
   });
 
   it('should not activate on mouse pointerdown', () => {
@@ -708,22 +728,6 @@ describe('setupTouchPress', () => {
     expect(onDeactivate).toHaveBeenCalledOnce();
   });
 
-  it('should enforce minimum 100ms visible duration', () => {
-    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
-    el.dispatchEvent(
-      new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' })
-    );
-    // Immediate pointerup
-    el.dispatchEvent(
-      new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' })
-    );
-    // Not yet deactivated
-    expect(onDeactivate).not.toHaveBeenCalled();
-    // After 100ms
-    vi.advanceTimersByTime(100);
-    expect(onDeactivate).toHaveBeenCalledOnce();
-  });
-
   it('a press inside the previous min-visible window keeps its own highlight', () => {
     // deactivate() clears a pending timer, but a press never goes through
     // deactivate. Without activate() clearing it too, the first cycle's timer
@@ -752,18 +756,8 @@ describe('setupTouchPress', () => {
     expect(onDeactivate).toHaveBeenCalledOnce();
   });
 
-  it('defers the press on a swipe surface until the defer window elapses', () => {
-    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
-
-    touch(swipeEl, 'pointerdown', { clientX: 40, clientY: 40 });
-    expect(onActivate).not.toHaveBeenCalled();
-
-    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
-    expect(onActivate).toHaveBeenCalledOnce();
-  });
-
-  // A scroll of the pane starts on the card body: a highlight switched on at pointerdown and off at the flick's lift stopped its momentum on iPad
-  it('defers the press off a swipe surface too, where a scroll starts', () => {
+  // A highlight switched on at pointerdown and off at a flick's lift stopped its momentum on iPad
+  it('defers the press until the defer window elapses', () => {
     setupTouchPress(el, onActivate, onDeactivate, controller.signal);
 
     touch(bodyEl, 'pointerdown', { clientX: 40, clientY: 40 });
@@ -787,34 +781,6 @@ describe('setupTouchPress', () => {
     vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS * 2);
     expect(onActivate).not.toHaveBeenCalled();
     expect(onDeactivate).not.toHaveBeenCalled();
-  });
-
-  // The Slide-mode cover carries `card-cover-slide` and no `multi-image`
-  // class. A selector listing only `multi-image` matched nothing here, so a
-  // Slide swipe activated at pointerdown and held the highlight all gesture.
-  it('defers on a Slide cover, which carries no multi-image class', () => {
-    ({ cardEl: el, swipeEl } = buildPressCard('card-cover card-cover-slide'));
-    expect(swipeEl.classList.contains('multi-image')).toBe(false);
-    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
-
-    touch(swipeEl, 'pointerdown', { clientX: 40, clientY: 40 });
-
-    expect(onActivate).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    'card-cover card-cover-slide',
-    'card-cover multi-image',
-    'card-thumbnail multi-image',
-  ])('defers on a "%s" surface', (classes) => {
-    ({ cardEl: el, swipeEl } = buildPressCard(classes));
-    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
-
-    touch(swipeEl, 'pointerdown', { clientX: 40, clientY: 40 });
-    expect(onActivate).not.toHaveBeenCalled();
-
-    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
-    expect(onActivate).toHaveBeenCalledOnce();
   });
 
   it('cancels the pending press once the finger moves past the threshold horizontally', () => {
@@ -932,11 +898,8 @@ describe('setupTouchPress', () => {
     expect(onActivate).not.toHaveBeenCalled();
   });
 
-  // Two press-release cycles inside the min-visible window each schedule a
-  // deactivate timer. The sequence is call-balanced, so only the teardown leak
-  // exposes it: abort clears one handle, and the stranded one fires
-  // onDeactivate on a card the caller has already torn down.
-  it('strands no deactivate timer when two presses land inside the min-visible window', () => {
+  // Two press-release cycles inside the min-visible window each schedule a linger timer. The sequence is call-balanced, so only the teardown leak exposes it: abort clears one handle, and the stranded one fires onDeactivate on a card the caller has already torn down.
+  it('strands no linger timer when two presses land inside the min-visible window', () => {
     setupTouchPress(el, onActivate, onDeactivate, controller.signal);
 
     touch(bodyEl, 'pointerdown');
@@ -952,6 +915,45 @@ describe('setupTouchPress', () => {
     vi.advanceTimersByTime(TOUCH_PRESS_MIN_VISIBLE_MS * 2);
 
     expect(onDeactivate).not.toHaveBeenCalled();
+  });
+
+  it('takes the scroll watch off the document when the press ends', () => {
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
+    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
+
+    touch(bodyEl, 'pointerdown');
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
+    touch(bodyEl, 'pointerup');
+    expect(removeSpy).not.toHaveBeenCalledWith(
+      'scroll',
+      expect.any(Function),
+      true
+    );
+
+    vi.advanceTimersByTime(TOUCH_PRESS_MIN_VISIBLE_MS);
+    expect(onDeactivate).toHaveBeenCalledOnce();
+    expect(removeSpy).toHaveBeenCalledWith(
+      'scroll',
+      expect.any(Function),
+      true
+    );
+    removeSpy.mockRestore();
+  });
+
+  it('takes the scroll watch off the document when the signal aborts mid-press', () => {
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
+    setupTouchPress(el, onActivate, onDeactivate, controller.signal);
+
+    touch(bodyEl, 'pointerdown');
+    vi.advanceTimersByTime(TOUCH_PRESS_DEFER_MS);
+    controller.abort();
+
+    expect(removeSpy).toHaveBeenCalledWith(
+      'scroll',
+      expect.any(Function),
+      true
+    );
+    removeSpy.mockRestore();
   });
 });
 

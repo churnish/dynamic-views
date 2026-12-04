@@ -302,10 +302,10 @@ export interface CardKeyboardNavHooks {
   onCardDeleteSettled: (path: string) => void;
 }
 
-/** A card's own controls that Tab can reach: the checkbox properties, the only focusable element a card draws besides itself (its links, tags and title take tabindex -1). */
-const CARD_TABBABLE_CONTROL_SELECTOR = 'input.metadata-input-checkbox';
+/** A card's own controls that Tab can reach: the checkbox properties and the URL button, an anchor with an href, the only focusable elements a card draws besides itself (its other links, tags and title take tabindex -1). */
+const CARD_TABBABLE_CONTROL_SELECTOR = `input.metadata-input-checkbox, a${URL_ICON_SELECTOR}`;
 
-/** Put a card's controls in the Tab order or take them out, so only the card holding the view's tab stop exposes them, as the roving tabindex treats the cards themselves: otherwise Tab into a scrolled view lands on the first mounted card's checkbox, above the pane, before any card's stop. */
+/** Put a card's controls in the Tab order or take them out, so only the card holding the view's tab stop exposes them, as the roving tabindex treats the cards themselves: otherwise Tab into a scrolled view lands on the first mounted card's control, above the pane, before any card's stop. */
 function setCardControlsTabbable(cardEl: HTMLElement, tabbable: boolean): void {
   for (const control of cardEl.querySelectorAll<HTMLElement>(
     CARD_TABBABLE_CONTROL_SELECTOR
@@ -314,8 +314,8 @@ function setCardControlsTabbable(cardEl: HTMLElement, tabbable: boolean): void {
   }
 }
 
-/** Whether a control drawn in `el`'s card belongs in the Tab order: the card holds the view's tab stop, or it takes no part in the roving tabindex (rendered without keyboard navigation, so no tabindex). */
-function isInTabStopCard(el: HTMLElement): boolean {
+/** Whether a control drawn in `el`'s card belongs in the Tab order: the card holds the view's tab stop, or it takes no part in the roving tabindex (rendered without keyboard navigation, so it has no tabindex and every control stays tabbable). */
+function isCardControlTabbable(el: HTMLElement): boolean {
   const card = el.closest<HTMLElement>('.card');
   return !card?.hasAttribute('tabindex') || card.tabIndex === 0;
 }
@@ -1837,6 +1837,9 @@ export class SharedCardRenderer {
   /** Counts the opens Mod+Arrow starts, so only the newest open's completion hands focus back to its card. */
   private navigateOpenGeneration = 0;
 
+  /** The poster card whose hover intent last activated, so the next one clears its reveal without searching the view. Drag and the image viewer also drop the class, so this can name a card that no longer carries it; removing it again is harmless. */
+  private posterHoverCard: HTMLElement | null = null;
+
   /** The card carrying this view's one tab stop (tabindex 0). Moved on every card focus, and by the view onto the card Tab should land on wherever the pane's visible cards settle. */
   private tabStopCard: HTMLElement | null = null;
   /** The note whose card last left the view carrying the stop, so its own card takes the stop back when it mounts again, as when an in-place update or a column change rebuilds it; null once the stop has moved anywhere else. */
@@ -1844,7 +1847,12 @@ export class SharedCardRenderer {
 
   /** Make `cardEl` the view's one tab stop, taking the stop off the card that had it. Public for the view, which places the stop where Tab lands without scrolling the pane. */
   public moveTabStop(cardEl: HTMLElement): void {
-    if (this.tabStopCard && this.tabStopCard !== cardEl) {
+    // The view re-picks the same card at most scroll idles, render ends and Tab presses: nothing to rewrite
+    if (this.tabStopCard === cardEl) {
+      this.tabStopHandOffPath = null;
+      return;
+    }
+    if (this.tabStopCard) {
       this.tabStopCard.tabIndex = -1;
       setCardControlsTabbable(this.tabStopCard, false);
     }
@@ -2601,6 +2609,15 @@ export class SharedCardRenderer {
         this.moveTabStop(cardEl);
       }
 
+      // A click on a control in a card without the stop focuses the control alone, never the card, so the card's focus listener below does not run: the stop moves here, or Tab would skip the card's other controls and Shift+Tab could not reach the card
+      cardEl.addEventListener(
+        'focusin',
+        (e) => {
+          if (e.target !== cardEl) this.moveTabStop(cardEl);
+        },
+        { signal }
+      );
+
       cardEl.addEventListener(
         'focus',
         () => {
@@ -2796,17 +2813,25 @@ export class SharedCardRenderer {
     if (isPoster && settings.interactToShowDetails && context.canPrimaryHover) {
       subscribeCardHoverIntent(cardEl, {
         onActivate: () => {
-          cardEl
-            .closest('.dynamic-views')
-            ?.querySelector('.card.poster-hover-active')
-            ?.classList.remove('poster-hover-active');
+          if (this.posterHoverCard !== cardEl) {
+            this.posterHoverCard?.classList.remove('poster-hover-active');
+          }
+          this.posterHoverCard = cardEl;
           cardEl.classList.add('poster-hover-active');
         },
         onDeactivate: () => {
+          if (this.posterHoverCard === cardEl) this.posterHoverCard = null;
           cardEl.classList.remove('poster-hover-active');
           resetPosterScroll(cardEl);
         },
       });
+      signal.addEventListener(
+        'abort',
+        () => {
+          if (this.posterHoverCard === cardEl) this.posterHoverCard = null;
+        },
+        { once: true }
+      );
     }
 
     // Handle hover for page preview (only on card when open-on-title is off)
@@ -4505,6 +4530,8 @@ export class SharedCardRenderer {
     // after setIcon(), which owns the element's existing children.
     iconEl.createSpan('dynamic-views-drag-text');
     SharedCardRenderer.applyUrlToButton(iconEl, urlValue, false);
+    // Tabbable as its card's controls are now (isCardControlTabbable), as the checkbox properties are
+    iconEl.tabIndex = isCardControlTabbable(cardEl) ? 0 : -1;
 
     addOpenPressListener(
       iconEl,
@@ -5048,8 +5075,8 @@ export class SharedCardRenderer {
             type: 'checkbox',
             attr: editable ? undefined : { disabled: true },
           });
-          // In the Tab order only while its card holds the view's tab stop, as moveTabStop keeps it; a card redrawing its rows reads that here
-          checkboxEl.tabIndex = isInTabStopCard(propertyContent) ? 0 : -1;
+          // Tabbable as its card's controls are now (isCardControlTabbable): moveTabStop keeps them in step afterward, and a card redrawing its rows reads that here
+          checkboxEl.tabIndex = isCardControlTabbable(propertyContent) ? 0 : -1;
           if (checkboxData.indeterminate) {
             checkboxEl.indeterminate = true;
             checkboxEl.dataset.indeterminate = 'true';
