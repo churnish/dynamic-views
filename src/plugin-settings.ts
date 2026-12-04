@@ -585,7 +585,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 name: 'Full screen',
                 desc: 'Automatically hide interface elements when scrolling down on a phone.',
                 control: { type: 'toggle', key: 'fullScreen' },
-                // Works only on top of Obsidian's own Full screen, whose fixed header and navigation bar the hide slides away (full-screen.ts), so the row would do nothing while that is off
+                // Works only on top of Obsidian's own Full screen, whose fixed header and navigation bar the hide slides away (src/bases/full-screen/), so the row would do nothing while that is off
                 visible: () => hasBodyClass('auto-full-screen'),
               }),
               {

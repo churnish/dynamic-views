@@ -224,6 +224,13 @@ function runShowFrames(view: View): void {
   vi.advanceTimersToNextFrame();
 }
 
+/** Runs a show's frames up to Obsidian's navigation restore, two frames after its system bars call. */
+function runRestoreFrames(view: View): void {
+  runShowFrames(view);
+  vi.advanceTimersToNextFrame();
+  vi.advanceTimersToNextFrame();
+}
+
 /** Hidden through a settle, read at once: Android's settled header is the tap shield, which a show drops in the same call. */
 function settledHidden(view: View): boolean {
   return view.platform === 'android'
@@ -881,7 +888,6 @@ describe.each(PLATFORMS)('tap reveal (%s)', (platform) => {
     { part: 'body', classes: [] },
     { part: 'coverImg', classes: [] },
     { part: 'titleLink', classes: [] },
-    { part: 'body', classes: ['image-format-poster', 'has-poster'] },
   ] as const)(
     'shows the bars on a press on a card $part ($classes)',
     ({ part, classes }) => {
@@ -894,6 +900,20 @@ describe.each(PLATFORMS)('tap reveal (%s)', (platform) => {
       expect(barsHidden(view)).toBe(false);
     }
   );
+
+  // A tap on a poster that shows its details on tap shows or hides them, so it goes straight to the card
+  it('shows the bars on a press on a poster only while Interact to show details is off', () => {
+    const view = mountView(platform);
+    hideAndSettle(view);
+    const card = addCard(view, ['image-format-poster', 'has-poster']);
+
+    mousedown(card.body);
+    expect(barsHidden(view)).toBe(true);
+
+    view.containerEl.classList.add('poster-static');
+    mousedown(card.body);
+    expect(barsHidden(view)).toBe(false);
+  });
 
   it('shows the bars on a press on a group heading', () => {
     const view = mountView(platform);
@@ -1185,16 +1205,88 @@ describe('native interface', () => {
   }
 
   it.each(PLATFORMS)(
-    'hides through Obsidian’s navigation hide, with no status bar call (%s)',
+    'hides through Obsidian’s navigation hide two frames after the hide, with no status bar call (%s)',
     (platform) => {
       const view = mountNative(platform);
 
       scrollBy(view, 31);
+      vi.advanceTimersToNextFrame();
+      expect(mobileNavigation.hideNavigation).not.toHaveBeenCalled();
+      vi.advanceTimersToNextFrame();
 
       expect(mobileNavigation.hideNavigation).toHaveBeenCalledOnce();
       expect(document.body.classList.contains(HIDDEN_NAV)).toBe(true);
       expect(statusBar.hide).not.toHaveBeenCalled();
       expect(barsHidden(view)).toBe(true);
+    }
+  );
+
+  it.each(PLATFORMS)(
+    'follows the navigation only once the navigation hide, two frames after the hide, has taken it (%s)',
+    (platform) => {
+      const view = mountNative(platform);
+      const img = addViewerImage(view);
+      const windowPresses = vi.fn();
+      window.addEventListener('mousedown', windowPresses);
+
+      scrollBy(view, 31);
+      mousedown(img);
+      expect(mobileNavigation.hideNavigation).not.toHaveBeenCalled();
+      expect(windowPresses).toHaveBeenCalledOnce();
+
+      vi.advanceTimersToNextFrame();
+      vi.advanceTimersToNextFrame();
+      mousedown(img);
+      window.removeEventListener('mousedown', windowPresses);
+      expect(mobileNavigation.hideNavigation).toHaveBeenCalledOnce();
+      expect(windowPresses).toHaveBeenCalledOnce();
+    }
+  );
+
+  it.each(PLATFORMS)(
+    'takes and follows nothing for a hide a press reveals ahead of its navigation hide (%s)',
+    (platform) => {
+      const view = mountNative(platform);
+      const img = addViewerImage(view);
+
+      scrollBy(view, 31);
+      mousedown(view.containerEl);
+      wait(1000);
+      expect(mobileNavigation.hideNavigation).not.toHaveBeenCalled();
+      expect(document.body.classList.contains(HIDDEN_NAV)).toBe(false);
+
+      // The next hide's navigation hide is still two frames away, so nothing yet keeps the press from the window
+      const windowPresses = vi.fn();
+      window.addEventListener('mousedown', windowPresses);
+      scrollBy(view, 31);
+      mousedown(img);
+      window.removeEventListener('mousedown', windowPresses);
+      expect(windowPresses).toHaveBeenCalledOnce();
+      expect(barsHidden(view)).toBe(true);
+    }
+  );
+
+  // Obsidian's restore on the window would bring every bar back through the navigation observer
+  it.each(PLATFORMS)(
+    'keeps a press on a poster that shows its details on tap from the window while holding the navigation, and not once Interact to show details is off (%s)',
+    async (platform) => {
+      const view = mountNative(platform);
+      hideAndSettle(view);
+      const poster = document.createElement('div');
+      poster.classList.add('card', 'image-format-poster', 'has-poster');
+      view.containerEl.appendChild(poster);
+      const windowPresses = vi.fn();
+      window.addEventListener('mousedown', windowPresses);
+
+      mousedown(poster);
+      expect(windowPresses).not.toHaveBeenCalled();
+      await deliverMutations();
+      expect(barsHidden(view)).toBe(true);
+
+      view.containerEl.classList.add('poster-static');
+      mousedown(poster);
+      window.removeEventListener('mousedown', windowPresses);
+      expect(windowPresses).toHaveBeenCalledOnce();
     }
   );
 
@@ -1247,23 +1339,27 @@ describe('native interface', () => {
     }
   );
 
-  it('restores the navigation with animation at once on an iOS show, with no status bar call', () => {
+  it('restores the navigation with animation two frames after an iOS show, with no status bar call', () => {
     const view = mountNative('ios');
     hideAndSettle(view);
 
     scrollBy(view, -21);
+    expect(view.leafContent.classList.contains(HIDDEN)).toBe(false);
+    vi.advanceTimersToNextFrame();
+    expect(mobileNavigation.restoreNavigation).not.toHaveBeenCalled();
 
+    vi.advanceTimersToNextFrame();
     expect(mobileNavigation.restoreNavigation).toHaveBeenCalledOnce();
     expect(mobileNavigation.restoreNavigation).toHaveBeenCalledWith(true);
-    expect(view.leafContent.classList.contains(HIDDEN)).toBe(false);
     expect(statusBar.show).not.toHaveBeenCalled();
   });
 
-  it('restores the navigation with animation on an Android show one frame after the show frame, with no status bar call', () => {
+  it('restores the navigation with animation on an Android show two frames after its system bars call, one frame after the show frame, with no status bar call', () => {
     const view = mountNative('android');
     hideAndSettle(view);
 
     scrollBy(view, -21);
+    runShowFrames(view);
     vi.advanceTimersToNextFrame();
     expect(mobileNavigation.restoreNavigation).not.toHaveBeenCalled();
 
@@ -1303,11 +1399,40 @@ describe('native interface', () => {
     }
   );
 
+  it.each(PLATFORMS)(
+    'takes nothing for a hide the leaf leaves ahead of its navigation hide (%s)',
+    (platform) => {
+      const view = mountNative(platform);
+
+      scrollBy(view, 31);
+      leaveWithoutLayout(view);
+      wait(1000);
+
+      expect(mobileNavigation.hideNavigation).not.toHaveBeenCalled();
+      expect(mobileNavigation.restoreNavigation).not.toHaveBeenCalled();
+      expect(statusBar.show).not.toHaveBeenCalled();
+    }
+  );
+
+  it('gives back at once, on an unmount, a restore an iOS show left waiting for its frames', () => {
+    const view = mountNative('ios');
+    hideAndSettle(view);
+    scrollBy(view, -21);
+    expect(mobileNavigation.restoreNavigation).not.toHaveBeenCalled();
+
+    view.unmount();
+    expect(mobileNavigation.restoreNavigation).toHaveBeenCalledOnce();
+    expect(mobileNavigation.restoreNavigation).toHaveBeenCalledWith(true);
+
+    wait(1000);
+    expect(mobileNavigation.restoreNavigation).toHaveBeenCalledOnce();
+  });
+
   it('gives nothing back on an Android unmount after a show over the spacer', () => {
     const view = mountNative('android');
     hideAndSettle(view);
     scrollBy(view, -21);
-    runShowFrames(view);
+    runRestoreFrames(view);
     expect(mobileNavigation.restoreNavigation).toHaveBeenCalledOnce();
 
     view.unmount();
@@ -1358,7 +1483,7 @@ describe('native interface', () => {
       setNativeChrome(false);
 
       scrollBy(view, -21);
-      runShowFrames(view);
+      runRestoreFrames(view);
 
       expect(mobileNavigation.restoreNavigation).toHaveBeenCalledOnce();
       expect(mobileNavigation.restoreNavigation).toHaveBeenCalledWith(true);

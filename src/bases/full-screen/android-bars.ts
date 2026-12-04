@@ -423,7 +423,7 @@ export class AndroidBars implements BarsBackend {
     this.programmaticScroll = false;
     this.releaseLeaf();
     this.clearBars();
-    this.host.systemBars.show();
+    this.host.systemBars.release();
   }
 
   /** The height lock comes back for the next first hide to remove, and scroll-past-end follows a pane that may have changed while away; both only with the bars' block in the native layout. */
@@ -434,10 +434,7 @@ export class AndroidBars implements BarsBackend {
 
   unmount(restoreChrome: boolean): void {
     this.cancelPending();
-    if (restoreChrome) {
-      this.releaseLeaf();
-      this.host.systemBars.show();
-    }
+    if (restoreChrome) this.releaseLeaf();
     this.clearBars();
     // Only with the document's last mounted view, the controller having removed this view's class first: the navbar is shared by every view, and measured, one view's unmount left the others' navbar unpromoted
     if (!this.parts.doc.querySelector(`.${ENABLED_CLASS}`))

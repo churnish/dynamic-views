@@ -229,7 +229,7 @@ export class IosLift implements BarsBackend {
     // At once rather than at a settle: no scroll runs in a background leaf
     this.host.mask.clear();
     this.host.isActiveHider = false;
-    this.host.systemBars.show();
+    this.host.systemBars.release();
   }
 
   /** The lift keeps its geometry across a leave, and its own observer writes any size that changed. */
@@ -261,7 +261,6 @@ export class IosLift implements BarsBackend {
 
     if (restoreChrome) {
       this.host.mask.clear();
-      this.host.systemBars.show();
     } else if (this.host.settle.has()) {
       // A show leaves its restored gradient inline for its settle to remove
       this.host.mask.clearIfRestored();

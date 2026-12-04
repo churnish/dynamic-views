@@ -43,6 +43,7 @@ Non-negotiable. Reject any implementation that violates these, regardless of tec
 | `tests/bases/full-screen/factory.test.ts` | Factory guards, mount and unmount lifecycle, lift layout, Android header and settle |
 | `tests/bases/full-screen/scroll-rules.test.ts` | Each scroll rule on its own |
 | `tests/bases/full-screen/settle-slot.test.ts` | The settle slot's queue, rearm, stop and clear |
+| `tests/bases/full-screen/system-chrome.test.ts` | The system bars' pairing: the navigation calls two frames out, the status bar at once, and what a show, a hide or `release()` drops or gives back while a navigation call waits |
 | `tests/bases/full-screen-behavior.test.ts` | Behavior pins driven through DOM events only: scroll rules, press and band tap reveals, status bar, Native interface, mask, Android bars, resize, unmount, tab switch, keyboard, scroll-past-end, drop |
 | `tests/helpers/full-screen-fixtures.ts` | Shared DOM stand-ins, the fake workspace, the Capacitor StatusBar stub, which a test file imports ahead of the controller, the navigation stub (`mobileNavigation`) and the Native interface switch (`setNativeChrome()`) |
 
@@ -90,16 +91,16 @@ Measured on Android only. On iOS the same calls run, and a navigation hide that 
 
 `is-hidden-nav` also restyles elements inside the page, and three of those rules meet the plugin's own:
 
-- **The header's hidden rule** (specificity 0,3,0): kept off screen on both platforms:
-  - **Android**: a hide's synchronous part, its frame and the scroll event that asked for it share one rendering update, so no paint shows the rule, and from that frame the header's WAAPI pair runs on the compositor. The tap shield and the show's inlines are `!important`.
-  - **iOS**: the lift's hidden rule (0,6,0) sets the header's transform and opacity, and `-hidden` and `is-hidden-nav` change in the same tick on both the hide and the show.
+- **The header's hidden rule** (specificity 0,3,0): kept off screen on both platforms. `is-hidden-nav` changes two frames after the toggle on both (see [System bars](#system-bars)):
+  - **Android**: by then the header's WAAPI pair, started in the toggle's frame, holds the header, and an animation's effect outranks the rule. The tap shield and the show's inlines are `!important`.
+  - **iOS**: the lift's own header rule (0,5,0) and its hidden rule (0,6,0) set the header's transform, and the hidden rule its opacity. Measured on an iPhone, the slide with the class two frames late looked right.
 - **The header's `::after`**: reaches a header's height below where the hidden header would slide to. The Android header stays in place as the tap shield, so measured, that `::after` caught taps 64px into the list; the plugin sets it to `display: none` under `full-screen-active`. Measured after: while hidden, taps 130 and 160 CSS px down reach the card.
 - **`--view-bottom-fade-mask`**: redefined to an opaque gradient. The root split's mask reads it, so the split's own gradient is captured ahead of the navigation hide (see [Root split mask](#root-split-mask)).
 
 Further behavior:
 
 - **Obsidian's own restores**: Obsidian removes `is-hidden-nav` by itself on any window `mousedown` (a press outside the leaf) and on other triggers of its own, the soft keyboard among them. Left alone, the native bars would come back over a still-hidden header and toolbar. While the system bars hold the navigation, the controller's `navigationObserver` watches the body's `class` and calls `requestShow()` when `is-hidden-nav` leaves while the bars are hidden.
-- **Restyle cost**: each navigation toggle restyles the whole document, since the class's rules redefine inherited variables. Measured on the Pixel 8a, per toggle: 3.1ms median with 1,239 elements; 5.5ms median, 19.9ms max with 1,935; against 0.9–1.6ms for an inert body class. The native bars follow only that class, so no cheaper route exists.
+- **Restyle cost**: each navigation toggle restyles the whole document, since the class's rules redefine inherited variables. Measured on the Pixel 8a, per toggle: 3.1ms median with 1,239 elements; 5.5ms median, 19.9ms max with 1,935; against 0.9–1.6ms for an inert body class. Measured on an iPhone (iOS 18.7, Obsidian 1.16.0, a poster base of about 2,900 elements): 90–125ms, one style recalculation per toggle, against 5–6ms for the lift's own class swap. The native bars follow only that class, so no cheaper route exists; the system bars run the toggle two frames after the view's own instead (see [System bars](#system-bars)).
 - **Measured on Android, Grid and Masonry**: a hide takes away the status bar, every native bar, the header and the toolbar. A scroll-up show, a band tap and a press outside the leaf each bring everything back. A show mid-list restores the split's own fade inline. A tab change while hidden returns everything, and the return is clean.
 - **Native interface off**: no `is-hidden-nav` at any point; the DOM navbar hides and returns by the plugin's motion alone.
 
@@ -151,7 +152,7 @@ The controller resolves the leaf's parts once, in its constructor (`LeafElements
 | `resizeSettleTimer`, `resizeRecheckTimer` | The settled pass (500ms) and its recheck (2000ms later) |
 | `resizeWin` | The window the resize listener went on, so it comes off the same one |
 | `searchRowObserver` | `ResizeObserver` on the search row, calling `backend.onSearchRowResize()` |
-| `navigationObserver` | `MutationObserver` on the body's `class`, only while the system bars hold Obsidian's navigation: shows the bars when Obsidian removes `is-hidden-nav` while they are hidden (see [Native interface](#native-interface)). Disconnected by a show, a leave without layout and unmount |
+| `navigationObserver` | `MutationObserver` on the body's `class`, only while the system bars hold Obsidian's navigation: shows the bars when Obsidian removes `is-hidden-nav` while they are hidden (see [Native interface](#native-interface)). Started by the system bars' `onNavigationHeld`. Disconnected by a show, a leave without layout and unmount |
 | `drawerObserver` | `MutationObserver` on the sidebar drawers' `style`, only while hidden: shows the bars as a drawer opens (see [Sidebar drawers](#sidebar-drawers)). Disconnected by a show, a leave without layout and unmount |
 | `leafChangeRef` | The `active-leaf-change` subscription, ended on unmount |
 | `writtenScrollPastEnd` | Last value written to `--dynamic-views-scroll-past-end`: a write on the container restyles every card under it |
@@ -167,7 +168,7 @@ The controller resolves the leaf's parts once, in its constructor (`LeafElements
 | `isHidden()`, `isResizeSettling()` | The controller's state |
 | `requestShow()` | The normal show, toggle time included |
 | `setScrollPastEnd(scrollerHeight)` | Writes half the height the list shows the cards in (see [Scroll-past-end](#scroll-past-end)) |
-| `isActiveHider` | True while this view holds the system bars and mask it hid, so an unmount gives them back only then. The controller's hide sets it. Android clears it when the leaf is released (top resolve, leave, unmount), so it stays true while shown over the spacer; iOS clears it on show, so it is true exactly while hidden |
+| `isActiveHider` | True while this view holds the mask and leaf state its hide took, so an unmount gives them back only then. The controller's hide sets it. Android clears it when the leaf is released (top resolve, leave, unmount), so it stays true while shown over the spacer; iOS clears it on show, so it is true exactly while hidden |
 
 ### Android (`AndroidBars`)
 
@@ -284,16 +285,17 @@ The plugin's Full screen setting mounts or unmounts every controller when it cha
    - **Android**: reads the top margin (and with it the gap), locks the list's height and writes scroll-past-end from the native layout (`relockHeight()`), and pre-promotes the navbar (`dynamic-views-navbar-animated`).
    - **iOS**: adds `dynamic-views-full-screen-mounted` on the leaf (`.view-content` `position: relative` for the whole mount: switching it on every show killed the fling's momentum), writes scroll-past-end from the native layout ahead of the lift, adopts or creates the cover and shield, activates the lift, and observes `.view-content` (see [Activation](#activation)).
 4. **Reset**: shown, no resize settling, not the hider; `rules.syncTop(scrollTop)` and a fresh run.
-5. **Listeners**: `scroll` (passive) and `touchstart` (passive) on the list; `mousedown` (capture) on `leafContent`; while the system bars hold the navigation, `mousedown` on the document for the image viewer's presses; while hidden, a `MutationObserver` on the sidebar drawers' `style`; `resize` on the window; `touchend` (non-passive) and `drop` on the header; a `ResizeObserver` on the search row; `active-leaf-change` on the workspace.
+5. **Listeners**: `scroll` (passive) and `touchstart` (passive) on the list; `mousedown` (capture) on `leafContent`; while the system bars hold the navigation, `mousedown` on the document for the image viewer's presses and a poster's details tap; while hidden, a `MutationObserver` on the sidebar drawers' `style`; `resize` on the window; `touchend` (non-passive) and `drop` on the header; a `ResizeObserver` on the search row; `active-leaf-change` on the workspace.
 
 ### Unmount
 
 1. **Listeners**: all of the above come off, the search row, navigation and drawer observers disconnect, the workspace subscription ends, a pending band reveal and the resize timers are canceled.
 2. **Enabled class**: removed ahead of the backend, whose leaf-shared state goes only once no container in the leaf carries it.
-3. **Backend unmount**, passed `isActiveHider`: the chrome is given back only by the view that took it. With the bars shown, the system bars belong to whoever hid them, such as Obsidian's own Full screen in a Markdown note.
-   - **Android**: cancels its frames and the top resolve; as the hider, releases the leaf (overlays, `full-screen-active`, body backgrounds, mask) and shows the system bars; then ends the animations and drops every bar inline, the spacer and the height lock. Removes `dynamic-views-navbar-animated` only when no container in the document still carries `dynamic-views-full-screen-enabled`: the navbar is shared by every mounted view, and measured, one view's unmount left the others' navbar unpromoted.
-   - **iOS**: clears its timers, the shield listeners and the observer; removes `-hidden`, `-shielded` and `-instant`; with the leaf's last mounted view, also the mounted and lift classes, cover, shield, SHIFT and PANE; clears the navbar inlines. As the hider it clears the mask and shows the system bars; otherwise, with a show's settle still pending, it clears the mask only if it still holds this view's restored gradient.
-4. **Controller state**: the settle slot is cleared, `--dynamic-views-scroll-past-end` removed, the bars marked shown.
+3. **Backend unmount**, passed `isActiveHider`: the mask and leaf state are given back only by the view that took them. With the bars shown, they belong to whoever hid them, such as another view.
+   - **Android**: cancels its frames, a pending system bars show among them, and the top resolve; as the hider, releases the leaf (overlays, `full-screen-active`, body backgrounds, mask); then ends the animations and drops every bar inline, the spacer and the height lock. Removes `dynamic-views-navbar-animated` only when no container in the document still carries `dynamic-views-full-screen-enabled`: the navbar is shared by every mounted view, and measured, one view's unmount left the others' navbar unpromoted.
+   - **iOS**: clears its timers, the shield listeners and the observer; removes `-hidden`, `-shielded` and `-instant`; with the leaf's last mounted view, also the mounted and lift classes, cover, shield, SHIFT and PANE; clears the navbar inlines. As the hider it clears the mask; otherwise, with a show's settle still pending, it clears the mask only if it still holds this view's restored gradient.
+4. **System bars**: `systemBars.release()`, hider or not, gives back at once whatever this view's own hide took, a navigation restore still waiting for its frames included, and drops a pending navigation hide. The system bars hold only what this view's hide took, so with the bars shown they never give back what another view or Obsidian's own Full screen in a Markdown note hid.
+5. **Controller state**: the settle slot is cleared, `--dynamic-views-scroll-past-end` removed, the bars marked shown.
 
 ## Scroll step
 
@@ -334,9 +336,9 @@ These are the plugin's own rules. Obsidian's own bars judge each step alone, wit
   1. `hidden = true`, `noteToggle(now)`, `isActiveHider = true`.
   2. The active element is blurred only when it sits in the header, toolbar or search row (a focused card keeps its focus).
   3. `mask.capture()` takes the split's own gradient, ahead of the navigation hide that redefines it (see [Root split mask](#root-split-mask)).
-  4. `systemBars.hide()` hides the bars outside the page (see [System bars](#system-bars)).
+  4. `systemBars.hide()` hides the status bar at once, or under Native interface asks for Obsidian's navigation hide, which runs two frames later (see [System bars](#system-bars)).
   5. The backend hides.
-  6. If the system bars took Obsidian's navigation, the `navigationObserver` starts.
+  6. The `navigationObserver` starts only once the system bars hold the navigation (`onNavigationHeld`): as the navigation hide takes it, or at once when a hide finds it still held. A hide whose navigation hide a show, a leave or unmount dropped starts none.
 - **Show** (`show(now)`): `hidden = false`, `noteToggle(now)`, the `navigationObserver` stops, and the backend shows; the backend gives the system bars back.
 - **One path**: every show goes through the controller's `show()` — a step's rule directly; a press, a band tap, the iOS top-zone timer, a leaf change with layout and Obsidian's own navigation restore through `requestShow()` — so every reveal sets the toggle time. Without it, the next step would fall outside the cooldown and could hide the bars again at once.
 
@@ -427,7 +429,7 @@ Frame (rAF):
   ├── programmaticScroll = false; rules.syncTop(scrollTop)
   ├── Header WAAPI in, cancel the hide's, clear header inlines, then header-show + header-opaque
   ├── Navbar WAAPI in; navbar hidden inlines and class cleared; toolbar and search row fade in
-  └── Next frame: systemBars.show()
+  └── Next frame: systemBars.show() (Obsidian's navigation restore two frames after that)
 
 Settle (500ms still):
   ├── scrollTop ≤ 1 → resolveSpacer()
@@ -450,7 +452,7 @@ Shown over the spacer, `onScrollStep()` arms a 50ms timer at `scrollTop ≤ 1` (
 Synchronous:
   ├── Clear the timers
   ├── Remove -hidden, -shielded, -instant (bars, cover, list and container slide back)
-  ├── systemBars.show(), in the same tick
+  ├── systemBars.show(), in the same tick (Obsidian's navigation restore two frames later)
   ├── Navbar inlines cleared — Obsidian's `.mobile-navbar` transition animates `translate` back
   ├── mask.restore(); isActiveHider = false
   └── Queue the show settle: mask.clearIfRestored()
@@ -464,9 +466,10 @@ Settle (2000ms still):
 
 ## Press reveal
 
-While hidden, any `mousedown` in the leaf brings the bars back: one capture-phase listener on `leafContent` calls `requestShow()`. Capture, so a press still reveals where a child stops its propagation. The press goes on to do whatever it does — open the card, reveal a poster, fold a group — since nothing is prevented.
+While hidden, any `mousedown` in the leaf brings the bars back, save the two exceptions below: one capture-phase listener on `leafContent` calls `requestShow()`. Capture, so a press still reveals where a child stops its propagation. The press goes on to do whatever it does — open the card, fold a group — since nothing is prevented.
 
-- **The image viewer is the exception**: a press that opens it leaves the bars hidden, since the image viewer covers them at once, and its close returns to the hidden view. `isImageViewerOpenPress()` (`src/core/image-viewer.ts`) reads the opening press from the DOM: a primary press on a card's `.dynamic-views-image-embed`, with the Disable image viewer body class absent and the card not `no-valid-images`. `isImageViewerPress()` reads a press on the open image viewer, which sits outside the leaf on `body`. While the system bars hold the navigation, a bubble-phase `mousedown` listener on the document stops both kinds of press there, so Obsidian's own restore on the window never sees them; every element and document listener still gets the press. Without the stop, the native bars came back for the frames before the image viewer took them away, and a press that closed the image viewer brought every bar back (measured on Android). With Native interface off nothing outside the leaf reveals, so the close already returned to the hidden view.
+- **The image viewer is an exception**: a press that opens it leaves the bars hidden, since the image viewer covers them at once, and its close returns to the hidden view. `isImageViewerOpenPress()` (`src/core/image-viewer.ts`) reads the opening press from the DOM: a primary press on a card's `.dynamic-views-image-embed`, with the Disable image viewer body class absent and the card not `no-valid-images`. `isImageViewerPress()` reads a press on the open image viewer, which sits outside the leaf on `body`. While the system bars hold the navigation, a bubble-phase `mousedown` listener on the document stops both kinds of press there, so Obsidian's own restore on the window never sees them; every element and document listener still gets the press. Without the stop, the native bars came back for the frames before the image viewer took them away, and a press that closed the image viewer brought every bar back (measured on Android). With Native interface off nothing outside the leaf reveals, so the close already returned to the hidden view.
+- **A poster that shows its details on tap is the other**: a press on a card with `.image-format-poster.has-poster` leaves the bars hidden while the container lacks `poster-static` (which `shared-renderer.ts` puts on it while Interact to show details is off), since the tap shows or hides the poster's details and goes straight to the card. The same document listener stops such a press in this leaf from reaching the window, so Obsidian's restore does not bring the bars back through the `navigationObserver`. With `poster-static` on the container, a poster press reveals like any other.
 
 - **Measured, Obsidian's own**: any `mousedown` dispatched on the window or the scroller brings the bars back; a `touchstart`, a touch `pointerdown` or a `click` alone does not.
 - **A tap that stops a fling**: measured on Android, it fires no `mousedown`, so it leaves the bars hidden, in Obsidian's own Full screen and in Dynamic Views alike. Unmeasured on iOS.
@@ -526,8 +529,9 @@ When another leaf becomes active while this view is hidden:
 
 - **The leaf still has layout** (`leafContent.offsetParent !== null`): `requestShow()`, the normal animated show. Measured, a touch inside a sidebar drawer makes the drawer's leaf active while this view stays on screen; on Android the bars slide back with the list unmoved.
 - **No layout**: measured, on a root tab change the departed leaf is already `display: none` and reads `scrollTop` and every size as 0. So `hidden = false`, `noteToggle()`, the `navigationObserver` stops, and `backend.leaveHidden()` gives everything back at once, with no frame, animation or measurement:
-  - **Android**: clears the settle slot, cancels its frames and the top resolve, drops the programmatic-scroll block, releases the leaf and clears the bars (spacer, height lock, inlines, animations), and shows the system bars.
-  - **iOS**: clears its timers and the settle slot, drops `-hidden`, `-shielded` and `-instant`, clears the navbar inlines and the mask at once (no scroll runs in a background leaf), and shows the system bars.
+  - **Android**: clears the settle slot, cancels its frames and the top resolve, drops the programmatic-scroll block, releases the leaf and clears the bars (spacer, height lock, inlines, animations), and gives the system bars back at once (`systemBars.release()`).
+  - **iOS**: clears its timers and the settle slot, drops `-hidden`, `-shielded` and `-instant`, clears the navbar inlines and the mask at once (no scroll runs in a background leaf), and gives the system bars back at once (`systemBars.release()`).
+  - **A navigation hide still waiting for its frames**: `release()` drops it, so a leave within two frames of the hide takes nothing.
 - **Measured on Android**: a tab change while hidden brings back the navbar, the status bar, the mask and the body background in the next tab, and under Native interface the native bars too; the return is clean.
 
 A shown view does nothing on a leave.
@@ -701,19 +705,21 @@ While hidden, `coverSpacer()` adds `.dynamic-views-spacer-cover` to the spacer, 
 
 ## System bars
 
-`createSystemBars(doc, navigation)` owns the bars outside the page: the status bar, and with Native interface on, the native bars around the page (see [Native interface](#native-interface)). `navigation` is `app.mobileNavbar`, null on desktop.
+`createSystemBars({ doc, win, navigation, isHidden, onNavigationHeld })` owns the bars outside the page: the status bar, and with Native interface on, the native bars around the page (see [Native interface](#native-interface)). `navigation` is `app.mobileNavbar`, null on desktop; `win` is the leaf's window, whose frames the navigation calls wait for.
 
-- **Hide** (`hide()`): with `navigation` and `has-native-chrome` on the body (`isNativeChrome()`), calls `navigation.hideNavigation()`; if the body then has `is-hidden-nav`, it holds `'navigation'`. Otherwise — Native interface off, no `navigation`, or a navigation hide that added no class — it calls `StatusBar.hide()` with no options and holds `'status-bar'`. Does nothing while it already holds something.
-- **Show** (`show()`): gives back what the last hide took — `navigation.restoreNavigation(true)` or `StatusBar.show({ animation: 'FADE' })` — then holds nothing. Does nothing when nothing is held.
-- **`holdsNavigation()`**: true while the last hide took the navigation; the controller starts its `navigationObserver` only then.
-- **Why it pairs**: a Native interface change between a hide and its show, or a navigation hide that added no class, still gives back exactly what was taken. A second show is a no-op, so an Android unmount after a show over the spacer, with `isActiveHider` still true, calls neither restore.
+- **Navigation calls two frames out**: Obsidian's navigation hide and restore run two animation frames after the call, out of the task of the view's own toggle. Measured on an iPhone (iOS 18.7, Obsidian 1.16.0, a poster base of about 2,900 elements): in the toggle's task, their whole-page restyle (90–125ms) held the first frame drawn after a show until the top bar was 57% of the way back, a snap, since the lift's transitions start at the last drawn frame's time. Two frames out, the first frame after a show came 60ms in with the bar 9% along, and the restyle landed a frame later while the compositor kept the slide running. The status bar calls stay immediate.
+- **Hide** (`hide()`): with `navigation` and `has-native-chrome` on the body (`isNativeChrome()`), asks for the navigation hide. When it runs, it takes nothing if the view is no longer hidden (`isHidden()`); otherwise it calls `navigation.hideNavigation()` and, if the body then has `is-hidden-nav`, holds `'navigation'` and calls `onNavigationHeld()`. A navigation hide that added no class falls back to the status bar there. Otherwise — Native interface off, no `navigation` — it calls `StatusBar.hide()` with no options at once and holds `'status-bar'`. While the navigation is held, a restore waiting for its frames included, a hide drops that restore and calls `onNavigationHeld()` at once; it does nothing while it holds the status bar or a navigation hide is pending.
+- **Show** (`show()`): gives back what the last hide took — `navigation.restoreNavigation(true)` two frames later, or `StatusBar.show({ animation: 'FADE' })` at once — and holds nothing once that runs. A navigation hide still waiting for its frames took nothing, so a show drops it and gives nothing back. Does nothing when nothing is held or a restore is already pending.
+- **Release** (`release()`): gives back at once what the last hide took, a pending restore included, and drops any pending frame. A leave and unmount call it: no slide runs there, and no frame may outlive the view.
+- **Why `isHidden()` is read**: on Android a show's `systemBars.show()` comes two frames after the show, too late to drop a navigation hide asked for just before it, which would otherwise hide the navigation under the shown bars and start the `navigationObserver` while shown.
+- **Why it pairs**: a Native interface change between a hide and its show, or a navigation hide that added no class, still gives back exactly what was taken. A second show is a no-op, so an Android unmount after a show over the spacer calls neither restore.
 - **Every show animates**: `restoreNavigation(true)`, as every status bar show passes `FADE`.
 - **The status bar calls**: measured, the same calls Obsidian's own Full screen makes. The Capacitor plugin is captured when the module loads: Capacitor registers it before any community plugin loads.
 
 | Platform | Hide | Show |
 |---|---|---|
-| **Android** | The controller's hide | One frame after the show frame; at once on a leave and on unmount as the hider |
-| **iOS** | The controller's hide | At once in the show, on a leave and on unmount as the hider |
+| **Android** | The controller's hide; the navigation two frames later | One frame after the show frame, the navigation two frames after that; at once on a leave and on unmount |
+| **iOS** | The controller's hide; the navigation two frames later | In the show, the navigation two frames later; at once on a leave and on unmount |
 
 ## Body backgrounds (Android)
 
@@ -880,7 +886,7 @@ When CSS sets `opacity: 0` (non-`!important`) with `will-change: opacity`, WAAPI
 - **Hold**: 80ms on both directions.
 - **Hide floor**: no hide while `scrollTop < SHIFT` or before the lift is active.
 - **Mask**: restored synchronously in the show, cleared at the show settle, a leave or unmount.
-- **System bars**: given back at once in the show, in the same tick `-hidden` goes.
+- **System bars**: given back in the show, in the same tick `-hidden` goes; Obsidian's navigation restore two frames later.
 - **Navbar pin**: inline `translate`, which Obsidian 1.16.0's own transition animates.
 
 ### Android
@@ -925,10 +931,12 @@ Android WebView uses a single-threaded (synchronous) compositor — the impl thr
 22. **Every toggle notes its time**: The controller's `hide()` and `show()`, and a leave without layout, call `noteToggle()`. A reveal that skipped it would let the next step hide the bars again at once.
 23. **No hide with the keyboard up**: `rules.step()` refuses it on both platforms.
 24. **Nothing measured in a leaf without layout**: A leave while hidden runs no frame, animation or measurement, and the Android search row sync returns there, since every size reads 0.
-25. **Chrome given back only by its hider**: An unmount shows the system bars and clears the mask only while `isActiveHider` holds; a leave clears it, so the system bars are given back once.
+25. **Mask and leaf state given back only by their hider**: An unmount clears the mask and releases the leaf only while `isActiveHider` holds; a leave clears it. The system bars are released on every unmount, since they hold only what this view's own hide took.
 26. **Mask captured before the system bars hide**: The controller's hide calls `mask.capture()` ahead of `systemBars.hide()`, since the navigation hide redefines the variable the split's mask reads.
-27. **System bars given back once, by what took them**: `systemBars.show()` releases exactly what the last hide took — the navigation or the status bar — and holds nothing after, so a second show, or a show with nothing held, calls neither restore.
-28. **No native bars over hidden bars**: While the system bars hold Obsidian's navigation, the `navigationObserver` turns Obsidian's own removal of `is-hidden-nav` into a full show; a show, a leave without layout and unmount disconnect it.
+27. **System bars given back once, by what took them**: `systemBars.show()` and `release()` give back exactly what the last hide took — the navigation or the status bar — and hold nothing after, so a second show, or a show with nothing held, calls neither restore. A navigation hide a show or `release()` drops took nothing and is given nothing back; a restore a hide drops leaves the navigation held.
+28. **No native bars over hidden bars**: While the system bars hold Obsidian's navigation, the `navigationObserver` turns Obsidian's own removal of `is-hidden-nav` into a full show; a show, a leave without layout and unmount disconnect it. It starts only once the navigation is held, never for a navigation hide that was dropped.
 29. **The image viewer reveals nothing**: A press `isImageViewerOpenPress()` accepts never calls `requestShow()`. While the system bars hold the navigation, it and every press on the open image viewer stop at the document, short of Obsidian's window restore; the document listener comes and goes with the `navigationObserver`.
 30. **A drawer opening reveals**: While hidden, the `drawerObserver` turns a sidebar drawer opening into a full show in every mode; a show, a leave without layout and unmount disconnect it.
 31. **A view's own scroll is no run**: A full render's scroll restore in either view ends with `noteViewScroll()`, so no restore hides the bars.
+32. **Obsidian's navigation calls out of the toggle's task**: The system bars run `hideNavigation()` and `restoreNavigation(true)` two frames after the call, never in the task that swaps the view's own classes; a leave and unmount give back at once instead.
+33. **A poster's details tap reveals nothing**: A press on `.image-format-poster.has-poster` never calls `requestShow()` while the container lacks `poster-static`; while the system bars hold the navigation, it stops at the document like the image viewer's presses.

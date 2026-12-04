@@ -59,7 +59,7 @@ dynamic-views/
 │   │   │   ├── ios-lift.ts           # IosLift: the lift layout, cover and shield, SHIFT and PANE, shield and top-zone timers
 │   │   │   ├── scroll-rules.ts       # createScrollRules(): the pure per-step hide and show decision
 │   │   │   ├── settle-slot.ts        # createSettleSlot(): one pending cleanup job, run once the list has been still
-│   │   │   ├── system-chrome.ts      # System bars (createSystemBars(): the status bar, or Obsidian's navigation under Native interface), root split mask (createRootMask()), body backgrounds, navbar hidden inlines, isKeyboardUp()
+│   │   │   ├── system-chrome.ts      # System bars (createSystemBars(): the status bar, or Obsidian's navigation under Native interface, hidden and restored two frames after the call), root split mask (createRootMask()), body backgrounds, navbar hidden inlines, isKeyboardUp()
 │   │   │   └── tuning.ts             # Every full screen number: scroll rules, band tap, settle and resize waits, bar motion, slide distances, scroll-past-end fraction
 │   │   ├── grid-view.ts              # Grid layout view
 │   │   ├── masonry-view.ts           # Masonry layout view
@@ -250,7 +250,8 @@ dynamic-views/
 │   │   ├── full-screen/
 │   │   │   ├── factory.test.ts
 │   │   │   ├── scroll-rules.test.ts
-│   │   │   └── settle-slot.test.ts
+│   │   │   ├── settle-slot.test.ts
+│   │   │   └── system-chrome.test.ts
 │   │   ├── full-screen-behavior.test.ts
 │   │   ├── grid-cold-start.test.ts
 │   │   ├── grid-equalize.test.ts

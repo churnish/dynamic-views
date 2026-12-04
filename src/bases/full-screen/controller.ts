@@ -30,6 +30,9 @@ import {
 import { RESIZE, SCROLL_PAST_END_FRACTION, SETTLE } from './tuning';
 
 const SCROLL_PAST_END_VAR = '--dynamic-views-scroll-past-end';
+// On the container while Interact to show details is off (shared-renderer.ts), when a tap on a poster shows no details
+const POSTER_STATIC_CLASS = 'poster-static';
+const POSTER_DETAILS_SELECTOR = '.image-format-poster.has-poster';
 
 export type FullScreenWorkspace = Pick<
   Workspace,
@@ -103,7 +106,14 @@ export class FullScreenController {
       bandTap: this.bandTap,
       rules: this.rules,
       mask: createRootMask(doc),
-      systemBars: createSystemBars(doc, navigation),
+      systemBars: createSystemBars({
+        doc,
+        win: this.parts.win,
+        navigation,
+        isHidden: () => this.hidden,
+        // Only once the navigation is held: the navigation hide runs two frames after the hide, and a show ahead of it drops it
+        onNavigationHeld: () => this.observeNavigation(),
+      }),
       isHidden: () => this.hidden,
       isResizeSettling: () => this.resizeSettling,
       requestShow: () => this.requestShow(),
@@ -199,8 +209,10 @@ export class FullScreenController {
 
     // Ahead of the backend, whose leaf-shared state goes only once no container in the leaf carries the class
     container.classList.remove(ENABLED_CLASS);
-    // Chrome is given back only by the view that took it: with the bars shown, the system bars belong to whoever hid them, such as Obsidian's own full screen in a Markdown note
+    // The mask and leaf state are given back only by the view that took them: with the bars shown, they belong to whoever hid them, such as another view
     this.backend.unmount(this.host.isActiveHider);
+    // Whether or not this view is the hider: the system bars give back only what its own hide took, and a show's restore still waiting for its frames must not outlive the view
+    this.host.systemBars.release();
     this.host.isActiveHider = false;
     this.settle.clear();
     container.style.removeProperty(SCROLL_PAST_END_VAR);
@@ -249,7 +261,6 @@ export class FullScreenController {
     this.host.mask.capture();
     this.host.systemBars.hide();
     this.backend.hide();
-    if (this.host.systemBars.holdsNavigation()) this.observeNavigation();
     this.observeDrawers();
   }
 
@@ -273,14 +284,14 @@ export class FullScreenController {
       attributes: true,
       attributeFilter: ['class'],
     });
-    doc.addEventListener('mousedown', this.onImageViewerPress);
+    doc.addEventListener('mousedown', this.onDocumentPress);
   }
 
   private stopObservingNavigation(): void {
     if (!this.navigationObserver) return;
     this.navigationObserver.disconnect();
     this.navigationObserver = null;
-    this.parts.doc.removeEventListener('mousedown', this.onImageViewerPress);
+    this.parts.doc.removeEventListener('mousedown', this.onDocumentPress);
   }
 
   /** Brings the bars back as a sidebar drawer opens over the hidden view, by a swipe, a command or a button alike. measured: no workspace event marks a drawer opening, and the drawer's inline style changes as it shows, so its public `collapsed` is read then. With Native interface on, Obsidian also restores its navigation as a drawer opens, which the navigation observer follows. */
@@ -322,19 +333,35 @@ export class FullScreenController {
       active.blur();
   }
 
-  /** Any press brings the bars back, save one that opens the image viewer. measured: Obsidian's own come back on any mousedown, and on Android a tap that stops a fling fires none, so such a tap leaves the bars hidden in both. */
+  /** Any press brings the bars back, save one that opens the image viewer or presses a poster that shows its details on tap. measured: Obsidian's own come back on any mousedown, and on Android a tap that stops a fling fires none, so such a tap leaves the bars hidden in both. */
   private readonly onPress = (e: MouseEvent): void => {
     // A tap that opens the image viewer leaves the bars hidden: the viewer covers them at once, and its close returns to the hidden view
-    if (this.hidden && !isImageViewerOpenPress(e)) this.requestShow();
+    if (
+      this.hidden &&
+      !isImageViewerOpenPress(e) &&
+      !this.isPosterDetailsPress(e)
+    )
+      this.requestShow();
   };
 
-  /** Keeps Obsidian's navigation hidden through the image viewer: the tap that opens it from this leaf and every press on it, its closing one included, so its close returns to the hidden view. Stopped at the document, so every element and document listener still sees the press and only the window's miss it. measured: Obsidian restores its navigation on any window mousedown, which showed the native bars for the frames before the image viewer took them away, and brought every bar back on the image viewer's close. */
-  private readonly onImageViewerPress = (e: MouseEvent): void => {
+  /** A tap on a poster that shows its details on tap shows or hides them, so it goes straight to the card rather than first bringing the bars back. */
+  private isPosterDetailsPress(e: MouseEvent): boolean {
+    return (
+      !this.parts.container.classList.contains(POSTER_STATIC_CLASS) &&
+      e.target instanceof Element &&
+      e.target.closest(POSTER_DETAILS_SELECTOR) !== null
+    );
+  }
+
+  /** Keeps Obsidian's navigation hidden through the image viewer and a poster's details: the tap that opens the image viewer from this leaf and every press on it, its closing one included, so its close returns to the hidden view, and a tap on a poster in this leaf that shows its details on tap. Stopped at the document, so every element and document listener still sees the press and only the window's miss it. measured: Obsidian restores its navigation on any window mousedown, which showed the native bars for the frames before the image viewer took them away, and brought every bar back on the image viewer's close. */
+  private readonly onDocumentPress = (e: MouseEvent): void => {
     if (!this.hidden) return;
-    const opens =
-      isImageViewerOpenPress(e) &&
-      this.parts.leafContent.contains(e.target as Node);
-    if (opens || isImageViewerPress(e)) e.stopPropagation();
+    const inLeaf = this.parts.leafContent.contains(e.target as Node);
+    if (
+      (inLeaf && (isImageViewerOpenPress(e) || this.isPosterDetailsPress(e))) ||
+      isImageViewerPress(e)
+    )
+      e.stopPropagation();
   };
 
   /** Leaving while hidden gives the bars back. measured: Obsidian's own come back on a tab change; by then the departed leaf is display: none and reads every size as 0, so the bars come back at once with no frame. A touch in a sidebar drawer makes the drawer's leaf active while this one stays on screen, so they come back the usual way. */

@@ -70,7 +70,7 @@ import {
 const createEmbedScrollFade = vi.hoisted(() => vi.fn());
 vi.mock('../../src/core/embed-scroll-fade', () => ({ createEmbedScrollFade }));
 
-// initFullScreen's contract is which views get a controller at all — tests/bases/full-screen-factory.test.ts drives the real one.
+// initFullScreen's contract is which views get a controller at all — tests/bases/full-screen/factory.test.ts drives the real one.
 const createFullScreenController = vi.hoisted(() => vi.fn());
 vi.mock('../../src/bases/full-screen', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/bases/full-screen')>()),

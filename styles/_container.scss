@@ -17,12 +17,7 @@
   margin-bottom: var(--dynamic-views-view-bottom-spacing);
 }
 
-/* Full screen scroll range: ensure card views are always scrollable when
-   plugin full screen is mounted. Native Markdown uses CM6 scrollPastEnd
-   (~50% pane height). JS sets --dynamic-views-scroll-past-end to 50% of
-   actual pane clientHeight at mount. Fallback 200px covers the window
-   before JS runs. Class added by FullScreenController.mount(), removed
-   on unmount(). */
+/* Phone full screen: room below the last card, so a short list can still scroll the bars away; measured, Read view pads half the pane below a note's end. The full screen controller writes the variable in the same task it adds the class. */
 .is-phone
   #{$bases-leaf}
   .dynamic-views-bases-container.dynamic-views-full-screen-enabled {

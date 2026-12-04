@@ -40,7 +40,7 @@ export interface BarsHost {
   requestShow(): void;
   /** Writes the space below the last card from the height the list scrolls in. */
   setScrollPastEnd(scrollerHeight: number): void;
-  /** True while this view holds the system bars and mask it hid, so an unmount gives them back only then. */
+  /** True while this view holds the mask and leaf state its hide took, so an unmount gives them back only then. */
   isActiveHider: boolean;
 }
 

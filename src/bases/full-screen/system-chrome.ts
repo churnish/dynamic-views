@@ -3,6 +3,7 @@
  */
 
 import type { App } from 'obsidian';
+import { afterTwoFrames } from '../../utils/after-two-frames';
 import { getOwnerWindow, type OwnerWindow } from '../../utils/owner-window';
 import { setInline } from './backend';
 
@@ -31,10 +32,21 @@ export const HIDDEN_NAV_CLASS = 'is-hidden-nav';
 /** The bars outside the page a hide takes away: the status bar, and with Native interface on the native bars around the page, which only Obsidian's own navigation hide moves (measured: it fades the status bar with them and leaves the page's size unchanged). */
 export interface SystemBars {
   hide(): void;
-  /** Gives back what the last hide took, once; nothing when nothing is held. */
+  /** Gives back what the last hide took, once; nothing when nothing is held. A navigation hide still waiting for its frames took nothing, so a show drops it. */
   show(): void;
-  /** True while the last hide took Obsidian's navigation. */
-  holdsNavigation(): boolean;
+  /** Gives back at once what the last hide took, a restore still waiting for its frames included, and drops any pending frame: a leave or unmount runs no slide, and no frame may outlive it. */
+  release(): void;
+}
+
+export interface SystemBarsOptions {
+  doc: Document;
+  /** The leaf's window, whose frames the navigation calls wait for. */
+  win: OwnerWindow;
+  navigation: MobileNavigation | null;
+  /** Read as a navigation hide runs: on Android a show's system bars call comes two frames after the show, too late to drop a hide that runs before it. */
+  isHidden: () => boolean;
+  /** Each time a hide holds Obsidian's navigation: when its navigation hide takes it, or at once when it finds the navigation still held. */
+  onNavigationHeld: () => void;
 }
 
 /** Obsidian's Native interface setting, on the body. */
@@ -42,32 +54,92 @@ export function isNativeChrome(doc: Document): boolean {
   return doc.body.classList.contains('has-native-chrome');
 }
 
-/** Each show gives back what its hide took, so a Native interface change between the two, or a navigation hide that added no `is-hidden-nav`, still pairs the calls. */
-export function createSystemBars(
-  doc: Document,
-  navigation: MobileNavigation | null
-): SystemBars {
+/** Each show gives back what its hide took, so a Native interface change between the two, or a navigation hide that added no `is-hidden-nav`, still pairs the calls. Obsidian's navigation hide and restore run two frames after the call, out of the task of the view's own toggle: measured on an iPhone (iOS 18.7, a base of ~2,900 elements), their body class change costs a 90–125ms whole-page style recalculation, and in the toggle's task it left the bar 57% of the way back by the first frame drawn after a show, a snap, since the lift's transitions start at the last drawn frame's time; two frames later, the first frame after a show came 60ms in with the bar 9% along. */
+export function createSystemBars({
+  doc,
+  win,
+  navigation,
+  isHidden,
+  onNavigationHeld,
+}: SystemBarsOptions): SystemBars {
+  // 'navigation' from when the navigation hide takes it until its restore runs
   let held: 'navigation' | 'status-bar' | null = null;
+  let pending: 'hide' | 'restore' | null = null;
+  // Bumped by every drop, so a dropped call's frames stand down
+  let generation = 0;
+
+  const dropPending = (): void => {
+    generation += 1;
+    pending = null;
+  };
+
+  const afterNavigationFrames = (
+    kind: 'hide' | 'restore',
+    run: () => void
+  ): void => {
+    dropPending();
+    const token = generation;
+    pending = kind;
+    afterTwoFrames(
+      win,
+      () => {
+        pending = null;
+        run();
+      },
+      { isStale: () => token !== generation }
+    );
+  };
+
+  const hideStatusBar = (): void => {
+    void capacitorStatusBar?.hide();
+    held = 'status-bar';
+  };
+
+  const giveBack = (): void => {
+    if (held === 'navigation') navigation?.restoreNavigation(true);
+    else if (held === 'status-bar')
+      void capacitorStatusBar?.show(STATUS_BAR_FADE);
+    held = null;
+  };
+
+  // What is held is decided here, as the hide runs, not when it was asked for
+  const takeNavigation = (): void => {
+    if (!navigation || !isHidden()) return;
+    navigation.hideNavigation();
+    if (!doc.body.classList.contains(HIDDEN_NAV_CLASS)) {
+      hideStatusBar();
+      return;
+    }
+    held = 'navigation';
+    onNavigationHeld();
+  };
+
   return {
     hide: () => {
-      if (held) return;
-      if (navigation && isNativeChrome(doc)) {
-        navigation.hideNavigation();
-        if (doc.body.classList.contains(HIDDEN_NAV_CLASS)) {
-          held = 'navigation';
-          return;
-        }
+      // The navigation is still hidden, so it is held again rather than taken anew
+      if (pending === 'restore') dropPending();
+      if (held === 'navigation') {
+        onNavigationHeld();
+        return;
       }
-      void capacitorStatusBar?.hide();
-      held = 'status-bar';
+      if (held || pending) return;
+      if (navigation && isNativeChrome(doc))
+        afterNavigationFrames('hide', takeNavigation);
+      else hideStatusBar();
     },
     show: () => {
-      if (held === 'navigation') navigation?.restoreNavigation(true);
-      else if (held === 'status-bar')
-        void capacitorStatusBar?.show(STATUS_BAR_FADE);
-      held = null;
+      // A pending hide has taken nothing yet, and a pending restore already gives back what was taken
+      if (pending) {
+        if (pending === 'hide') dropPending();
+        return;
+      }
+      if (held === 'navigation') afterNavigationFrames('restore', giveBack);
+      else giveBack();
     },
-    holdsNavigation: () => held === 'navigation',
+    release: () => {
+      dropPending();
+      giveBack();
+    },
   };
 }
 
