@@ -93,6 +93,55 @@ describe('card drag source class', () => {
     expect(card.classList.contains('dynamic-views-drag-source')).toBe(false);
   });
 
+  // Whether dragend reaches the card in Obsidian's WKWebView is unchecked, so a drop in its document clears the class too, and whichever comes first leaves the other nothing to do
+  describe('dragend and drop, whichever arrives first', () => {
+    afterEach(() => {
+      document.body.replaceChildren();
+    });
+
+    /** A connected card marked by its own drag, so a document drop can reach the listener. */
+    function startCardDrag(): HTMLElement {
+      Platform.isIosApp = true;
+      const card = document.body.createDiv('card');
+      createCardDragHandler(makeApp(), 'note.md')(makeDragEventOn(card));
+      return card;
+    }
+
+    it('clears the class on dragend, and a later drop finds nothing to clear', () => {
+      const card = startCardDrag();
+
+      card.dispatchEvent(new Event('dragend'));
+      expect(card.classList.contains('dynamic-views-drag-source')).toBe(false);
+
+      // Re-added by hand: a listener still attached would take it off again
+      card.classList.add('dynamic-views-drag-source');
+      document.body.dispatchEvent(new Event('drop', { bubbles: true }));
+      expect(card.classList.contains('dynamic-views-drag-source')).toBe(true);
+    });
+
+    it('clears the class on a drop in its document, and a later dragend finds nothing to clear', () => {
+      const card = startCardDrag();
+
+      document.body.dispatchEvent(new Event('drop', { bubbles: true }));
+      expect(card.classList.contains('dynamic-views-drag-source')).toBe(false);
+
+      card.classList.add('dynamic-views-drag-source');
+      card.dispatchEvent(new Event('dragend'));
+      expect(card.classList.contains('dynamic-views-drag-source')).toBe(true);
+    });
+
+    // A drop target that stops propagation must not keep the drop from the listener
+    it('clears the class on a drop whose target stops its propagation', () => {
+      const card = startCardDrag();
+      const target = document.body.createDiv();
+      target.addEventListener('drop', (e) => e.stopPropagation());
+
+      target.dispatchEvent(new Event('drop', { bubbles: true }));
+
+      expect(card.classList.contains('dynamic-views-drag-source')).toBe(false);
+    });
+  });
+
   it('leaves the card unmarked for a title link drag', () => {
     Platform.isIosApp = true;
     const { card, event } = makeDragEvent('card-title-text');
@@ -171,5 +220,51 @@ describe('drag hover cleanup', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// Whether dragend reaches the URL button in Obsidian's WKWebView is unchecked, so a touch arms a document drop listener that runs the same cleanup
+describe('URL button drop fallback', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.replaceChildren();
+    document.body.removeClass('dynamic-views-dragging');
+  });
+
+  /** A connected URL button with its drop fallback armed by a touch, mid-drag. */
+  function armDropFallback(): HTMLElement {
+    const iconEl = document.body.createEl('a', { cls: 'card-url-button' });
+    createUrlButtonDragHandlers(
+      makeApp(),
+      iconEl,
+      'https://x.test'
+    ).onTouchStart();
+    document.body.addClass('dynamic-views-dragging');
+    return iconEl;
+  }
+
+  // A drop target that stops propagation must not keep the drop from the listener
+  it('cleans up on a drop whose target stops its propagation', () => {
+    armDropFallback();
+    const target = document.body.createDiv();
+    target.addEventListener('drop', (e) => e.stopPropagation());
+
+    target.dispatchEvent(new Event('drop', { bubbles: true }));
+
+    expect(document.body.hasClass('dynamic-views-dragging')).toBe(false);
+  });
+
+  // The disarm must name the capture phase the listener was added in, or it removes nothing
+  it('stays disarmed after a touch that ends without a drag', () => {
+    const iconEl = armDropFallback();
+
+    iconEl.dispatchEvent(new Event('touchend'));
+    document.body.dispatchEvent(new Event('drop', { bubbles: true }));
+
+    expect(document.body.hasClass('dynamic-views-dragging')).toBe(true);
   });
 });

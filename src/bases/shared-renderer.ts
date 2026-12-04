@@ -15,6 +15,7 @@ import {
 import type { BasesViewConfig } from 'obsidian';
 import { CardData, type CardHandle } from '../core/card-data';
 import {
+  getTextPreviewClampWidth,
   initializeTextPreviewClampForCards,
   setTextPreviewContent,
   updateTextPreviewDOM,
@@ -3567,7 +3568,7 @@ export class SharedCardRenderer {
     observer.observe(cardEl);
   }
 
-  /** One delivery for every card that resized: all size reads first, then the compact and thumbnail writes, then poster clipping batched across the resized cards. A content-hidden card is written with no size read, from the delivery's own border-box width, the box offsetWidth rounds. */
+  /** One delivery for every card that resized: all size reads first, then the compact and thumbnail writes, then the text preview clamp of the cards whose thumbnail stacked or unstacked, then poster clipping batched across the resized cards. A content-hidden card is written with no size read, from the delivery's own border-box width, the box offsetWidth rounds. */
   private handleCardResize(entries: ResizeObserverEntry[]): void {
     // Read at delivery rather than captured at construction: the observer outlives the render that built it, while every card render or in-place update refreshes the context. The context exists whenever the observer does — cleanup() drops both, and the next card drawn rebuilds both.
     const breakpoint = this.renderContext?.settings.compactBreakpoint ?? 0;
@@ -3632,14 +3633,20 @@ export class SharedCardRenderer {
     if (resized.length === 0 && hiddenResized.length === 0) return;
 
     // Write phase
+    /** Cards whose thumbnail stacked or unstacked in this delivery, hidden or not. */
+    const restacked: HTMLElement[] = [];
     for (const { cardEl, state, cardWidth, thumbnailWidth } of resized) {
-      this.writeResponsiveClasses(
-        cardEl,
-        state,
-        cardWidth,
-        thumbnailWidth,
-        breakpoint
-      );
+      if (
+        this.writeResponsiveClasses(
+          cardEl,
+          state,
+          cardWidth,
+          thumbnailWidth,
+          breakpoint
+        )
+      ) {
+        restacked.push(cardEl);
+      }
     }
     for (const { cardEl, state, cardWidth } of hiddenResized) {
       if (cardWidth <= 0) continue;
@@ -3652,14 +3659,21 @@ export class SharedCardRenderer {
         markStaleResponsiveClasses(cardEl);
         continue;
       }
-      this.writeResponsiveClasses(
-        cardEl,
-        state,
-        cardWidth,
-        hasThumbnail ? state.lastThumbnailWidth : null,
-        breakpoint
-      );
+      if (
+        this.writeResponsiveClasses(
+          cardEl,
+          state,
+          cardWidth,
+          hasThumbnail ? state.lastThumbnailWidth : null,
+          breakpoint
+        )
+      ) {
+        restacked.push(cardEl);
+      }
     }
+
+    // A stack change moves the text preview to a new width, so its paragraph clamp, measured at the old one, hides or cuts the wrong lines (measured in Masonry: a stacked card kept the 4 lines its first paragraph took beside the thumbnail, while it showed 2). Batched with its own reads after every write above, and ahead of the poster clip, which reads the paragraph budget the clamp writes. The clamp skips a content-hidden card and records it for its reveal.
+    if (restacked.length > 0) initializeTextPreviewClampForCards(restacked);
 
     // Re-clip poster content whose card size changed. isClippablePosterCard limits imageless cards to Grid, where aspect-ratio constrains their height — a Masonry one's height is free, so there is no box to clip it to.
     const clipCards: HTMLElement[] = [];
@@ -3681,14 +3695,18 @@ export class SharedCardRenderer {
     if (clipCards.length > 0) clipPosterStaticOverflowBatch(clipCards);
   }
 
-  /** The compact and thumbnail writes for one card at `cardWidth`, content-hidden or not — no reads, so moving a hidden card's thumbnail forces nothing. `thumbnailWidth` null means nothing to stack. */
+  /**
+   * The compact and thumbnail writes for one card at `cardWidth`, content-hidden or not — no reads, so moving a hidden card's thumbnail forces nothing. `thumbnailWidth` null means nothing to stack.
+   *
+   * @returns whether the thumbnail stacked or unstacked — its class or its place — which changes the text preview's width
+   */
   private writeResponsiveClasses(
     cardEl: HTMLElement,
     state: CardSizeState,
     cardWidth: number,
     thumbnailWidth: number | null,
     breakpoint: number
-  ): void {
+  ): boolean {
     // Sized and written here, so a skip recorded while it was hidden leaves its reveal nothing to re-sync
     unmarkStaleResponsiveClasses(cardEl);
 
@@ -3699,28 +3717,35 @@ export class SharedCardRenderer {
 
     // Thumbnail stacking: class toggle + optional DOM move
     const { thumbnailEl, previewsEl } = state;
-    if (thumbnailEl && thumbnailWidth !== null) {
-      const shouldStack =
-        thumbnailWidth > 0 &&
-        cardWidth < thumbnailWidth * THUMBNAIL_STACK_MULTIPLIER;
+    if (!thumbnailEl || thumbnailWidth === null) return false;
+    const shouldStack =
+      thumbnailWidth > 0 &&
+      cardWidth < thumbnailWidth * THUMBNAIL_STACK_MULTIPLIER;
+    // Either half counts as a restack: the class alone stacks the box in both views (the thumbnail-position rules yield to it, `_masonry-view.scss`, `card/_previews.scss`), so where a class-only writer (`syncResponsiveClasses`) set it first, the text already took its new width, and the move that follows here is what re-clamps it
+    let restacked = false;
 
-      if (state.canMoveThumbnail && previewsEl) {
-        // Cards with text preview: move thumbnail between card-previews and its host
-        if (shouldStack && !state.isStacked) {
-          if (cardEl.classList.contains('card-thumbnail-left')) {
-            state.hostEl.insertBefore(thumbnailEl, previewsEl);
-          } else {
-            previewsEl.after(thumbnailEl);
-          }
-          state.isStacked = true;
-        } else if (!shouldStack && state.isStacked) {
-          previewsEl.appendChild(thumbnailEl);
-          state.isStacked = false;
+    if (state.canMoveThumbnail && previewsEl) {
+      // Cards with text preview: move thumbnail between card-previews and its host
+      if (shouldStack && !state.isStacked) {
+        if (cardEl.classList.contains('card-thumbnail-left')) {
+          state.hostEl.insertBefore(thumbnailEl, previewsEl);
+        } else {
+          previewsEl.after(thumbnailEl);
         }
+        state.isStacked = true;
+        restacked = true;
+      } else if (!shouldStack && state.isStacked) {
+        previewsEl.appendChild(thumbnailEl);
+        state.isStacked = false;
+        restacked = true;
       }
-
-      cardEl.classList.toggle('thumbnail-stack', shouldStack);
     }
+
+    if (cardEl.classList.contains('thumbnail-stack') !== shouldStack) {
+      cardEl.classList.toggle('thumbnail-stack', shouldStack);
+      restacked = true;
+    }
+    return restacked;
   }
 
   /**
@@ -3742,6 +3767,35 @@ export class SharedCardRenderer {
       state.lastClipHeight = cardEl.offsetHeight;
     }
     clipPosterStaticOverflowBatch(clipCards);
+  }
+
+  /**
+   * Re-clamps the text previews of `cards` whose width moved since their paragraphs were last measured, for each view's resize settle. The card size observer re-clamps only a card whose thumbnail stacked or unstacked, while any width change moves line breaks (measured in both views: a stacked card narrowed from 233 to 228px kept the 4-line clamp its first paragraph took before, which now ran 5 lines and fit the budget whole). Once per settle rather than per delivery, since a drag delivers every frame.
+   *
+   * A visible card's width is read, all reads ahead of the clamp's writes, so the batch forces one layout at most. A content-hidden card is compared by its last delivery instead, rounded as `offsetWidth` is, and the clamp records it for its reveal. A clippable poster card is left out: the poster clip re-measures its paragraphs on every clip, and a clamp after the clip would undo its reduced budget.
+   *
+   * @returns the cards it passed to the clamp, hidden ones included
+   */
+  public reclampResizedTextPreviews(
+    cards: readonly HTMLElement[]
+  ): HTMLElement[] {
+    const stale: HTMLElement[] = [];
+    for (const cardEl of cards) {
+      const clampedWidth = getTextPreviewClampWidth(cardEl);
+      if (clampedWidth === undefined || isClippablePosterCard(cardEl)) continue;
+      let width: number;
+      if (cardEl.classList.contains(CONTENT_HIDDEN_CLASS)) {
+        const observed =
+          this.cardSizeStates.get(cardEl)?.lastObservedInlineSize;
+        if (observed == null) continue;
+        width = Math.round(observed);
+      } else {
+        width = cardEl.offsetWidth;
+      }
+      if (width > 0 && width !== clampedWidth) stale.push(cardEl);
+    }
+    if (stale.length > 0) initializeTextPreviewClampForCards(stale);
+    return stale;
   }
 
   /** Creates cover wrapper. Only called when format === "cover". */

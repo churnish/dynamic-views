@@ -32,6 +32,24 @@ function clearCardHoverSource(el: Element | null | undefined): void {
   if (el) setInteractSource(el, 'hover', false);
 }
 
+/**
+ * Removes `DRAG_SOURCE_CLASS` from `card` on whichever of the card's `dragend` or a `drop` in its document arrives first, then drops both listeners, so the later signal finds nothing to run.
+ *
+ * `dragend` alone would do where it fires, but whether it reaches the card in Obsidian's WKWebView is unchecked, so a drop stands in, as it does for the URL button (createUrlButtonDragHandlers). A drag that ends in neither leaves the class until the next drop anywhere in the document.
+ */
+function clearDragSourceOnDragEnd(card: Element): void {
+  // The card's own document: a popout's drop never reaches the main window's
+  const doc = card.ownerDocument;
+  const cleanup = () => {
+    card.classList.remove(DRAG_SOURCE_CLASS);
+    card.removeEventListener('dragend', cleanup);
+    doc.removeEventListener('drop', cleanup, { capture: true });
+  };
+  card.addEventListener('dragend', cleanup);
+  // Capture phase, so a drop target that stops the event's propagation cannot hide it
+  doc.addEventListener('drop', cleanup, { capture: true });
+}
+
 /** Remove every hover-triggered class from the nearest card before drag starts. */
 function clearCardHoverState(el: Element | null | undefined): void {
   if (!el) return;
@@ -109,11 +127,7 @@ export function createCardDragHandler(
     // WebKit paints the drag source's text at 0.25 alpha for the whole drag (a DraggedContent document marker, iOS and iPadOS only) and leaves backgrounds and pictures alone, so the stylesheet fades the image area backgrounds to match. Card drags only: a title link drag fades the link's text alone.
     if (Platform.isIosApp && card && card === source) {
       card.classList.add(DRAG_SOURCE_CLASS);
-      card.addEventListener(
-        'dragend',
-        () => card.classList.remove(DRAG_SOURCE_CLASS),
-        { once: true }
-      );
+      clearDragSourceOnDragEnd(card);
     }
     const dragData = app.dragManager.dragLink(e, path, '');
     app.dragManager.onDragStart(e, dragData);
@@ -164,7 +178,7 @@ export function createUrlButtonDragHandlers(
     if (cleanedUp) return;
     cleanedUp = true;
     const doc = iconEl.ownerDocument;
-    doc.removeEventListener('drop', cleanup);
+    doc.removeEventListener('drop', cleanup, { capture: true });
     const body = doc.body;
     // Scope removal to matching tooltip text to avoid removing unrelated tooltips
     const currentUrl = iconEl.dataset.dynamicViewsUrlValue ?? urlValue;
@@ -207,8 +221,9 @@ export function createUrlButtonDragHandlers(
     cleanedUp = false;
     const doc = iconEl.ownerDocument;
     // Fresh registration — only one listener active at a time
-    doc.removeEventListener('drop', cleanup);
-    doc.addEventListener('drop', cleanup, { once: true });
+    doc.removeEventListener('drop', cleanup, { capture: true });
+    // Capture phase, so a drop target that stops the event's propagation cannot hide it. Every removal passes capture too: removeEventListener matches on it.
+    doc.addEventListener('drop', cleanup, { capture: true, once: true });
     // Cancel fallback if touch ends without drag.
     // Cannot use touchcancel here — WebKit fires touchcancel when native drag
     // STARTS (dual meaning: drag started vs gesture stolen), which would
@@ -216,7 +231,7 @@ export function createUrlButtonDragHandlers(
     iconEl.addEventListener(
       'touchend',
       () => {
-        doc.removeEventListener('drop', cleanup);
+        doc.removeEventListener('drop', cleanup, { capture: true });
       },
       { once: true }
     );

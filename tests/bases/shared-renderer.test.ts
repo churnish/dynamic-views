@@ -5300,6 +5300,37 @@ describe('SharedCardRenderer — card size observer', () => {
     ]);
   });
 
+  /** A left thumbnail card with a text preview, so stacking moves its thumbnail, rendered by `renderer` against the default compact breakpoint and pinned at `width`. Its thumbnail reads `thumbnailWidth` through the returned spy. */
+  function renderThumbnailCard(
+    width: number,
+    thumbnailWidth: number,
+    renderer = rendererFor(app)
+  ): { el: HTMLElement; thumbnailEl: HTMLElement; thumbnailWidthRead: Mock } {
+    const el = renderer.renderCard(
+      container(),
+      {
+        ...cardData(),
+        imageUrl: ['https://example.com/thumbnail.png'],
+        textPreview: 'Preview',
+      },
+      NOTE_ENTRY,
+      viewSettings({
+        compactBreakpoint: COMPACT_BREAKPOINT,
+        imageFormat: 'thumbnail',
+        imagePosition: 'left',
+        imageProperty: 'note.image',
+      })
+    ).el;
+    setCardSize(el, width, 400);
+    const thumbnailEl = el.querySelector<HTMLElement>('.card-thumbnail')!;
+    const thumbnailWidthRead = vi.fn(() => thumbnailWidth);
+    Object.defineProperty(thumbnailEl, 'offsetWidth', {
+      configurable: true,
+      get: thumbnailWidthRead,
+    });
+    return { el, thumbnailEl, thumbnailWidthRead };
+  }
+
   // The delivery a hidden card spends does not come again unless its reveal resizes it, so the observer writes a hidden card's classes from the delivery's own width, reading no size inside the subtree the browser skipped, and records only a card whose thumbnail width it has never read, for a later pass to sync. Several widths below are sub-pixel, so a comparison through the rounded offsetWidth fails them.
   describe('stale responsive class record', () => {
     /** A card with no image source, so no thumbnail, rendered against the default compact breakpoint and pinned at `width`. */
@@ -5315,36 +5346,6 @@ describe('SharedCardRenderer — card size observer', () => {
       ).el;
       setCardSize(el, width, 400);
       return el;
-    }
-
-    /** A left thumbnail card with a text preview, so stacking moves its thumbnail, rendered against the default compact breakpoint and pinned at `width`. Its thumbnail reads `thumbnailWidth` through the returned spy. */
-    function renderThumbnailCard(
-      width: number,
-      thumbnailWidth: number
-    ): { el: HTMLElement; thumbnailEl: HTMLElement; thumbnailWidthRead: Mock } {
-      const el = rendererFor(app).renderCard(
-        container(),
-        {
-          ...cardData(),
-          imageUrl: ['https://example.com/thumbnail.png'],
-          textPreview: 'Preview',
-        },
-        NOTE_ENTRY,
-        viewSettings({
-          compactBreakpoint: COMPACT_BREAKPOINT,
-          imageFormat: 'thumbnail',
-          imagePosition: 'left',
-          imageProperty: 'note.image',
-        })
-      ).el;
-      setCardSize(el, width, 400);
-      const thumbnailEl = el.querySelector<HTMLElement>('.card-thumbnail')!;
-      const thumbnailWidthRead = vi.fn(() => thumbnailWidth);
-      Object.defineProperty(thumbnailEl, 'offsetWidth', {
-        configurable: true,
-        get: thumbnailWidthRead,
-      });
-      return { el, thumbnailEl, thumbnailWidthRead };
     }
 
     /** Swaps the card's pinned width for a spy returning it. A delivery given explicit widths reads none of its own, so the spy sees only the observer's reads. */
@@ -5504,6 +5505,68 @@ describe('SharedCardRenderer — card size observer', () => {
       onlyObserver().deliver([el]);
 
       expect(hasStaleResponsiveClasses(el)).toBe(true);
+    });
+  });
+
+  // A stack change moves the text preview to a new width, so the paragraph clamp measured at the old one hides or cuts the wrong lines. The clamp itself skips a content-hidden card and records it for its reveal (tests/core/text-preview-dom.test.ts).
+  describe('text preview clamp on a stack change', () => {
+    beforeEach(() => {
+      vi.mocked(initializeTextPreviewClampForCards).mockClear();
+    });
+
+    it('clamps a card again when its thumbnail stacks, and again when it unstacks', () => {
+      const { el, thumbnailEl } = renderThumbnailCard(200, 80);
+      const previewsEl = el.querySelector('.card-previews');
+      const observer = onlyObserver();
+
+      // 200 < 80 x THUMBNAIL_STACK_MULTIPLIER
+      observer.deliver([el]);
+      expect(thumbnailEl.parentElement).not.toBe(previewsEl);
+      expect(
+        initializeTextPreviewClampForCards
+      ).toHaveBeenCalledExactlyOnceWith([el]);
+
+      vi.mocked(initializeTextPreviewClampForCards).mockClear();
+      setCardSize(el, 400, 400);
+      observer.deliver([el]);
+
+      expect(thumbnailEl.parentElement).toBe(previewsEl);
+      expect(
+        initializeTextPreviewClampForCards
+      ).toHaveBeenCalledExactlyOnceWith([el]);
+    });
+
+    it('clamps nothing on a delivery that leaves stacking as it was', () => {
+      const { el } = renderThumbnailCard(200, 80);
+      const observer = onlyObserver();
+      observer.deliver([el]);
+      vi.mocked(initializeTextPreviewClampForCards).mockClear();
+
+      // Its height settles under the new clamp, which delivers again
+      setCardSize(el, 200, 250);
+      observer.deliver([el]);
+
+      expect(initializeTextPreviewClampForCards).not.toHaveBeenCalled();
+    });
+
+    it('passes only the restacked cards of a delivery to one batch, a content-hidden one included', () => {
+      const renderer = rendererFor(app);
+      const stacking = renderThumbnailCard(200, 80, renderer);
+      const steady = renderThumbnailCard(400, 80, renderer);
+      const hidden = renderThumbnailCard(400, 80, renderer);
+      const observer = onlyObserver();
+      // A visible delivery reads its thumbnail width, so a hidden one can decide its stacking
+      observer.deliver([hidden.el], [400]);
+      hidden.el.classList.add(CONTENT_HIDDEN_CLASS);
+      vi.mocked(initializeTextPreviewClampForCards).mockClear();
+
+      observer.deliver([stacking.el, steady.el, hidden.el], [200, 400, 200.4]);
+
+      expect(hidden.el.classList.contains('thumbnail-stack')).toBe(true);
+      expectSameCards(
+        onlyBatch(vi.mocked(initializeTextPreviewClampForCards)),
+        [stacking.el, hidden.el]
+      );
     });
   });
 

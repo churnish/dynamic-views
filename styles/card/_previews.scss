@@ -33,8 +33,9 @@
     flex-direction: column;
   }
 
-  /* Thumbnail left: reverse row to place thumbnail on left (only when text preview exists) */
-  .card.card-thumbnail-left .card-previews.has-text-preview {
+  /* Thumbnail left: reverse row to place thumbnail on left (only when text preview exists). Not on a stacked card, which this would outrank (_compact.scss), so the thumbnail-stack class alone stacks it before the card size observer moves the thumbnail out of the box. */
+  .card.card-thumbnail-left:not(.thumbnail-stack)
+    .card-previews.has-text-preview {
     flex-direction: row-reverse;
   }
 

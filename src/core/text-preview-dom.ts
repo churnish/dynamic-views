@@ -203,6 +203,16 @@ const PARA_CLAMPED_CLASS = 'dynamic-views-para-clamped';
 const PARA_HIDDEN_CLASS = 'dynamic-views-para-hidden';
 const TRUNCATION_INDICATOR_CLASS = 'dynamic-views-truncation-indicator';
 
+/** Each card's `offsetWidth` when its paragraphs were last measured, by any clamp pass, the poster clip's included: a card whose width has not moved since keeps line breaks its clamp already counted. Weak, so a culled card leaves nothing behind. */
+const clampedCardWidths = new WeakMap<HTMLElement, number>();
+
+/** The width `card`'s paragraphs were last measured at, undefined when no pass has measured them — a preview not split into paragraphs clamps through CSS alone and is never measured. */
+export function getTextPreviewClampWidth(
+  card: HTMLElement
+): number | undefined {
+  return clampedCardWidths.get(card);
+}
+
 /** Clear clamp classes, inline clamp value, and truncation indicator from a paragraph. */
 function clearParagraphStyles(p: HTMLElement): void {
   p.classList.remove(PARA_CLAMPED_CLASS, PARA_HIDDEN_CLASS);
@@ -318,7 +328,7 @@ export function clearParagraphClampState(
   return paragraphs;
 }
 
-/** Read phase — line height, inherited budget, and unclamped paragraph heights. */
+/** Read phase — line height, inherited budget, and unclamped paragraph heights. Records the card's width for `getTextPreviewClampWidth`. */
 export function measureParagraphClamp(
   previewEl: HTMLElement,
   paragraphs: HTMLElement[]
@@ -333,12 +343,12 @@ export function measureParagraphClamp(
     parseInt(style.getPropertyValue(TEXT_PREVIEW_LINES_VAR)) ||
     DEFAULT_LINE_BUDGET;
 
-  return {
-    paragraphs,
-    lineHeight,
-    budget,
-    heights: paragraphs.map((p) => p.offsetHeight),
-  };
+  const heights = paragraphs.map((p) => p.offsetHeight);
+  // After the height reads, which already laid the card out, so the width read forces nothing more
+  const cardEl = previewEl.closest<HTMLElement>('.card');
+  if (cardEl) clampedCardWidths.set(cardEl, cardEl.offsetWidth);
+
+  return { paragraphs, lineHeight, budget, heights };
 }
 
 /**

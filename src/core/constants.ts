@@ -70,6 +70,9 @@ export const POST_RESIZE_IDLE_REARM_MS = 250;
 /** Throttle interval for post-mount remeasure during scroll. */
 export const MOUNT_REMEASURE_MS = 200;
 
+/** Delay (ms) after a Grid view's last width change before it re-clamps its mounted cards' text previews — the wait MASONRY_CORRECTION_MS gives Masonry's resize correction, which runs the same re-clamp. */
+export const GRID_RESIZE_RECLAMP_MS = 200;
+
 /** How long a settled delete's focus record survives without a render to consume
  *  it. Generous on purpose: the record is cheap, and expiring it early would cost
  *  the successor focus the feature exists to provide. */

@@ -65,6 +65,7 @@ import {
   ROWS_PER_COLUMN,
   MAX_BATCH_SIZE,
   SCROLL_THROTTLE_MS,
+  GRID_RESIZE_RECLAMP_MS,
   MOUNT_REMEASURE_MS,
   MOMENTUM_GUARD_MS,
   HIDDEN_BUFFER_MULTIPLIER,
@@ -211,6 +212,8 @@ export class DynamicViewsGridView extends CardViewShared {
   private observeRafId: number | null = null;
   private cardResizeDirty = false;
   private mountRemeasureTimeout: number | null = null;
+  /** The pending re-clamp a width change arms — see scheduleResizeReclamp. */
+  private resizeReclampTimeout: number | null = null;
   /** A remeasure was requested while a batch append held isLayoutBusy — appendBatch re-issues it as it settles. */
   private mountRemeasureAfterBatch = false;
   private isMountRemeasuring = false;
@@ -527,7 +530,31 @@ export class DynamicViewsGridView extends CardViewShared {
       window.clearTimeout(this.mountRemeasureTimeout);
       this.mountRemeasureTimeout = null;
     }
+    if (this.resizeReclampTimeout !== null) {
+      window.clearTimeout(this.resizeReclampTimeout);
+      this.resizeReclampTimeout = null;
+    }
     this.observerWindow = null;
+  }
+
+  /**
+   * Re-clamps the mounted cards' text previews once a resize settles, GRID_RESIZE_RECLAMP_MS after the last width change, as Masonry's resize correction does: the card size observer re-clamps only a card whose thumbnail stacked or unstacked, while any width change moves line breaks.
+   *
+   * A timer of its own because neither updateColumns path runs once per resize: the same-count pass runs once per width change a drag delivers (measured in a popout: every two to three frames), and the column-change pass runs at each column count a drag crosses. The card observer remeasures the rows a re-clamp resizes. Cards with no clamp yet, as a mount awaiting its remeasure, are skipped.
+   */
+  private scheduleResizeReclamp(): void {
+    if (this.resizeReclampTimeout !== null) {
+      window.clearTimeout(this.resizeReclampTimeout);
+    }
+    this.resizeReclampTimeout = window.setTimeout(() => {
+      this.resizeReclampTimeout = null;
+      if (!this.containerEl?.isConnected) return;
+      this.cardRenderer.reclampResizedTextPreviews(
+        this.virtualItems.flatMap((item) =>
+          item.el?.isConnected ? [item.el] : []
+        )
+      );
+    }, GRID_RESIZE_RECLAMP_MS);
   }
 
   onDataUpdated(): void {
@@ -1451,6 +1478,10 @@ export class DynamicViewsGridView extends CardViewShared {
             // Every event, so a drag keeps pushing the deadline out and the
             // re-anchor runs once, after the last one.
             this.scheduleResizeSettle(width);
+            // Against the last visible width, so a tab return at the width it left with re-clamps nothing
+            if (width > 0 && width !== this.lastNonZeroObservedWidth) {
+              this.scheduleResizeReclamp();
+            }
 
             // Column update logic (extracted for reuse)
             const updateColumns = () => {
@@ -1694,7 +1725,7 @@ export class DynamicViewsGridView extends CardViewShared {
                 this.resizeRafId = null;
                 updateColumns();
               } else {
-                // Count unchanged — only the measure lane needs syncing, so coalesce rapid events.
+                // Count unchanged — the measure lane, responsive classes and gradients can trail the width by a few frames, so coalesce rapid events.
                 this.resizeRafId = this.win.requestAnimationFrame(() => {
                   this.resizeRafId = this.win.requestAnimationFrame(() => {
                     updateColumns();

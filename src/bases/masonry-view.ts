@@ -2056,6 +2056,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
           (this.lastRenderedSettings ?? settings).compactBreakpoint
         );
 
+        // After the classes, which can stack a thumbnail and so change the text width, and ahead of the at-rest correction, which then measures and positions the heights the re-clamp left; the poster clip below re-clamps clippable posters itself
+        this.cardRenderer.reclampResizedTextPreviews(mountedEls);
+
         // 'ignore': this correction sets postResizeScrollActive itself.
         // batchLayoutPending must skip the correction — running against
         // unpositioned batch cards violates the layout invariant; the batch's

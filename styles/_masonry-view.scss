@@ -29,11 +29,13 @@
       flex-direction: column;
     }
 
-    .card.card-thumbnail-right .card-previews {
+    /* Not on a stacked card, so the thumbnail-stack class alone stacks it (_compact.scss): these outrank that rule, and the class-only writers (syncResponsiveClasses) leave the thumbnail in the box until the card size observer moves it out. */
+    .card.card-thumbnail-right:not(.thumbnail-stack) .card-previews {
       flex-direction: row;
     }
 
-    .card.card-thumbnail-left .card-previews.has-text-preview {
+    .card.card-thumbnail-left:not(.thumbnail-stack)
+      .card-previews.has-text-preview {
       flex-direction: row-reverse;
     }
 
