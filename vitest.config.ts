@@ -10,12 +10,14 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],
-      // Ratchet baseline, set just under the measured numbers (32.86 stmts / 30.62 branch / 33.95 funcs / 33.12 lines) so coverage can only go up. The previous 70 across the board was never met, so `npm run test:coverage` always exited with four errors — a gate that cannot pass teaches contributors to ignore the command. Raise these as coverage improves. Note CI runs `npm test`, not this script, so the gate is local-only until test.yml calls it.
+      // Source only: without this, test helpers, mocks and version-bump.mjs count toward the totals.
+      include: ['src/**/*.ts', 'main.ts'],
+      // Ratchet baseline, set just under the measured numbers (86.7 stmts / 81.58 branch / 87.65 funcs / 88.04 lines, 2026-12-04) so coverage can only go up. A threshold the suite never meets makes `npm run test:coverage` always fail, and a gate that cannot pass teaches contributors to ignore the command. Raise these as coverage improves. Note CI runs `npm test`, not this script, so the gate is local-only until test.yml calls it.
       thresholds: {
-        branches: 30,
-        functions: 33,
-        lines: 32,
-        statements: 32,
+        branches: 81,
+        functions: 87,
+        lines: 88,
+        statements: 86,
       },
     },
   },
