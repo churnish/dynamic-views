@@ -32,10 +32,6 @@ declare global {
 }
 
 declare module 'obsidian' {
-  interface FileManager {
-    /** Prompt user to rename a file (undocumented API) */
-    promptForFileRename(file: TFile): Promise<void>;
-  }
   interface App {
     /** Vault-local id that `loadLocalStorage`/`saveLocalStorage` prepend to every key they touch (undocumented API). Needed only to sweep those keys directly, which the documented pair cannot do. */
     appId: string;
@@ -43,8 +39,6 @@ declare module 'obsidian' {
     metadataTypeManager: {
       getAllProperties(): Record<string, { name?: string; widget?: string }>;
     };
-    /** Open file with system default app (undocumented API) */
-    openWithDefaultApp(path: string): void;
     /** Point every `img`, `audio`, `video` and `source` src under `el` that names a vault file at that file's resource path, resolved from `sourcePath`, and a desktop `file:///` src at the app's resource prefix (undocumented API, Obsidian 1.15.1). `HTMLValue.renderTo` calls it with `''` on the HTML it renders. */
     fixFileLinks(el: HTMLElement, sourcePath: string): void;
     /** Access installed plugins by ID (undocumented API) */
@@ -157,18 +151,14 @@ declare module 'obsidian' {
   interface Menu {
     /** Every item and separator, in display order (undocumented API). `addItem` pushes before it runs its callback, so an item is already in here while that callback runs. */
     items: (MenuItem | MenuSeparator)[];
+    /** Declares the order sections render in; names already declared keep their place, new ones go before the '' section when it is declared (undocumented API, verified in 1.16.0). */
+    addSections(sections: string[]): this;
   }
   interface MenuItem {
     /** The menu the item was added to (undocumented API). Optional because it is undocumented: a build without it should leave items where they were added. */
     menu?: Menu;
     /** The item's title element, built with every item (undocumented API) — a separator has none, which is how the two are told apart. */
     titleEl: HTMLElement;
-    /** The item's rendered DOM element (undocumented API). Optional because it is undocumented: code with no need for it can skip the DOM entirely. */
-    dom?: HTMLElement;
-  }
-  interface MenuSeparator {
-    /** The separator's rendered DOM element (undocumented API) — mirrors MenuItem.dom. */
-    dom?: HTMLElement;
   }
   interface BasesView {
     /** Shared global that can return the wrong file — `getConfigBaseFile()` reads the config's own query instead (undocumented API) */

@@ -2635,7 +2635,7 @@ export abstract class CardViewShared
   /** Re-lay out cards a CSS change resized, which no render follows. A no-op where the browser lays the cards out itself (Grid's CSS grid); Masonry positions every card by hand. Called only while the container is connected. */
   protected relayoutAfterCssChange(): void {}
 
-  /** Record every file the vault deletes that this view last rendered, so a render can tell a delete from a search or filter change. On desktop the card menu's Delete is Obsidian's own file-menu item, which the plugin cannot tag the way it tags the keyboard delete. Registered by registerSharedListeners(). */
+  /** Record every file the vault deletes that this view last rendered, so a render can tell a delete from a search or filter change. The card menu's Delete file doesn't go through the keyboard delete, so it leaves no record. Registered by registerSharedListeners(). */
   protected bindDeletedPathTracking(): void {
     this.registerEvent(
       this.app.vault.on('delete', (file) => {

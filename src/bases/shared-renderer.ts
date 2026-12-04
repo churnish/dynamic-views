@@ -31,7 +31,7 @@ import {
   parkCardPictureIfUnproven,
   type ReserveRefill,
 } from '../core/image-loader';
-import { showFileContextMenu } from '../core/context-menu';
+import { showFileContextMenu, showLinkContextMenu } from '../core/context-menu';
 import {
   initializeScrollGradientsForCards,
   setupVerticalScrollGradient,
@@ -2370,14 +2370,7 @@ export class SharedCardRenderer {
         (e) => {
           e.preventDefault();
           e.stopPropagation();
-          const file = this.app.metadataCache.getFirstLinkpathDest(
-            link.url,
-            ''
-          );
-          if (!(file instanceof TFile)) return;
-          // file.path, not link.url: a linktext carries no extension, and the
-          // path argument reaches openWithDefaultApp().
-          showFileContextMenu(e, this.app, file, file.path);
+          showLinkContextMenu(e, this.app, link.url);
         },
         { signal }
       );
@@ -2438,7 +2431,7 @@ export class SharedCardRenderer {
       (e) => {
         const file = this.app.vault.getAbstractFileByPath(sourcePath);
         if (!(file instanceof TFile)) return;
-        showFileContextMenu(e, this.app, file, sourcePath, link.url);
+        showFileContextMenu(e, this.app, file, link.url);
       },
       { signal }
     );
@@ -2864,7 +2857,7 @@ export class SharedCardRenderer {
     let lastContextMenuTime = 0;
     const handleContextMenu = (e: MouseEvent) => {
       lastContextMenuTime = Date.now();
-      showFileContextMenu(e, this.app, entry.file, card.path);
+      showFileContextMenu(e, this.app, entry.file);
     };
 
     // Attach context menu to card when open-on-title is off
@@ -4542,7 +4535,6 @@ export class SharedCardRenderer {
           e,
           this.app,
           file,
-          cardPath,
           iconEl.dataset.dynamicViewsUrlValue ?? urlValue
         );
       },
@@ -5237,7 +5229,7 @@ export class SharedCardRenderer {
               // Filename segment - show file context menu
               const file = this.app.vault.getAbstractFileByPath(card.path);
               if (file instanceof TFile) {
-                showFileContextMenu(e, this.app, file, card.path);
+                showFileContextMenu(e, this.app, file);
               }
             } else {
               // Folder segment - show folder context menu

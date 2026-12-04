@@ -46,6 +46,7 @@ vi.mock('../../src/core/image-loader', () => {
 });
 vi.mock('../../src/core/context-menu', () => ({
   showFileContextMenu: vi.fn(),
+  showLinkContextMenu: vi.fn(),
 }));
 vi.mock('../../src/core/scroll-gradient', () => ({
   initializeScrollGradientsForCards: vi.fn(),
@@ -226,7 +227,10 @@ import {
   resetPendingPicturesForTests,
   takeParkedPicture,
 } from '../../src/core/pending-picture';
-import { showFileContextMenu } from '../../src/core/context-menu';
+import {
+  showFileContextMenu,
+  showLinkContextMenu,
+} from '../../src/core/context-menu';
 import { VIEW_DEFAULTS } from '../../src/constants';
 import { COMPACT_BREAKPOINT, MARKER_SENTINEL } from '../../src/core/constants';
 import {
@@ -1307,7 +1311,6 @@ describe('updateCardContent — URL button', () => {
     expect(vi.mocked(showFileContextMenu).mock.calls[0].slice(1)).toEqual([
       app,
       file,
-      'Notes/Linked.md',
       'https://example.com/page',
     ]);
   });
@@ -2225,6 +2228,7 @@ describe('renderLink — context menu arguments', () => {
 
   beforeEach(() => {
     vi.mocked(showFileContextMenu).mockClear();
+    vi.mocked(showLinkContextMenu).mockClear();
     container = document.createElement('div');
   });
 
@@ -2234,9 +2238,8 @@ describe('renderLink — context menu arguments', () => {
     );
   }
 
-  // A linktext carries no extension, and the path argument reaches
-  // openWithDefaultApp() — passing link.url there resolves to nothing.
-  it('forwards the resolved vault path for an internal link, not the linktext', () => {
+  // The link's menu gets the linktext rather than a resolved file, so an unresolved link can still offer to create the file.
+  it('forwards the linktext to the link menu for an internal link', () => {
     renderLink(
       {
         type: 'internal',
@@ -2250,16 +2253,16 @@ describe('renderLink — context menu arguments', () => {
 
     contextMenu(container.querySelector('a.internal-link')!);
 
-    expect(vi.mocked(showFileContextMenu).mock.calls[0].slice(1)).toEqual([
+    expect(vi.mocked(showLinkContextMenu).mock.calls[0].slice(1)).toEqual([
       app,
-      linkedFile,
-      linkedFile.path,
+      'Linked Note',
     ]);
+    expect(showFileContextMenu).not.toHaveBeenCalled();
   });
 
   // The external link's menu acts on the note the link is written in, and the
-  // URL rides along as the fifth argument — the opposite of the internal case.
-  it('forwards the source path plus the URL for an external link', () => {
+  // URL rides along as the fourth argument — the opposite of the internal case.
+  it('forwards the source file plus the URL for an external link', () => {
     renderLink(
       {
         type: 'external',
@@ -2277,7 +2280,6 @@ describe('renderLink — context menu arguments', () => {
     expect(vi.mocked(showFileContextMenu).mock.calls[0].slice(1)).toEqual([
       app,
       sourceFile,
-      SOURCE_PATH,
       'https://example.com/page',
     ]);
   });
