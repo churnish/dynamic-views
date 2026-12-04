@@ -169,7 +169,6 @@ function renderPathStub(proto: object, viewKind: ViewKind): RenderPathStub {
     lastGroup: { key: undefined, container: null },
     cardSlots: new WeakMap(),
     cachedGroupOffsets: new Map(),
-    skipImageFadeForRedraw: vi.fn(),
     resetVirtualState: vi.fn(() => {
       stub.virtualItems = [];
     }),

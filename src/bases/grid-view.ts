@@ -1226,8 +1226,6 @@ export class DynamicViewsGridView extends CardViewShared {
         this.ephemeralEstimatedHeight = savedEstimatedHeight;
 
         // Clear and re-render
-        // Before empty(): it reads the cards about to be removed
-        this.skipImageFadeForRedraw();
         // Released ahead of empty(), which leaves the old cards out of reach; deferred so the redraw's cards can join downloads still in flight
         releaseDiscardedCardImages(this.containerEl);
         this.containerEl.empty();
@@ -1802,8 +1800,7 @@ export class DynamicViewsGridView extends CardViewShared {
     card: CardData,
     entry: BasesEntry,
     index: number,
-    settings: ResolvedSettings,
-    renderOptions?: { skipImageFade?: boolean }
+    settings: ResolvedSettings
   ): CardHandle {
     const handle = this.cardRenderer.renderCard(
       container,
@@ -1813,8 +1810,7 @@ export class DynamicViewsGridView extends CardViewShared {
       {
         ...this.keyboardNavHooks,
         index,
-      },
-      renderOptions
+      }
     );
     // Caller is responsible for cardResizeObserver.observe() —
     // mountVirtualItem, appendBatch, expandGroup, and content update
@@ -2824,8 +2820,7 @@ export class DynamicViewsGridView extends CardViewShared {
       item.cardData,
       item.entry,
       item.index,
-      settings,
-      item.hasBeenMounted ? { skipImageFade: true } : undefined
+      settings
     );
 
     const isRemount = item.hasBeenMounted;
@@ -2848,7 +2843,7 @@ export class DynamicViewsGridView extends CardViewShared {
       handle.el.classList.add('dynamic-views-height-locked');
       this.scrollMountLockedEls.add(handle.el);
       if (isRemount) {
-        // skip-image-fade already set inside renderCard before image handlers ran
+        // Before any outcome: the picture shows as it loads, and a load onto a known ratio skips the measure and relayout (handleKnownRatioRemountLoad)
         handle.el.classList.add('image-ready');
       }
 
@@ -2873,7 +2868,7 @@ export class DynamicViewsGridView extends CardViewShared {
       handle.el.style.height = `${item.height}px`;
       handle.el.classList.add('dynamic-views-height-locked');
       if (isRemount) {
-        // skip-image-fade already set inside renderCard before image handlers ran
+        // Before any outcome: the picture shows as it loads, and a load onto a known ratio skips the measure and relayout (handleKnownRatioRemountLoad)
         handle.el.classList.add('image-ready');
       }
 

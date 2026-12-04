@@ -2507,17 +2507,13 @@ export class SharedCardRenderer {
    * @param entry - Bases entry
    * @param settings - View settings
    * @param keyboardNav - Optional keyboard navigation config
-   * @param renderOptions - Optional render-time behavior overrides
    */
   renderCard(
     container: HTMLElement,
     card: CardData,
     entry: BasesEntry,
     settings: ResolvedSettings,
-    keyboardNav?: CardKeyboardNav,
-    renderOptions?: {
-      skipImageFade?: boolean;
-    }
+    keyboardNav?: CardKeyboardNav
   ): CardHandle {
     // Resolved up front because the open-on-title fallback below has to know
     // whether a title will render at all. Pure and cheap, and the single result
@@ -2528,12 +2524,6 @@ export class SharedCardRenderer {
     // Create card element
     const cardEl = container.createDiv('card');
     const context = this.renderContextFor(settings, cardEl);
-
-    // Virtual scroll remount: set skip-image-fade before image handlers run
-    // synchronously, so handleImageLoad sees the class immediately.
-    if (renderOptions?.skipImageFade) {
-      cardEl.classList.add('skip-image-fade');
-    }
 
     const format = settings.imageFormat;
     const position = settings.imagePosition;

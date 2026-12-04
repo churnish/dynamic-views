@@ -99,14 +99,13 @@ export function parkCardPictureIfUnproven(
   return parkPicture(cardEl, signal, onUnparked);
 }
 
-/** Returns a parked picture to its card at proof, then hands the card to its unpark follow-up. Returns whether the card was parked. */
-function unparkForProof(card: HTMLElement): boolean {
+/** Returns a parked picture to its card at proof, then hands the card to its unpark follow-up. A no-op for a card not parked. */
+function unparkForProof(card: HTMLElement): void {
   const record = takeParkedPicture(card);
-  if (!record) return false;
+  if (!record) return;
   card.classList.remove(IMAGE_PENDING_CLASS);
   record.swap.restore();
   record.onUnparked(card);
-  return true;
 }
 
 /** Settle the structure of a card whose every image failed at runtime. A parked picture's card already draws the imageless structure, so its picture is only released. */
@@ -138,7 +137,7 @@ interface AllImagesFailedOptions extends CardImageOptions {
 /**
  * Settle a card whose every image has failed: hide the broken img, swap in the placeholder, and mark the card ready at the fallback ratio.
  *
- * Two frames out, the same deferral the load path's fade uses, so success and failure reach `image-ready` on one schedule. Every guard reruns in each frame because the card can be unmounted between them.
+ * Two frames out, so a handler that moves the img on to another source in that time stands the settle down (`failedSrc`). Every guard reruns in each frame because the card can be unmounted between them.
  */
 export function scheduleAllImagesFailed(
   imgEl: HTMLImageElement,
@@ -249,9 +248,6 @@ const imageMetadataIndex = new FileNameIndex();
 
 // Default aspect ratio for failed images to prevent layout issues
 export const DEFAULT_ASPECT_RATIO = 0.75; // 4:3 landscape
-
-/** View-container class a full render over cards already on screen sets for two frames — see skipImageFadeForRedraw — under which a loaded picture shows with no fade. */
-export const REDRAW_NO_FADE_CLASS = 'dynamic-views-redraw-no-fade';
 
 /** Entry ceiling for the persisted store — keeps the serialized payload small on huge vaults. */
 const MAX_PERSISTED_RATIOS = 2000;
@@ -469,7 +465,7 @@ export function applyCachedImageMetadata(
 
   // No connection guard: Masonry's in-place image change builds the card detached and inserts it after, and the class and variable travel with the element
   setKnownAspectRatio(cardEl, ratio);
-  // Don't add image-ready here - wait for actual image load to trigger fade-in
+  // Not image-ready: the load or failure path adds it once an outcome arrives
 }
 
 /** Records a measured ratio under its key (`ratioKeyOf`) in the in-memory cache and the persisted store. Caches only: the card's own `aspectRatioSet` mark stays with the load path, since it marks a measured load rather than first rows. */
@@ -519,28 +515,11 @@ export function handleImageLoad(
   // Set actual aspect ratio for masonry contain mode (used when Trim letterbox bars names Masonry — see isFixedHeightForMasonry)
   // Use default ratio for invalid/missing dimensions to prevent layout issues
   setKnownAspectRatio(cardEl, aspectRatio ?? DEFAULT_ASPECT_RATIO);
-  // In the ratio write's own task, as the first-pixels path does, so Grid's row variable lands in the frame the cover opens whenever no mount remeasure is pending (scheduleRowEqualize's bails hand it to that pass); deferred with the fade, whose image-ready no layout rule reads, it opened one cover a frame ahead of its row (measured)
+  // In the ratio write's own task, as the first-pixels path does, so Grid's row variable lands in the frame the cover opens whenever no mount remeasure is pending (scheduleRowEqualize's bails hand it to that pass); deferred two frames, it opened one cover a frame ahead of its row (measured)
   onLayoutUpdate?.();
 
-  // Skip transition when fade is unnecessary: a redraw of cards already on screen (REDRAW_NO_FADE_CLASS)
-  // or virtual scroll remount (.skip-image-fade — set inside renderCard before
-  // image handlers run, so it's always present by the time this executes).
-  if (
-    cardEl.closest(`.${REDRAW_NO_FADE_CLASS}`) ||
-    cardEl.classList.contains('skip-image-fade')
-  ) {
-    cardEl.classList.add('image-ready');
-  } else {
-    // Double rAF for truly async loads — ensures browser paints initial opacity:0
-    // before triggering the transition to opacity:1
-    afterTwoFrames(
-      getOwnerWindow(cardEl),
-      () => {
-        cardEl.classList.add('image-ready');
-      },
-      { isStale: () => !cardEl.isConnected }
-    );
-  }
+  // In the load task, with no fade: a card picture shows the moment it loads, as Obsidian shows its own pictures. A memory-cached picture is handled in the render task itself, so a redraw shows it in the same frame as its rebuilt card.
+  cardEl.classList.add('image-ready');
 }
 
 /** Whether an image finished loading before its handlers were attached, on a card not yet made ready — its load event has already fired, so the caller handles the load directly. Never YouTube's stand-in, which reads complete at 120 wide before its `load` (46 of 46 loads, measured): the step-down takes that `load` and moves the element on. */
@@ -585,8 +564,6 @@ interface FirstRowsEntry {
   img: HTMLImageElement;
   card: HTMLElement;
   onLayoutUpdate?: (() => void) | null;
-  /** Set when the watch joins a pass already pending, which may come before the next frame: that pass only clears it, so the first check still comes a full interval after the watch starts. */
-  skipFirstPass: boolean;
   /** Fast passes this entry has been through — past {@link FIRST_ROWS_SLOW_AFTER_CHECKS} it moves to the slow poll. */
   checks: number;
 }
@@ -604,9 +581,9 @@ interface FirstRowsWatchState {
  *
  * No event marks an image's first painted rows — `naturalWidth`/`naturalHeight` turn non-zero with them, measured in both Chromium and WebKit. One fast poll and one slow poll serve every watched image in every window, so rendering many slow web images at once still costs a single timer callback per interval, and either poll runs only while some watched image has neither pixels nor a finished load.
  *
- * Timers rather than a frame loop: measured in a desktop popout at 120Hz, a frame loop cost 25–37ms of main-thread time per second, mostly the rendering pipeline each requested frame runs, where a 100ms timer cost ~2ms, within idle noise. A lift at most 100ms late is hidden under the fade.
+ * Timers rather than a frame loop: measured in a desktop popout at 120Hz, a frame loop cost 25–37ms of main-thread time per second, mostly the rendering pipeline each requested frame runs, where a 100ms timer cost ~2ms, within idle noise. The cost is a picture's first rows showing up to 100ms after they arrive.
  *
- * The first check comes a full interval after the watch starts. A card built while its picture already streams — a re-render, or a second card sharing the same URL — reports `naturalWidth` at setup (measured), and lifting then would drop the fade on the very frame it was set to `opacity: 0`, popping instead of fading. By a full interval later a visible window has styled the image at `opacity: 0`, so the fade ramps. The watch that starts the poll gets that from the timer itself; a watch that joins a pass already pending skips that pass, which may come before the next frame, and is first checked on the one after. An image that loads before its first check takes the `load` path unchanged.
+ * The first check comes on the next pass: a watch that joins a pass already pending is checked on it, so a card built while its picture already streams — a re-render, or a second card sharing the same URL, which reports `naturalWidth` at setup (measured) — shows it within one interval. Never at setup itself: the check can unpark the card, and `renderCard` parks only after its loaders are set up. An image that loads before its first check takes the `load` path unchanged.
  *
  * After 300 checks — 30s at 100ms — a watch drops to the 1s poll, so a stalled download costs a tenth of the callbacks. Chromium never aborts a body stalled after its headers (measured: a 200s stall, then pixels at 210s and `load` at 286s, with no `error`), so the early reveal still comes for slow servers.
  *
@@ -614,7 +591,7 @@ interface FirstRowsWatchState {
  *
  * Entries are keyed on the element, not on its `src`: `tryNextImage` and the Slide recovery path both rewrite `src` inside the `error` task, and the next frame reads `complete` false again (measured), so the watch simply continues onto the next source with no special-case code.
  *
- * A card carrying `image-ready` without `image-ratio-known` stays watched — a Masonry virtual-scroll remount or a Grid remount adds `image-ready` at mount, behind `skip-image-fade`, before any outcome arrives. The watch gives a streaming remount its ratio at first rows, where `image-has-pixels` is inert, and caches it; the `load` handler measures one that arrives whole.
+ * A card carrying `image-ready` without `image-ratio-known` stays watched — a Masonry virtual-scroll remount or a Grid remount adds `image-ready` at mount, before any outcome arrives. The watch gives a streaming remount its ratio at first rows, where `image-has-pixels` is inert, and caches it; the `load` handler measures one that arrives whole.
  *
  * A hover scrub during the first picture's download moves the watched element onto the scrubbed-to `src`. The watch can then write that frame's ratio at first rows, and `load` later writes whichever frame loads first on the element, exactly as the load path does — two relayouts at most, in Masonry contain only, and only for a slow frame streaming visibly: a vault frame, or an external scrub frame, which streams into an emptied element too rather than arriving whole behind `scrub-loading`.
  */
@@ -632,7 +609,7 @@ const FIRST_ROWS_SLOW_AFTER_CHECKS = 300;
 /** Poll interval for slow entries. */
 const FIRST_ROWS_SLOW_POLL_MS = 1000;
 
-/** Drops a stale entry, or lifts the fade and the known ratio once the image's first rows are in. Shared by the fast and slow polls. Returns whether the entry should be dropped from whichever set holds it. */
+/** Drops a stale entry, or shows the picture and sets the known ratio once the image's first rows are in. Shared by the fast and slow polls. Returns whether the entry should be dropped from whichever set holds it. */
 function checkFirstRowsEntry(entry: FirstRowsEntry): boolean {
   const { img, card, onLayoutUpdate } = entry;
   // The load/error handlers own a card past any of these — no reason left to keep watching it
@@ -649,32 +626,18 @@ function checkFirstRowsEntry(entry: FirstRowsEntry): boolean {
   if (isThumbnailStandIn(img)) return false;
   if (img.complete) return true;
   if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-    // A real rung's width at its first rows proves it, so the streaming reveal and the cover's fade run as for any picture
+    // A real rung's width at its first rows proves it, so it shows as it streams, as any picture does
     endRungPendingIfReal(img);
-    let unparked = false;
     // A remount can carry image-ready with no ratio yet: the watch gives a streaming one its ratio at first rows, and caches it, and the load handler handles one that arrives whole. A parked card always enters, since it never has a ratio.
     if (!card.classList.contains('image-ratio-known')) {
       const aspectRatio = img.naturalHeight / img.naturalWidth;
       cacheMeasuredAspectRatio(ratioKeyOf(img), aspectRatio);
       setKnownAspectRatio(card, aspectRatio);
       // Here rather than in a proof poll of its own: one that unparked ahead of this watch made the watch drop on image-has-pixels before measuring, leaving a Masonry cover or poster collapsed and a YouTube rung hidden until load
-      unparked = unparkForProof(card);
+      unparkForProof(card);
       onLayoutUpdate?.();
     }
-    // An element back from a display: none box has no before-change style, so the class added in this task would show it at full opacity with no fade (measured on desktop and Android); two frames out the transition runs
-    if (
-      !unparked ||
-      card.classList.contains('skip-image-fade') ||
-      card.closest(`.${REDRAW_NO_FADE_CLASS}`)
-    ) {
-      card.classList.add('image-has-pixels');
-    } else {
-      afterTwoFrames(
-        getOwnerWindow(card),
-        () => card.classList.add('image-has-pixels'),
-        { isStale: () => !card.isConnected }
-      );
-    }
+    card.classList.add('image-has-pixels');
     return true;
   }
   return false;
@@ -686,14 +649,10 @@ function tickFirstRowsFastPoll(): void {
   if (firstRowsWatch.fastTimer !== null) return;
   firstRowsWatch.fastTimer = window.setTimeout(() => {
     firstRowsWatch.fastTimer = null;
-    // A snapshot, so a watch started from inside this pass waits a full interval for its first check rather than being checked in the same pass
+    // A snapshot, so a watch started from inside this pass is first checked on the next one rather than in this same pass
     for (const entry of Array.from(firstRowsWatch.fast)) {
       // Stopped by a cleanup that ran earlier in this same pass
       if (!firstRowsWatch.fast.has(entry)) continue;
-      if (entry.skipFirstPass) {
-        entry.skipFirstPass = false;
-        continue;
-      }
       entry.checks++;
       if (entry.checks > FIRST_ROWS_SLOW_AFTER_CHECKS) {
         firstRowsWatch.fast.delete(entry);
@@ -720,7 +679,7 @@ function tickFirstRowsSlowPoll(): void {
 }
 
 /**
- * Starts watching `imgEl` for its first painted rows, lifting `cardEl`'s fade and known aspect ratio the moment they arrive. See {@link firstRowsWatch} for the mechanism.
+ * Starts watching `imgEl` for its first painted rows, showing `cardEl`'s picture and setting its known aspect ratio the moment they arrive. See {@link firstRowsWatch} for the mechanism.
  *
  * Returns a cleanup that drops the entry from whichever set holds it, which both loaders run when their signal aborts.
  */
@@ -733,7 +692,6 @@ function watchFirstRows(
     img: imgEl,
     card: cardEl,
     onLayoutUpdate,
-    skipFirstPass: firstRowsWatch.fastTimer !== null,
     checks: 0,
   };
   firstRowsWatch.fast.add(entry);
@@ -901,7 +859,7 @@ export function setupBackdropImageLoader(
     return;
   }
 
-  // Load handler - handleImageLoad has internal double-rAF, just guard abort here
+  // Load handler: just guard abort here
   imgEl.addEventListener(
     'load',
     () => {

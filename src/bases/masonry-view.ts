@@ -1224,8 +1224,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.containerEl.addClass('dynamic-views-height-preserved');
 
         // Clear and re-render
-        // Before empty(): it reads the cards about to be removed
-        this.skipImageFadeForRedraw();
         // Released ahead of empty(), which leaves the old cards out of reach; deferred so the redraw's cards can join downloads still in flight
         releaseDiscardedCardImages(this.containerEl);
         this.containerEl.empty();
@@ -3204,8 +3202,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       item.cardData,
       item.entry,
       item.index,
-      settings,
-      item.hasBeenMounted ? { skipImageFade: true } : undefined
+      settings
     );
     handle.el.style.width = `${item.width}px`;
     handle.el.style.left = `${item.x}px`;
@@ -3214,7 +3211,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     const isRemount = item.hasBeenMounted;
     item.hasBeenMounted = true;
     if (isRemount) {
-      // skip-image-fade already set inside renderCard before image handlers ran
+      // Before any outcome: the picture shows as it loads, and a load onto a known ratio skips the measure and relayout (handleKnownRatioRemountLoad)
       handle.el.classList.add('image-ready');
     }
     // Set explicit height to match stored layout height. Prevents height drift
@@ -3682,8 +3679,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     card: CardData,
     entry: BasesEntry,
     index: number,
-    settings: ResolvedSettings,
-    renderOptions?: { skipImageFade?: boolean }
+    settings: ResolvedSettings
   ): CardHandle {
     const handle = this.cardRenderer.renderCard(
       container,
@@ -3693,8 +3689,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       {
         ...this.keyboardNavHooks,
         index,
-      },
-      renderOptions
+      }
     );
     this.cardResizeObserver?.observe(handle.el);
     return handle;

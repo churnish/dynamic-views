@@ -1266,7 +1266,7 @@ describe('setupScrubSurface', () => {
   //
   // A swipe that lands before the first frame loads puts the card's first load
   // on the incoming element. Unless that element is watched too, the card
-  // never becomes ready and the frame stays hidden behind the fade-in gate.
+  // never becomes ready and the frame stays hidden behind the opacity gate.
 
   it('readies a card whose first frame never loaded once the incoming frame loads', () => {
     const onLayoutUpdate = vi.fn();
@@ -1312,23 +1312,6 @@ describe('setupScrubSurface', () => {
 
     commitLeftSwipe();
     cardEl.classList.add('image-ready');
-    cardEl.style.setProperty('--actual-aspect-ratio', '1.5');
-    nextImg.dispatchEvent(new Event('load'));
-    vi.runAllTimers();
-
-    expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe('1.5');
-    expect(onLayoutUpdate).not.toHaveBeenCalled();
-  });
-
-  // The first frame's load sets the ratio flag at once but the ready class two frames later, so a load landing in between must still keep its ratio.
-  it('keeps the ratio of a first frame that loaded but has not made the card ready yet', () => {
-    const onLayoutUpdate = vi.fn();
-    mountSurface({
-      onLayoutUpdate,
-    });
-
-    commitLeftSwipe();
-    cardEl.dataset.aspectRatioSet = '1';
     cardEl.style.setProperty('--actual-aspect-ratio', '1.5');
     nextImg.dispatchEvent(new Event('load'));
     vi.runAllTimers();

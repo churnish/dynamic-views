@@ -96,15 +96,13 @@
   }
 }
 
-/* Poster img: opacity for load fade-in, filter for overlay tint. Independent of zoom. */
-.dynamic-views .card.image-format-poster .card-poster img {
-  transition:
-    opacity var(--dynamic-views-anim-duration-moderate) ease,
-    filter var(--dynamic-views-anim-duration-moderate);
+/* Poster img: filter for overlay tint, independent of zoom. Overlay mode only: fade mode changes no filter except the `#invert` one, which would otherwise ease through half-inverted gray on a theme switch or a src swap. */
+.dynamic-views.poster-mode-overlay .card.image-format-poster .card-poster img {
+  transition: filter var(--dynamic-views-anim-duration-moderate);
 }
 
 /* Poster reveal zoom: add transform transition for zoom animation, desktop
-   only. On mobile this falls back to the base opacity+filter transition above,
+   only. On mobile this falls back to the overlay filter transition above,
    dropping only the transform — matching the trigger below, which never
    applies there either.
    will-change deferred to active states below — pre-promoting every poster
@@ -125,7 +123,6 @@ body:not(.dynamic-views-disable-hover-zoom):not(.is-mobile)
   img {
   transition:
     transform var(--dynamic-views-anim-duration-fast) ease,
-    opacity var(--dynamic-views-anim-duration-moderate) ease,
     filter var(--dynamic-views-anim-duration-moderate);
 }
 

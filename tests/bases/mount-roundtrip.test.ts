@@ -104,10 +104,8 @@ interface MountStub extends CullGuardMethods {
     card: unknown,
     entry: unknown,
     index: number,
-    settings: ResolvedSettings,
-    renderOptions?: { skipImageFade?: boolean }
+    settings: ResolvedSettings
   ) => CardHandle;
-  renderOptionsLog: Array<{ skipImageFade?: boolean } | undefined>;
 }
 
 /** `cardClasses` go on every card the render stub builds, standing in for the format and image-state classes the real renderCard sets. */
@@ -131,16 +129,7 @@ function makeStub(cardClasses: readonly string[] = []): MountStub {
     cardSlots: new WeakMap(),
     ensureCardSlot: proto.ensureCardSlot,
     createCardSlot: proto.createCardSlot,
-    renderOptionsLog: [],
-    renderCard: (
-      container,
-      _card,
-      _entry,
-      _index,
-      _settings,
-      renderOptions
-    ) => {
-      stub.renderOptionsLog.push(renderOptions);
+    renderCard: (container) => {
       const el = document.createElement('div');
       el.className = 'card';
       el.classList.add(...cardClasses);
@@ -274,8 +263,7 @@ describe('mount/unmount round trip', () => {
     expect(item.hasBeenMounted).toBe(false);
     mount(stub, item, container);
     expect(item.hasBeenMounted).toBe(true);
-    // First mount is not a remount: no fade skip, no pre-set image-ready
-    expect(stub.renderOptionsLog[0]).toBeUndefined();
+    // First mount is not a remount: no pre-set image-ready
     expect(item.el!.classList.contains('image-ready')).toBe(false);
 
     unmountVirtualItem.call(stub, item);
@@ -283,7 +271,6 @@ describe('mount/unmount round trip', () => {
 
     mount(stub, item, container);
     expect(item.hasBeenMounted).toBe(true);
-    expect(stub.renderOptionsLog[1]).toEqual({ skipImageFade: true });
     expect(item.el!.classList.contains('image-ready')).toBe(true);
   });
 
@@ -730,8 +717,7 @@ describe('Grid mountVirtualItem', () => {
       card: unknown,
       entry: unknown,
       index: number,
-      settings: ResolvedSettings,
-      renderOptions?: { skipImageFade?: boolean }
+      settings: ResolvedSettings
     ) => CardHandle;
     settleAnchorPath: string | null;
     isKeyboardNavVisible: () => boolean;

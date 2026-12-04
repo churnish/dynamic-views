@@ -187,13 +187,13 @@
     object-position: var(--dynamic-views-thumbnail-crop-position, center);
     pointer-events: auto;
     border-radius: 0; /* Override theme styles; container handles border-radius */
+    /* Hidden until first rows or load, then shown at once with no fade, as Obsidian shows its own pictures */
     opacity: 0;
-    transition: opacity var(--dynamic-views-anim-duration-moderate) ease;
     -webkit-user-select: none;
     user-select: none;
   }
 
-  /* Lifts the fade at the first of first rows (image-has-pixels) or load (image-ready) */
+  /* Shown at the first of first rows (image-has-pixels) or load (image-ready) */
   .card:is(.image-ready, .image-has-pixels) .card-thumbnail img {
     opacity: 1;
   }

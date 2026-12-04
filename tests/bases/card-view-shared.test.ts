@@ -44,7 +44,6 @@ import {
 import { createBasesConfigStub } from '../helpers/bases-config';
 import { flushMicrotasks } from '../helpers/async';
 import { noticeLog, resetNoticeLog } from '../__mocks__/obsidian';
-import { REDRAW_NO_FADE_CLASS } from '../../src/core/image-loader';
 import {
   initializeContainerFocus,
   isKeyboardNavActive,
@@ -4832,48 +4831,6 @@ describe('isEdgeJump', () => {
     at(14_000);
     expect(isEdgeJump.call(view, 0)).toBe(true);
     vi.restoreAllMocks();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// skipImageFadeForRedraw — the fade skip a full render over drawn cards sets
-// ---------------------------------------------------------------------------
-
-const skipImageFadeForRedraw = (
-  CardViewShared.prototype as unknown as {
-    skipImageFadeForRedraw: (this: { containerEl: HTMLElement }) => void;
-  }
-).skipImageFadeForRedraw;
-
-describe('skipImageFadeForRedraw', () => {
-  it('marks a container holding cards, and lifts the mark two frames out', () => {
-    const raf = installFakeRaf();
-    try {
-      const containerEl = document.createElement('div');
-      containerEl.createDiv('card');
-      skipImageFadeForRedraw.call({ containerEl });
-      expect(containerEl.classList.contains(REDRAW_NO_FADE_CLASS)).toBe(true);
-      raf.flush();
-      // One frame can share a rendering update with the render, so the mark must outlast it
-      expect(containerEl.classList.contains(REDRAW_NO_FADE_CLASS)).toBe(true);
-      raf.flush();
-      expect(containerEl.classList.contains(REDRAW_NO_FADE_CLASS)).toBe(false);
-    } finally {
-      raf.restore();
-    }
-  });
-
-  // A first render draws pictures nobody has seen yet, so they keep their fade
-  it('leaves an empty container unmarked', () => {
-    const raf = installFakeRaf();
-    try {
-      const containerEl = document.createElement('div');
-      skipImageFadeForRedraw.call({ containerEl });
-      expect(containerEl.classList.contains(REDRAW_NO_FADE_CLASS)).toBe(false);
-      expect(raf.pending()).toBe(0);
-    } finally {
-      raf.restore();
-    }
   });
 });
 

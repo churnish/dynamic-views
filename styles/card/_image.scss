@@ -10,39 +10,7 @@ body[inert] .dynamic-views img:not([src^='app:'], [src^='data:']) {
   visibility: hidden;
 }
 
-/* Skip image fade-in while a render redraws cards already on screen (data or config change, shuffle); handleImageLoad marks cached pictures ready under it */
-.dynamic-views-redraw-no-fade .card.image-format-cover .card-cover img,
-.dynamic-views-redraw-no-fade .card .card-thumbnail img,
-.dynamic-views-redraw-no-fade
-  .card:is(.image-format-backdrop, .image-format-poster)
-  :is(.card-backdrop, .card-poster)
-  img {
-  /* No forced opacity: lifting it along with this override would start a 1→0 transition on any picture not yet ready (measured, 300ms on thumbnails) */
-  transition: none !important;
-}
-
-/* Skip image fade-in on virtual scroll remount (card-level, set by JS).
-   Only force opacity — preserve transform/scale transitions for hover zoom. */
-.card.skip-image-fade.image-format-cover .card-cover img,
-.card.skip-image-fade .card-thumbnail img,
-.card.skip-image-fade:is(.image-format-backdrop, .image-format-poster)
-  :is(.card-backdrop, .card-poster)
-  img {
-  opacity: 1 !important;
-}
-
-/* TEMP: image fade-in disabled. Drops opacity from every card image's transition list so a loaded picture appears at once; transform, scale and filter keep their transitions (hover zoom, poster tint). `document.body.classList.toggle('dvfade')` in a window's console turns the fade-in back on there */
-body:not(.dvfade) .dynamic-views .card.image-format-cover .card-cover img,
-body:not(.dvfade) .dynamic-views .card .card-thumbnail img,
-body:not(.dvfade)
-  .dynamic-views
-  .card:is(.image-format-backdrop, .image-format-poster)
-  :is(.card-backdrop, .card-poster)
-  img {
-  transition-property: transform, scale, filter !important;
-}
-
-/* The dim sits on the image's wrapper, never the img, whose own opacity carries the fade-in, the multi-image frame swap and the !important skip-fade states; a color, icon or text surface (.image-color, .image-icon, .image-text) is not an image and never dims; backdrops never dim because their overlay already darkens the image; .interact is the union of hover, press and reveal (setInteractSource in src/core/hover-and-touch.ts), so one gate restores full strength on desktop and touch. */
+/* The dim sits on the image's wrapper, never the img, whose own opacity carries the load gate and the !important hold below; a color, icon or text surface (.image-color, .image-icon, .image-text) is not an image and never dims; backdrops never dim because their overlay already darkens the image; .interact is the union of hover, press and reveal (setInteractSource in src/core/hover-and-touch.ts), so one gate restores full strength on desktop and touch. */
 body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
   :is(.card-thumbnail, .card-cover) .dynamic-views-image-embed,
   &.image-format-poster
@@ -68,16 +36,11 @@ body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
   }
 }
 
-/* A theme's image dimming never reaches a loaded card image, so Dim images in dark mode above, which dims the wrapper, is the one control. !important because a theme's selector can outrank any specificity. Multi-image frames mid-animation are excluded because an !important value also outranks their enter and exit keyframes, and the waiting frame hides through visibility, not opacity. Any other opacity change on a loaded card image belongs on its wrapper. */
+/* A theme's image dimming never reaches a loaded card image, so Dim images in dark mode above, which dims the wrapper, is the one control. !important because a theme's selector can outrank any specificity. Multi-image frames take it too: their step keyframes move only the transform, and the waiting frame hides through visibility, not opacity. Any other opacity change on a loaded card image belongs on its wrapper. */
 .dynamic-views
   .card:is(.image-ready, .image-has-pixels)
   :is(.card-thumbnail, .card-cover, .card-poster, .card-backdrop)
-  img:not(
-    .multi-image-exit-left,
-    .multi-image-exit-right,
-    .multi-image-enter-left,
-    .multi-image-enter-right
-  ) {
+  img {
   opacity: 1 !important;
 }
 
@@ -88,8 +51,8 @@ body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
       width: 100%;
       height: 100%;
       object-fit: cover;
+      /* Hidden until first rows or load, then shown at once with no fade, as Obsidian shows its own pictures */
       opacity: 0;
-      transition: opacity var(--dynamic-views-anim-duration-fast) ease;
       -webkit-user-select: none;
       user-select: none;
     }
@@ -104,7 +67,7 @@ body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
       object-position: var(--dynamic-views-backdrop-crop-position, center);
     }
 
-    /* Lifts the fade at the first of first rows (image-has-pixels) or load (image-ready) */
+    /* Shown at the first of first rows (image-has-pixels) or load (image-ready) */
     &:is(.image-ready, .image-has-pixels)
       :is(.card-backdrop, .card-poster)
       img {

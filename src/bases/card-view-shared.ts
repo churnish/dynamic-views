@@ -137,7 +137,6 @@ import {
   hasStaleResponsiveClasses,
   hasStaleTextPreviewClamp,
 } from '../core/content-visibility';
-import { REDRAW_NO_FADE_CLASS } from '../core/image-loader';
 import {
   holdsFocus,
   initializeContainerFocus,
@@ -2989,16 +2988,6 @@ export abstract class CardViewShared
   /** Mark whether the render just completed displayed any card. Written by every full render, so the class also clears the moment results return. */
   protected syncEmptyState(isEmpty: boolean): void {
     this.containerEl.toggleClass(EMPTY_VIEW_CLASS, isEmpty);
-  }
-
-  /** Lets pictures already on screen keep showing through a full render that rebuilds their cards: their rebuilt img would otherwise sit at opacity 0 until its load event and two frames, flashing the placeholder (measured 2–4 frames). Under the class handleImageLoad marks a memory-cached picture ready in the render task; one still loading when the class lifts two frames out fades in as usual. Marks the view's own container, not the leaf content: a note can hold several bases, and the container dies with the view, so a torn-down embed cannot leave the class behind. A first render has no cards yet and keeps the fade. Call before the container is emptied: it reads the cards about to be removed. */
-  protected skipImageFadeForRedraw(): void {
-    if (!this.containerEl.querySelector('.card')) return;
-    const containerEl = this.containerEl;
-    containerEl.classList.add(REDRAW_NO_FADE_CLASS);
-    afterTwoFrames(getOwnerWindow(containerEl), () =>
-      containerEl.classList.remove(REDRAW_NO_FADE_CLASS)
-    );
   }
 
   /** The container's inline text preview line count, diffed around applyCssOnlySettings so the per-paragraph clamp — a walk over every text preview in the view — runs only when that count actually moved. Read off inline style, as applyCssOnlySettings writes it there, so no layout flush is forced. */

@@ -45,48 +45,40 @@
   }
 }
 
-/* Frame step animations - dual image choreography */
+/* Frame step animations - dual image choreography. Transform only: a frame slides in and out at full opacity, with no cross-fade */
 @keyframes multi-image-exit-left {
   from {
     transform: translateX(0);
-    opacity: 1;
   }
   to {
     transform: translateX(-100%);
-    opacity: 0;
   }
 }
 
 @keyframes multi-image-exit-right {
   from {
     transform: translateX(0);
-    opacity: 1;
   }
   to {
     transform: translateX(100%);
-    opacity: 0;
   }
 }
 
 @keyframes multi-image-enter-left {
   from {
     transform: translateX(100%);
-    opacity: 0;
   }
   to {
     transform: translateX(0);
-    opacity: 1;
   }
 }
 
 @keyframes multi-image-enter-right {
   from {
     transform: translateX(-100%);
-    opacity: 0;
   }
   to {
     transform: translateX(0);
-    opacity: 1;
   }
 }
 
@@ -153,14 +145,12 @@
       :is(.card-cover-slide, .card-cover.multi-image)
       .dynamic-views-image-embed
       img {
-      transition:
-        scale var(--dynamic-views-anim-duration-fast) ease,
-        opacity var(--dynamic-views-anim-duration-fast) ease;
+      transition: scale var(--dynamic-views-anim-duration-fast) ease;
     }
   }
 }
 
-/* Frame changes cancel the zoom outright rather than easing out of it — see cancelHoverZoom() in core/multi-image/hover-zoom.ts. Omitting scale/transform is what does the canceling; opacity is restated because this also fires from the broken-image fallback before any hover, where blanking it would kill the load fade. Hover-gated because the scale transitions it overrides only exist there, and touch has no hover entry to clear the class again. */
+/* Frame changes cancel the zoom outright rather than easing out of it — see cancelHoverZoom() in core/multi-image/hover-zoom.ts. Hover-gated because the scale transitions it overrides only exist there, and touch has no hover entry to clear the class again. */
 /* The specificity floor is the hover-gated multi-image cover transition rule above, at (0,6,1) — it lists scale, so anything below it cancels nothing. Do not drop a class from this selector. */
 @media (any-hover: hover) {
   .workspace-leaf-content[data-type]
@@ -169,7 +159,7 @@
     :is(.card-cover-slide, .card-cover.multi-image)
     .dynamic-views-image-embed
     img.zoom-cancel {
-    transition: opacity var(--dynamic-views-anim-duration-fast) ease;
+    transition: none;
   }
 }
 

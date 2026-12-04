@@ -11,7 +11,6 @@ import {
   setupBackdropImageLoader,
   setupSequentialFallback,
   DEFAULT_ASPECT_RATIO,
-  REDRAW_NO_FADE_CLASS,
   getCachedAspectRatio,
   initAspectRatioPersistence,
   flushAspectRatioPersistence,
@@ -440,7 +439,7 @@ describe('image-loader', () => {
       cardEl.style.setProperty('--actual-aspect-ratio', ratio);
     }
 
-    /** A connected cover card wired the way mountVirtualItem leaves a remount: skip-image-fade before setup, image-ready right after it, ahead of any outcome. */
+    /** A connected cover card wired the way mountVirtualItem leaves a remount: image-ready right after setup, ahead of any outcome. */
     function mountRemountedCover(
       src: string,
       options: { knownRatio?: string; framesSettleOwnFailure?: boolean } = {}
@@ -451,7 +450,7 @@ describe('image-loader', () => {
       onFailed: ReturnType<typeof vi.fn>;
     } {
       const cardEl = document.createElement('div');
-      cardEl.className = 'card image-format-cover has-cover skip-image-fade';
+      cardEl.className = 'card image-format-cover has-cover';
       if (options.knownRatio !== undefined) {
         giveKnownRatio(cardEl, options.knownRatio);
       }
@@ -482,8 +481,7 @@ describe('image-loader', () => {
       onLayoutUpdate: ReturnType<typeof vi.fn>;
     } {
       const cardEl = document.createElement('div');
-      cardEl.className =
-        'card image-format-backdrop has-backdrop skip-image-fade';
+      cardEl.className = 'card image-format-backdrop has-backdrop';
       giveKnownRatio(cardEl, knownRatio);
       const img = cardEl.createDiv('card-backdrop').createEl('img');
       img.setAttribute('src', src);
@@ -1061,7 +1059,6 @@ describe('image-loader', () => {
     /** Caches a ratio for `src` the way a load elsewhere does — height over width. */
     function cacheRatioFor(src: string, width: number, height: number): void {
       const cardEl = document.createElement('div');
-      cardEl.classList.add('skip-image-fade');
       const img = document.createElement('img');
       img.src = src;
       Object.defineProperty(img, 'naturalWidth', { value: width });
@@ -1118,87 +1115,35 @@ describe('image-loader', () => {
   });
 
   describe('handleImageLoad', () => {
-    // Driven by hand: the fade's image-ready is two frames out
-    const { runFrame } = useFrameQueue();
+    let raf: FakeRaf;
 
-    it('defers image-ready via rAF when imgEl.complete is true (fade for cached first-mount)', () => {
-      const cardEl = document.createElement('div');
-      document.body.appendChild(cardEl);
-      const imgEl = document.createElement('img');
-      imgEl.src = 'test.jpg';
-      Object.defineProperty(imgEl, 'complete', { value: true });
-      Object.defineProperty(imgEl, 'naturalWidth', { value: 100 });
-      Object.defineProperty(imgEl, 'naturalHeight', { value: 100 });
-
-      handleImageLoad(imgEl, cardEl);
-      expect(cardEl.classList.contains('image-ready')).toBe(false);
-      cardEl.remove();
+    beforeEach(() => {
+      raf = installFakeRaf();
     });
 
-    it('adds image-ready synchronously when card has skip-image-fade (remount)', () => {
-      const cardEl = document.createElement('div');
-      cardEl.classList.add('skip-image-fade');
-      document.body.appendChild(cardEl);
-      const imgEl = document.createElement('img');
-      imgEl.src = 'test.jpg';
-      Object.defineProperty(imgEl, 'complete', { value: true });
-      Object.defineProperty(imgEl, 'naturalWidth', { value: 100 });
-      Object.defineProperty(imgEl, 'naturalHeight', { value: 100 });
+    afterEach(() => raf.restore());
 
-      handleImageLoad(imgEl, cardEl);
-      expect(cardEl.classList.contains('image-ready')).toBe(true);
-      cardEl.remove();
-    });
+    // A card picture shows the moment it loads, as Obsidian shows its own pictures, so a memory-cached one handled in the render task shows with its card
+    it.each([true, false])(
+      'adds image-ready in the load task, requesting no frame (complete: %s)',
+      (complete) => {
+        const cardEl = document.createElement('div');
+        document.body.appendChild(cardEl);
+        const imgEl = document.createElement('img');
+        imgEl.src = 'test.jpg';
+        Object.defineProperty(imgEl, 'complete', { value: complete });
+        Object.defineProperty(imgEl, 'naturalWidth', { value: 100 });
+        Object.defineProperty(imgEl, 'naturalHeight', { value: 100 });
 
-    it('defers image-ready via rAF when imgEl.complete is false', () => {
-      const cardEl = document.createElement('div');
-      document.body.appendChild(cardEl);
-      const imgEl = document.createElement('img');
-      imgEl.src = 'test.jpg';
-      Object.defineProperty(imgEl, 'complete', { value: false });
-      Object.defineProperty(imgEl, 'naturalWidth', { value: 100 });
-      Object.defineProperty(imgEl, 'naturalHeight', { value: 100 });
+        handleImageLoad(imgEl, cardEl);
+        expect(cardEl.classList.contains('image-ready')).toBe(true);
+        expect(raf.pending()).toBe(0);
+        cardEl.remove();
+      }
+    );
 
-      handleImageLoad(imgEl, cardEl);
-      expect(cardEl.classList.contains('image-ready')).toBe(false);
-      cardEl.remove();
-    });
-
-    it('adds image-ready synchronously when ancestor has the redraw no-fade class', () => {
-      const wrapper = document.createElement('div');
-      wrapper.classList.add(REDRAW_NO_FADE_CLASS);
-      const cardEl = document.createElement('div');
-      wrapper.appendChild(cardEl);
-      document.body.appendChild(wrapper);
-      const imgEl = document.createElement('img');
-      imgEl.src = 'test.jpg';
-      Object.defineProperty(imgEl, 'complete', { value: false });
-      Object.defineProperty(imgEl, 'naturalWidth', { value: 100 });
-      Object.defineProperty(imgEl, 'naturalHeight', { value: 100 });
-
-      handleImageLoad(imgEl, cardEl);
-      expect(cardEl.classList.contains('image-ready')).toBe(true);
-      wrapper.remove();
-    });
-
-    it('calls onLayoutUpdate synchronously when skip-image-fade is set', () => {
-      const cardEl = document.createElement('div');
-      cardEl.classList.add('skip-image-fade');
-      document.body.appendChild(cardEl);
-      const imgEl = document.createElement('img');
-      imgEl.src = 'test.jpg';
-      Object.defineProperty(imgEl, 'complete', { value: true });
-      Object.defineProperty(imgEl, 'naturalWidth', { value: 100 });
-      Object.defineProperty(imgEl, 'naturalHeight', { value: 100 });
-      const onLayout = vi.fn();
-
-      handleImageLoad(imgEl, cardEl, onLayout);
-      expect(onLayout).toHaveBeenCalledOnce();
-      cardEl.remove();
-    });
-
-    // Deferred with the fade, the layout update landed Grid's row variable a frame after the cover opened on its own ratio, splitting the row for that frame
-    it('calls onLayoutUpdate in the load task, after the ratio write, while the fade adds image-ready two frames later', () => {
+    // Deferred two frames, the layout update landed Grid's row variable a frame after the cover opened on its own ratio, splitting the row for that frame
+    it('calls onLayoutUpdate in the load task, after the ratio write', () => {
       const cardEl = document.createElement('div');
       document.body.appendChild(cardEl);
       const imgEl = document.createElement('img');
@@ -1211,13 +1156,7 @@ describe('image-loader', () => {
 
       handleImageLoad(imgEl, cardEl, onLayout);
       expect(onLayout).toHaveBeenCalledOnce();
-      expect(cardEl.classList.contains('image-ready')).toBe(false);
-
-      runFrame();
-      expect(cardEl.classList.contains('image-ready')).toBe(false);
-      runFrame();
       expect(cardEl.classList.contains('image-ready')).toBe(true);
-      expect(onLayout).toHaveBeenCalledOnce();
       cardEl.remove();
     });
 
@@ -1225,7 +1164,6 @@ describe('image-loader', () => {
     it('falls back to the default ratio, caching nothing and marking no measured load, for a picture with no natural size', () => {
       const src = 'https://example.com/no-natural-size.png';
       const cardEl = document.createElement('div');
-      cardEl.classList.add('skip-image-fade');
       document.body.appendChild(cardEl);
       const imgEl = document.createElement('img');
       imgEl.src = src;
@@ -1264,7 +1202,6 @@ describe('image-loader', () => {
     /** Load an image of the given natural size and return the card it wrote to. */
     function loadImage(src: string, width: number, height: number): void {
       const cardEl = document.createElement('div');
-      cardEl.classList.add('skip-image-fade');
       document.body.appendChild(cardEl);
       const imgEl = document.createElement('img');
       imgEl.src = src;
@@ -1555,7 +1492,7 @@ describe('image-loader', () => {
       document.body.replaceChildren();
     });
 
-    // Pixels at setup are the streaming-picture case: lifting then would pop the image in rather than fade it
+    // Pixels at setup are the streaming-picture case: never checked at setup, where an unpark would run before renderCard's own park
     it('lifts image-has-pixels and the ratio on the first 100ms poll, not at setup, and load still runs its own path', () => {
       const { cardEl, img, onLayoutUpdate } = mountPendingCard(
         'https://example.com/first-rows-a.png',
@@ -1603,7 +1540,7 @@ describe('image-loader', () => {
       expect(onLayoutUpdate).not.toHaveBeenCalled();
     });
 
-    // A Masonry/Grid remount adds image-ready at mount, behind skip-image-fade, before any outcome arrives: the watch gives a streaming one its ratio at first rows, and caches it, and the load handler handles one that arrives whole.
+    // A Masonry/Grid remount adds image-ready at mount, before any outcome arrives: the watch gives a streaming one its ratio at first rows, and caches it, and the load handler handles one that arrives whole.
     it('gives a remounted card its ratio at first rows despite already carrying image-ready', () => {
       const { cardEl, img, onLayoutUpdate } = mountPendingCard(
         'https://example.com/first-rows-c.png'
@@ -1622,7 +1559,7 @@ describe('image-loader', () => {
     it('caches the ratio it measures for a streamed remount', () => {
       const src = 'https://example.com/first-rows-cached.png';
       const { cardEl, img } = mountPendingCard(src);
-      cardEl.classList.add('skip-image-fade', 'image-ready');
+      cardEl.classList.add('image-ready');
       expect(loader.getCachedAspectRatio(src)).toBeUndefined();
 
       givePixels(img);
@@ -1697,7 +1634,7 @@ describe('image-loader', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    it('moves to the 1s poll after 300 checks, which lifts the fade once pixels arrive and stops once empty', () => {
+    it('moves to the 1s poll after 300 checks, which shows the picture once pixels arrive and stops once empty', () => {
       const { cardEl, img, onLayoutUpdate } = mountPendingCard(
         'https://example.com/first-rows-slow.png'
       );
@@ -1737,19 +1674,17 @@ describe('image-loader', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    // A pass already pending may come before the next frame, so lifting a card built with pixels in hand on that pass would pop it in rather than fade it
-    it('skips the pending pass a watch joins, checking it a full interval later', () => {
+    // A card built while its picture already streams shows it on the pass it joins, within one interval, rather than a full interval after it starts
+    it('checks a watch on the pending pass it joins', () => {
       mountPendingCard('https://example.com/first-rows-h1.png');
       vi.advanceTimersByTime(POLL_MS - 10);
       const joiner = mountPendingCard(
         'https://example.com/first-rows-h2.png',
         [200, 100]
       );
-
-      vi.advanceTimersByTime(10);
       expect(joiner.cardEl.classList.contains('image-has-pixels')).toBe(false);
 
-      vi.advanceTimersByTime(POLL_MS);
+      vi.advanceTimersByTime(10);
       expect(joiner.cardEl.classList.contains('image-has-pixels')).toBe(true);
       expect(joiner.onLayoutUpdate).toHaveBeenCalledTimes(1);
     });
@@ -1767,7 +1702,7 @@ describe('image-loader', () => {
       expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
     });
 
-    // The stand-in reads complete at 120 wide before its load in 46 of 46 loads, and incomplete in 2 of 40: neither may lift the fade or give the card its ratio, and the watch must still catch the next rung at its first rows
+    // The stand-in reads complete at 120 wide before its load in 46 of 46 loads, and incomplete in 2 of 40: neither may show the picture or give the card its ratio, and the watch must still catch the next rung at its first rows
     it('keeps watching through a YouTube stand-in, and lifts on the next rung’s first rows, ending its hidden state and caching under the set entry', async () => {
       const frames = await import('../../src/core/multi-image/frame-state');
       const youtube = await import('../../src/core/youtube-preview');
@@ -1948,7 +1883,7 @@ describe('pending external pictures', () => {
 
     it('does not park an external picture measured this session', () => {
       const src = 'https://example.com/park-measured.png';
-      const measured = mountCover(src, 200, 'card skip-image-fade');
+      const measured = mountCover(src, 200, 'card');
       handleImageLoad(measured.img, measured.cardEl);
       const { cardEl } = mountCover(src);
 
@@ -1977,7 +1912,7 @@ describe('pending external pictures', () => {
 
     it('leaves the persisted store untouched for an external ?<digits> load, while this session remembers it', () => {
       const src = 'https://cdn.example.com/session-only.jpg?789';
-      const { cardEl, img } = mountCover(src, 300, 'card skip-image-fade');
+      const { cardEl, img } = mountCover(src, 300, 'card');
 
       handleImageLoad(img, cardEl);
       vi.advanceTimersByTime(2000);
@@ -1999,7 +1934,7 @@ describe('pending external pictures', () => {
 
     beforeEach(async () => {
       vi.useFakeTimers();
-      // After the fake timers, so the frame queue is the one the two-frame adds reach
+      // After the fake timers, so the frame queue is the one a frame request would reach
       raf = installFakeRaf();
       vi.resetModules();
       loader = await import('../../src/core/image-loader');
@@ -2042,7 +1977,7 @@ describe('pending external pictures', () => {
       return { cardEl, img, onLayoutUpdate, onUnparked, atUnpark, parked };
     }
 
-    it('lifts a parked card at first rows: the ratio first, then the restore and the follow-up, then the relayout, with the fade two frames out', () => {
+    it('lifts a parked card at first rows: the ratio first, then the restore and the follow-up, then the relayout, showing the picture in the same pass', () => {
       const src = 'https://example.com/parked-first-rows.png';
       const { cardEl, img, onLayoutUpdate, onUnparked, atUnpark, parked } =
         mountParked(src);
@@ -2064,24 +1999,6 @@ describe('pending external pictures', () => {
       ]);
       expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
       expect(pending.isPictureParked(cardEl)).toBe(false);
-      // Back from a display: none box, the element has no before-change style to fade from in this task
-      expect(cardEl.classList.contains('image-has-pixels')).toBe(false);
-      raf.flush();
-      expect(cardEl.classList.contains('image-has-pixels')).toBe(false);
-      raf.flush();
-      expect(cardEl.classList.contains('image-has-pixels')).toBe(true);
-    });
-
-    it('adds image-has-pixels at once on a parked card that skips the fade', () => {
-      const { cardEl, img } = mountParked(
-        'https://example.com/parked-no-fade.png',
-        'card image-format-cover has-cover skip-image-fade'
-      );
-
-      decodeImg(img, 200, 100);
-      vi.advanceTimersByTime(POLL_MS);
-
-      expect(cardEl.querySelector('.card-cover img')).toBe(img);
       expect(cardEl.classList.contains('image-has-pixels')).toBe(true);
       expect(raf.pending()).toBe(0);
     });
@@ -2117,12 +2034,9 @@ describe('pending external pictures', () => {
         });
       });
 
-      /** A remount: skip-image-fade before the handlers, image-ready added by the view after them. */
+      /** A remount: image-ready added by the view after the handlers. */
       function mountRemount() {
-        const mounted = mountParked(
-          src,
-          'card image-format-cover skip-image-fade'
-        );
+        const mounted = mountParked(src, 'card image-format-cover');
         mounted.cardEl.classList.add('image-ready');
         return mounted;
       }

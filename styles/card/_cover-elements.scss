@@ -180,13 +180,13 @@ body:not(#{$grid-covers-untrimmed})
     /* Snippet hook for which part of a cropped image stays in view */
     object-position: var(--dynamic-views-cover-crop-position, center);
     border-radius: 0; /* Override theme styles; container handles border-radius */
+    /* Hidden until first rows or load, then shown at once with no fade, as Obsidian shows its own pictures */
     opacity: 0;
-    transition: opacity var(--dynamic-views-anim-duration-moderate) ease;
     -webkit-user-select: none;
     user-select: none;
   }
 
-  /* Lifts the fade at the first of first rows (image-has-pixels) or load (image-ready) */
+  /* Shown at the first of first rows (image-has-pixels) or load (image-ready) */
   .card.image-format-cover:is(.image-ready, .image-has-pixels) .card-cover img {
     opacity: 1;
   }
@@ -207,9 +207,7 @@ body:not(#{$grid-covers-untrimmed})
     .card-cover:not(.card-cover-slide):not(.multi-image)
     .dynamic-views-image-embed
     img {
-    transition:
-      transform var(--dynamic-views-anim-duration-fast) ease,
-      opacity var(--dynamic-views-anim-duration-fast) ease;
+    transition: transform var(--dynamic-views-anim-duration-fast) ease;
   }
 }
 

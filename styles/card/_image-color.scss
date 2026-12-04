@@ -8,7 +8,7 @@
 
    JS writes --dynamic-views-image-color and the .image-color marker together on
    the surface element, and builds no embed, no img and no multi-image wiring —
-   so the image-only affordances (the fade, hover zoom, the multi-image icon,
+   so the image-only affordances (the load gate, hover zoom, the multi-image icon,
    the image viewer trigger) have nothing to attach to and need no suppression here.
    The one that does is the dimmed placeholder background the surface paints
    under an image, which the rule below replaces.
@@ -166,7 +166,7 @@ body.theme-light
 
    The surface keeps the dimmed placeholder background an image cover paints, so
    the glyph reads as drawn on the image area rather than floating on the card —
-   which is why there is no background rule here at all. The fade, hover zoom,
+   which is why there is no background rule here at all. The load gate, hover zoom,
    multi-image icon and image viewer trigger are all img-scoped and an SVG is not an
    img, so none of them reach this either. */
 
@@ -229,7 +229,7 @@ body.theme-light
    in its own colors and ignores `color`.
 
    Like the icon arm, the surface keeps the dimmed placeholder background an
-   image cover paints, so the text reads as drawn on the image area. The fade,
+   image cover paints, so the text reads as drawn on the image area. The load gate,
    hover zoom, multi-image icon and image viewer trigger are all img-scoped, and there
    is no img here. */
 

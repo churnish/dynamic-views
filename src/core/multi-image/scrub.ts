@@ -275,12 +275,8 @@ export function setupTouchSwipeNavigation(
       nextImg.addEventListener(
         'load',
         () => {
-          // Re-checked: the first frame can still load before the slide clears it. Its load sets the ratio flag at once but the ready class two frames later, so the flag closes that window, as in the Slide path.
-          if (
-            opts.cardEl.classList.contains('image-ready') ||
-            opts.cardEl.dataset.aspectRatioSet
-          )
-            return;
+          // Re-checked: the first frame can still load before the slide clears it, and its load makes the card ready
+          if (opts.cardEl.classList.contains('image-ready')) return;
           handleImageLoad(nextImg, opts.cardEl, opts.onLayoutUpdate);
         },
         { once: true, signal }
