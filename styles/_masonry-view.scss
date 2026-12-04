@@ -132,18 +132,15 @@
     margin-bottom: var(--dynamic-views-line-to-heading);
   }
 
-  /* Hide cards during layout recalc - fade out with opacity transition.
-     Works for both ungrouped (.masonry-container on same element) and grouped (nested .masonry-container). */
+  /* Hide cards during the initial render's layout pass, at once with no fade, as every card shows and hides; no transition, so the shared card transitions stay off while widths and heights are rewritten. Works for both ungrouped (.masonry-container on same element) and grouped (nested .masonry-container). */
   .masonry-container.masonry-resizing .card,
   .masonry-resizing .masonry-container .card {
     opacity: 0;
     visibility: hidden;
-    transition:
-      opacity var(--dynamic-views-anim-duration-superfast) ease,
-      visibility 0s var(--dynamic-views-anim-duration-superfast);
+    transition: none;
   }
 
-  /* Hide end indicator during resize - use display:none to fully remove from flow */
+  /* Hide end indicator during the initial render's layout pass - use display:none to fully remove from flow */
   &.has-masonry-resizing .dynamic-views-end-indicator {
     display: none;
   }
@@ -161,7 +158,7 @@
 
   /* Masonry positioned cards. The transition list lives on the shared .card
      rule in _grid-masonry-shared.scss — no copy is needed here, since
-     .masonry-resizing .card overrides transitions during resize regardless. */
+     .masonry-resizing .card turns transitions off during the initial render's layout pass. */
   .card.masonry-positioned {
     position: absolute;
     contain: layout style paint;
