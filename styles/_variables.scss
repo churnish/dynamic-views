@@ -197,7 +197,7 @@ body {
   );
   --dynamic-views-blur-brightness: var(--blur-brightness, 1.15);
   /* Obsidian's native image viewer chrome. Fallbacks are the plugin's convention for
-     every external variable, not a version guard — the manifest requires 1.13. */
+     every external variable, not a version guard — the manifest requires 1.16. */
   --dynamic-views-lightbox-background: var(--lightbox-background, black);
   --dynamic-views-lightbox-titlebar-color: var(
     --lightbox-titlebar-color,

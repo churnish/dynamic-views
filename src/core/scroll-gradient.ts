@@ -232,7 +232,6 @@ export function watchPropertyScrollGradients(
   };
 
   const onScroll = (event: Event): void => {
-    // A class test rather than instanceof, which before Obsidian 1.16 is false for a popout's elements (minAppVersion predates 1.16)
     const target = event.target as Element | null;
     if (!target?.classList?.contains('property-value-wrapper')) return;
     const field = target.closest<HTMLElement>('.property');

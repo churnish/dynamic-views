@@ -180,7 +180,7 @@ export function initializeContainerFocus(container: HTMLElement): () => void {
     // A delete in flight has parked focus on one of its prompts, so this would strip the ring from a card the user may yet decide to keep.
     if (state.deleteHold) return;
     const relatedTarget = e.relatedTarget as HTMLElement | null;
-    // Only a card in THIS container keeps nav on: a card in another view is that view's to activate. `contains` rather than an `instanceof Node` test, which before Obsidian 1.16 is false for a popout's elements (minAppVersion predates 1.16); optional chaining on classList because a relatedTarget need not be an element.
+    // Only a card in THIS container keeps nav on: a card in another view is that view's to activate. Optional chaining on classList because a relatedTarget need not be an element.
     if (!(
       relatedTarget?.classList?.contains(CARD_CLASS) &&
       container.contains(relatedTarget)

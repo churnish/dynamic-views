@@ -1312,16 +1312,35 @@ describe('updateCardContent — URL button', () => {
     ]);
   });
 
-  // A Masonry card rebuilt in place for a picture change is built from the popout's own document, so its elements are not instances of this window's Node.
+  // A Masonry card rebuilt in place for a picture change is built from the popout's own document.
   describe('mouseleave into a card built from a popout window', () => {
     let popoutWindow: Window & typeof globalThis;
 
     beforeEach(() => {
       // A real origin, not jsdom's opaque default: under an opaque one a failing case reports only "localStorage is not available for opaque origins", hiding the assertion.
       popoutWindow = new JSDOM('', { url: 'http://localhost/' }).window;
+      const popoutClasses = popoutWindow as unknown as Record<string, unknown>;
+      // Obsidian makes the main window's node and event classes match a popout's nodes and events, which a second jsdom window does not
+      Object.defineProperty(EventTarget, Symbol.hasInstance, {
+        configurable: true,
+        value(this: { name: string }, instance: unknown): boolean {
+          const popoutClass = popoutClasses[this.name];
+          return (
+            Function.prototype[Symbol.hasInstance].call(this, instance) ||
+            (typeof popoutClass === 'function' &&
+              Function.prototype[Symbol.hasInstance].call(
+                popoutClass,
+                instance
+              ))
+          );
+        },
+      });
     });
 
-    afterEach(() => popoutWindow.close());
+    afterEach(() => {
+      Reflect.deleteProperty(EventTarget, Symbol.hasInstance);
+      popoutWindow.close();
+    });
 
     /** A card carrying the URL button, plus every mouseenter the card itself receives. */
     function renderUrlCard(): {
@@ -1347,8 +1366,6 @@ describe('updateCardContent — URL button', () => {
       const toEl = cardEl
         .querySelector('.card-body')!
         .appendChild(popoutWindow.document.createElement('div'));
-      // The premise: an element this window built would replay under an instanceof Node check too, and pin nothing
-      expect(toEl instanceof Node).toBe(false);
 
       iconEl.dispatchEvent(
         new MouseEvent('mouseleave', { relatedTarget: toEl })

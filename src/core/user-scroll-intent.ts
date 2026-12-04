@@ -40,7 +40,7 @@ export function watchUserScrollIntent(
   const onKeydown = (e: KeyboardEvent) => {
     // Card handlers sit on a descendant and run in the target phase, ahead of this bubble-phase listener, calling preventDefault() on the keys they act on — arrow navigation, Enter/Space to open. Those presses must not read as scroll intent; only a key that reaches here unconsumed is actually about to scroll the page.
     if (e.defaultPrevented || !SCROLL_KEYS.has(e.key)) return;
-    // A key aimed at another pane scrolls nothing here; contains rather than an instanceof Node test, which before Obsidian 1.16 is false for a popout's elements (minAppVersion predates 1.16)
+    // A key aimed at another pane scrolls nothing here
     if (e.target !== doc.body && !scrollEl.contains(e.target as Node | null)) {
       return;
     }
