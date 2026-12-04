@@ -279,7 +279,7 @@ export function applyViewConfigPatch(
 /**
  * The current in-memory contents of one view's config, as a plain record `planViewConfigRepair` can clone and diff, or undefined when the build has no `getAll()`.
  *
- * `config.getAll()` is the live `data` object, or a fresh `{}` while nothing is stored. It is undocumented but present in Obsidian 1.16.0, the plugin's minimum app version, so no fallback rebuilds the record from `get()`: the caller skips the repair instead of guessing.
+ * `config.getAll()` is the live `data` object, or a fresh `{}` while nothing is stored. It is undocumented but present in Obsidian 1.14.2, and the plugin's minimum app version is 1.14.0, so no fallback rebuilds the record from `get()`: the caller skips the repair instead of guessing.
  */
 export function readViewConfigRecord(
   config: BasesViewConfig
