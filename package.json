@@ -1,6 +1,6 @@
 {
   "name": "dynamic-views",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Elegant grid and masonry card layouts for Bases.",
   "main": "main.js",
   "type": "module",

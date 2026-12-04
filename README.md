@@ -43,7 +43,7 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 
 ## Perfect for
 
-- Clipped web pages
+- Bookmarks
 - Media libraries
 - Image galleries
 - Mood boards
@@ -59,3 +59,4 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 ## Network use
 
 To show them on cards, Dynamic Views can load external images and YouTube thumbnails from your notes.
+
