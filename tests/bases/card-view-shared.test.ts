@@ -4723,7 +4723,7 @@ describe('handleTemplateToggle — hidden pane', () => {
 
 // ---------------------------------------------------------------------------
 
-/** A view whose key watch last saw an edge key at `edgeKeyAt`, scrolled in a 5000px tall pane of 1000px. The motion fields let trackResizeScrollState run its same-width branch. */
+/** A view whose key watch last saw an edge key at `edgeKeyAt`, scrolled in a 5000px tall pane of 1000px. The motion fields let trackViewScroll run its same-width branch. */
 function makeEdgeJumpView(edgeKeyAt: number) {
   return Object.assign(Object.create(CardViewShared.prototype), {
     edgeKeyAt,

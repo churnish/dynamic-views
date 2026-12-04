@@ -1,7 +1,7 @@
 /**
  * Positional scanning of Markdown source for regions whose contents must not be treated as ordinary syntax — code (fenced, indented, inline), block math, raw HTML blocks and comments (block and inline). Those regions are "opaque": syntax written inside one is literal text.
  *
- * Block regions come from `findHiddenBlocks` in `blocks.ts` and inline code spans from `findInlineCodeSpans` in `inline-code.ts`; this module adds inline comments on top of them, and for the text preview's cut, the content `findHiddenElementRanges` in `hidden-elements.ts` finds inside HTML elements Reading view hides.
+ * Block regions come from `findHiddenBlocks` in `blocks.ts` and inline code spans from `findInlineCodeSpans` in `inline-code.ts`; this module adds inline comments on top of them, and for the text preview's cut, the content `findHiddenElementRanges` in `hidden-elements.ts` finds inside HTML elements Read view hides.
  *
  * Both the card image extractor and the text preview stripper need the same answer to "is this position inside a comment?", and both take it from one scan of the raw note text. A positional scan and regexes disagree on adjacent delimiters (`<!-- %% -->`) and on delimiters inside indented code. One implementation, one answer.
  */
@@ -103,7 +103,7 @@ function findInlineCommentEnd(content: string, textStart: number): number {
  *
  * An inline `%%` closes on its own line. An inline `<!--` is a comment only in the shape `findInlineCommentEnd` reads, closing at its `-->` before a line that ends its paragraph (`isInlineSpanStopLine`), on its own line when that is a heading or callout title line, and before the next hidden block. Any other opener stays literal, since Markdown shows an unclosed or malformed comment in a paragraph as text, and the scan resumes past it, so `<!-- a <!-- b -->` hides only `<!-- b -->`.
  *
- * A `<!--` inside a shown HTML block is raw HTML, so the browser reads the comment to the first `-->` in the rest of the block's HTML, else to its end, `--` inside it, `<!-->` and `<!--->` included. When the block sits in a list or quote, that HTML is the whole top-level list or quote, where Reading view writes a `-->` as typed wherever it sits, in code included.
+ * A `<!--` inside a shown HTML block is raw HTML, so the browser reads the comment to the first `-->` in the rest of the block's HTML, else to its end, `--` inside it, `<!-->` and `<!--->` included. When the block sits in a list or quote, that HTML is the whole top-level list or quote, where Read view writes a `-->` as typed wherever it sits, in code included.
  *
  * Closers are deliberately neither code-aware nor escape-aware. Verified against Obsidian's renderer: ``Alpha %% hidden `%%` still hidden %% Beta`` renders as ``Alpha ` still hidden %% Beta``, and `a %% x \%% y %% b` as `a y %% b`: each comment closes at its first closer, leaving the trailing `%%` as an unclosed inline opener that stays literal.
  *

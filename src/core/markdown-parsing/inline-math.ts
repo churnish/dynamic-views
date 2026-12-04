@@ -75,7 +75,7 @@ function findLiteralSpans(text: string): TextRange[] {
 }
 
 /**
- * The text between the brackets of every link and of every bracket pair holding no bracket, ascending by start, each nested one after the one holding it: a math span opened inside one must close inside it, as Reading view reads `[a $b](url) c$` and `[a $b] c$` with no math.
+ * The text between the brackets of every link and of every bracket pair holding no bracket, ascending by start, each nested one after the one holding it: a math span opened inside one must close inside it, as Read view reads `[a $b](url) c$` and `[a $b] c$` with no math.
  *
  * A pair that holds another pair confines nothing unless it is a link's, so `[a [c] $b] e$` is math, as on screen.
  */

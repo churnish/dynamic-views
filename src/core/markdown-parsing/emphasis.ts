@@ -23,7 +23,7 @@ import {
 } from './blocks';
 import { isEscaped } from './inline-code';
 
-/** A span emphasis may break. `textEnd` marks a span whose own text holds Markdown, ending there, as a Markdown link's text ends at its `]`: emphasis opened inside that text pairs only inside it, and may break a span nested there, as `[a *b `c*` d](u)` shows italic ``b `c`` in Reading view. */
+/** A span emphasis may break. `textEnd` marks a span whose own text holds Markdown, ending there, as a Markdown link's text ends at its `]`: emphasis opened inside that text pairs only inside it, and may break a span nested there, as `[a *b `c*` d](u)` shows italic ``b `c`` in Read view. */
 export interface BreakableRange extends TextRange {
   textEnd?: number;
 }

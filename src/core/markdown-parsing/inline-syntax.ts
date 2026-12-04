@@ -1,7 +1,7 @@
 /**
  * Regex sources for inline syntax that both the text preview's patterns and the inline math cut's literal spans read, so the two agree on where a link, an embed, a footnote, an autolink or a tag ends.
  *
- * Each is a self-contained group or atom, so an interpolation cannot leak an alternation into the pattern around it. A link label, the gaps around a link destination and a link title cross a line break, as Reading view reads them across the lines of their paragraph; the rest stop at one, since Reading view shows a wikilink or a destination broken across lines as written.
+ * Each is a self-contained group or atom, so an interpolation cannot leak an alternation into the pattern around it. A link label, the gaps around a link destination and a link title cross a line break, as Read view reads them across the lines of their paragraph; the rest stop at one, since Read view shows a wikilink or a destination broken across lines as written.
  */
 
 /** A line break inside a paragraph: one not followed by a line that ends it, a blank or `>`-only line, a heading or a list item; the `>` covers text that still holds its quote prefixes. */

@@ -196,7 +196,7 @@ function readElementExtent(
   return { hideEnd, resumeAt: hideEnd, summaryStart, summaryEnd };
 }
 
-/** Where the paragraph whose line ends at `lineEnd`, at quote depth `depth`, ends: the start of the first later line that ends it, never past `limit`. Unlike `findInlineSearchEnd`, a line of text with fewer `>` markers continues the paragraph lazily, as an element's content does in Reading view. `hiddenBlocks` are the blocks `content` holds, as `readParagraphOnlyLine` reads them. */
+/** Where the paragraph whose line ends at `lineEnd`, at quote depth `depth`, ends: the start of the first later line that ends it, never past `limit`. Unlike `findInlineSearchEnd`, a line of text with fewer `>` markers continues the paragraph lazily, as an element's content does in Read view. `hiddenBlocks` are the blocks `content` holds, as `readParagraphOnlyLine` reads them. */
 function findParagraphEnd(
   content: string,
   lineEnd: number,

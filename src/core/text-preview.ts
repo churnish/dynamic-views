@@ -145,7 +145,7 @@ const markdownPatterns: MarkdownPattern[] = [
   { pattern: /__((?:(?!__).)+)__/g, replacement: '$1' }, // Bold underscores (before _)
   { pattern: /\*((?:(?!\*).)+)\*/g, replacement: '$1' }, // Italic asterisks
   {
-    // Italic underscores: an underscore with a letter or digit after it sits inside a word and neither closes nor ends the content, so `my_file_name` and `snake_case` keep theirs. ASCII only, as in Reading view, where `é_x_é` is italic
+    // Italic underscores: an underscore with a letter or digit after it sits inside a word and neither closes nor ends the content, so `my_file_name` and `snake_case` keep theirs. ASCII only, as in Read view, where `é_x_é` is italic
     pattern: /_((?:[^_\n]|_(?=[A-Za-z0-9]))+?)_(?![A-Za-z0-9])/g,
     replacement: '$1',
   },
@@ -697,8 +697,8 @@ function shieldLinkTextHashes(
  * 6. Tables are cut whole, and then setext headings, dropped as `#` headings are: after the leading lines are dropped, so a table or heading opening the note leaves its empty line as the first line; before inline math, since a cell or an underline ends a span; before the `>` passes, since a table's rows and a heading's underline keep to their quote.
  * 7. Inline math is cut: after comments, so a `$` inside a comment opened first is never a delimiter; before the `>` passes, so a change of quote depth still ends a span; before inline code is set aside, so a closer can sit inside a code span.
  * 8. Callout titles and `>` quote markers are stripped, those of a quote opened 4 or more columns deep in a list item included.
- * 9. Inline code, autolinks, wikilinks and embeds are set aside, so their literal text is never read as syntax, and the escapes left are set aside too: every escaped pipe outside them, and any escape the math cut moved out of a code span. A code span, autolink, wikilink, Markdown link or image that an emphasis opened before it closes inside stays in place, so the patterns pair that emphasis as Reading view does, with a broken autolink's `<` or link's `[` set aside, so neither the tag sweep nor the link patterns read what is left of it.
- * 10. Reference links whose label is defined are resolved to their text, and the `#` in each link's text is set aside, since Reading view shows a tag there as written.
+ * 9. Inline code, autolinks, wikilinks and embeds are set aside, so their literal text is never read as syntax, and the escapes left are set aside too: every escaped pipe outside them, and any escape the math cut moved out of a code span. A code span, autolink, wikilink, Markdown link or image that an emphasis opened before it closes inside stays in place, so the patterns pair that emphasis as Read view does, with a broken autolink's `<` or link's `[` set aside, so neither the tag sweep nor the link patterns read what is left of it.
+ * 10. Reference links whose label is defined are resolved to their text, and the `#` in each link's text is set aside, since Read view shows a tag there as written.
  * 11. The patterns in `markdownPatterns` run.
  * 12. Set-aside text is restored and character references decoded, in one pass.
  */

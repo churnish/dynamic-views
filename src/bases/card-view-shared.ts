@@ -530,7 +530,7 @@ export abstract class CardViewShared
    *
    * Writes through `config.set`, so every change rides Obsidian's own save of the instance holding this config. A `vault.process` on the open file made Obsidian reload it into a new query while the view settings menu kept writing to the config it was opened with — dropping the new-view marker and the title seed, and reloading over edits not yet saved.
    *
-   * Once per config object: a reload or a view switch hands the view a new one, so a file changed from outside is repaired again. Callers run it only from a visible render, after the hidden-pane bail, because an embed's hidden Live Preview instance holds its own copy of the query and would flush that too.
+   * Once per config object: a reload or a view switch hands the view a new one, so a file changed from outside is repaired again. Callers run it only from a visible render, after the hidden-pane bail, because an embed's hidden Edit view instance holds its own copy of the query and would flush that too.
    *
    * Residual: two visible instances of one uninitialized view each write their own copy, and an embed's flush 1s later reloads a standalone tab over an edit made there within that second.
    *
