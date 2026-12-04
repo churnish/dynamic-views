@@ -1,5 +1,7 @@
 /**
  * Pairs released taps into a double-tap.
+ *
+ * Dynamic Views Help's image viewer (`plugins/image-viewer/dist/index.js` in the `quartz-help-kit` repository) carries a hand copy of this module: apply a fix there too.
  */
 
 import { TAP_ZOOM } from './tuning';

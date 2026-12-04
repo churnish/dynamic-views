@@ -1,5 +1,7 @@
 /**
  * Release speed, the coast, exit timing and the viewer's easing curve. Speeds are screen px/ms.
+ *
+ * Dynamic Views Help's image viewer (`plugins/image-viewer/dist/index.js` in the `quartz-help-kit` repository) carries a hand copy of this module: apply a fix there too.
  */
 
 import { COAST, EXIT, VIEWER_CURVE } from './tuning';

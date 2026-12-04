@@ -1,5 +1,7 @@
 /**
  * A single-slot tween over the clone's own animation frames. It writes the gesture state on every frame, so whatever interrupts a run reads the pose on screen, and can land the run at its end in one call.
+ *
+ * Dynamic Views Help's image viewer (`plugins/image-viewer/dist/index.js` in the `quartz-help-kit` repository) carries a hand copy of this module: apply a fix there too.
  */
 
 import type { OwnerWindow } from '../../utils/owner-window';

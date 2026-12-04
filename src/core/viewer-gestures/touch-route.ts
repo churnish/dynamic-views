@@ -1,5 +1,7 @@
 /**
  * The touch route: fingers on the media box, on every platform, for the pan, the pinch, the swipe, the drag-down dismiss, pinch-to-close and the double-tap. A pen takes the pointer route instead.
+ *
+ * Dynamic Views Help's image viewer (`plugins/image-viewer/dist/index.js` in the `quartz-help-kit` repository) carries a hand copy of this module: apply a fix there too.
  */
 
 import type { ViewerAnimations } from './animations';

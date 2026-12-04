@@ -1,5 +1,7 @@
 /**
  * Follows the two fingers a touch gesture uses across events, by `identifier`, since a touch list's order says nothing about which finger is which.
+ *
+ * Dynamic Views Help's image viewer (`plugins/image-viewer/dist/index.js` in the `quartz-help-kit` repository) carries a hand copy of this module: apply a fix there too.
  */
 
 /** The part of a `Touch` the tracker reads. */

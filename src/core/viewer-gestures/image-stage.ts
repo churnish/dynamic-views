@@ -1,5 +1,7 @@
 /**
  * The image's pose and the chrome's fade: the one writer of the image's transform, the frame its writes coalesce into, and the coast a released pan glides on.
+ *
+ * Dynamic Views Help's image viewer (`plugins/image-viewer/dist/index.js` in the `quartz-help-kit` repository) carries a hand copy of this module: apply a fix there too.
  */
 
 import type { OwnerWindow } from '../../utils/owner-window';

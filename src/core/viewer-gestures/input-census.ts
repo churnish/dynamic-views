@@ -1,5 +1,7 @@
 /**
  * Counts every contact on the clone, whatever makes it and wherever on the clone it lands, so the routes can tell a finger from a pen and a real mouse event from one a touch made.
+ *
+ * Dynamic Views Help's image viewer (`plugins/image-viewer/dist/index.js` in the `quartz-help-kit` repository) carries a hand copy of this module: apply a fix there too.
  */
 
 import { TOUCH_SYNTHESIS_WINDOW_MS } from './tuning';

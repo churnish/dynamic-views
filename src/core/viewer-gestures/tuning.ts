@@ -1,7 +1,7 @@
 /**
  * The numbers the image viewer's gestures run on, each measured on the native image viewer at runtime (Obsidian 1.15.1, desktop popout and Android). Distances are screen px, speeds px/ms.
  *
- * Dynamic Views Help's image viewer (`help/plugins/image-viewer/dist/index.js`) carries a hand copy of these modules: apply a fix or tuning change there too.
+ * Dynamic Views Help's image viewer (`plugins/image-viewer/dist/index.js` in the `quartz-help-kit` repository) carries a hand copy of these modules: apply a fix or tuning change there too.
  */
 
 /** measured: the wheel, the keys and a pinch all stop at 1x and 10x. */

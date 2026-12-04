@@ -1,7 +1,7 @@
 /**
  * The image viewer's gestures, put together from `viewer-gestures/`: one stage holding the image's pose, the pointer route for the wheel, the double-click and a mouse, trackpad or pen drag, and the touch route for fingers, on every platform.
  *
- * Dynamic Views Help's image viewer (`help/plugins/image-viewer/dist/index.js`) carries a hand copy of these modules: apply a fix or tuning change there too.
+ * Dynamic Views Help's image viewer (`plugins/image-viewer/dist/index.js` in the `quartz-help-kit` repository) carries a hand copy of these modules: apply a fix or tuning change there too.
  */
 
 import { getOwnerWindow } from '../utils/owner-window';

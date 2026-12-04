@@ -1,5 +1,7 @@
 /**
  * The pointer route: the wheel, the double-click, and the drag that pans a zoomed image with a mouse, a trackpad or a pen, on every platform. Fingers take the touch route instead.
+ *
+ * Dynamic Views Help's image viewer (`plugins/image-viewer/dist/index.js` in the `quartz-help-kit` repository) carries a hand copy of this module: apply a fix there too.
  */
 
 import { Platform } from 'obsidian';

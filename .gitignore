@@ -12,6 +12,7 @@ profiling/
 temp/
 media/
 help/reference/
+help/public/
 
 *.map
 *.zip

@@ -1,0 +1,37 @@
+# Dynamic Views Help's settings for quartz-help-kit, which builds and previews the site
+title: Dynamic Views Help
+baseUrl: churnish.github.io/dynamic-views
+icon: icon.svg
+css: site.css
+# Sidebar order: listed names first, in this order, the rest alphabetically after them. Until help.yml builds through the kit, keep in step with the order list in quartz.config.yaml's sortFn.
+sidebarOrder:
+  - Getting started
+  - Create a Grid or Masonry view
+  - Cards
+  - Title, subtitle, and text preview
+  - Properties
+  - Image
+  - URL property
+  - Icon
+  - Card appearance
+  - Card colors
+  - Date and time
+  - Image formats
+  - Thumbnail
+  - Cover
+  - Poster
+  - Backdrop
+  - View
+  - View appearance
+  - Groups
+  - End-of-view line
+  - Default view settings
+  - Shuffle a base
+  - Navigation
+  - Keyboard navigation
+  - Mobile
+  - Image viewer
+  - Open a random file
+  - Integrations
+  - CSS snippets
+  - Home

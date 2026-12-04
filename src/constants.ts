@@ -19,7 +19,7 @@ export const VALID_IMAGE_EXTENSIONS: string[] = [
   'webp',
 ];
 
-/** Dynamic Views Help, the site built from `help/`; keep in step with `baseUrl` in `help/quartz.config.yaml`. Opened by the Open help command and the Help row in the settings tab. */
+/** Dynamic Views Help, the site built from `help/`; keep in step with `baseUrl` in `help/site.yaml` and `help/quartz.config.yaml`. Opened by the Open help command and the Help row in the settings tab. */
 export const HELP_URL = 'https://churnish.github.io/dynamic-views/';
 
 /** Bases view type strings the plugin registers. Single source of truth —

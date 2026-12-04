@@ -1,5 +1,7 @@
 /**
  * What a one-finger drag means, whether a released one commits, and the chrome fade a closing gesture drives. Offsets are screen px from where the finger landed.
+ *
+ * Dynamic Views Help's image viewer (`plugins/image-viewer/dist/index.js` in the `quartz-help-kit` repository) carries a hand copy of this module: apply a fix there too.
  */
 
 import { DISMISS, ONE_FINGER, PINCH_CLOSE, RELEASE } from './tuning';

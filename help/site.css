@@ -1,0 +1,15 @@
+/* Dynamic Views Help's own styles, loaded after quartz-help-kit's stylesheet (site.yaml's css) */
+
+/* "Help" in the site name, light (300) beside the semibold words before it, as in Obsidian Help's logo. The kit puts the name's last word in this span. */
+.page-title-last-word {
+  font-weight: 300;
+}
+
+/* Unresolved links on the local-only formatting test pages (exact copies of Obsidian Help's Basic and Advanced formatting syntax notes, kept out of git; see AGENTS.md) look like regular links, as they do on Help, where their target pages exist: text color at full strength, underlined in the accent, unchanged on hover. Unresolved links on every other page keep the kit's look: muted gray at 70%, underlined in the accent at 30%, turning the full-strength accent on hover. */
+body:is([data-slug='syntax'], [data-slug='advanced-syntax'])
+  article
+  a.internal.broken {
+  color: var(--secondary);
+  opacity: 1;
+  text-decoration-color: var(--tertiary);
+}
