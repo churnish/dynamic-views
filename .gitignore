@@ -20,5 +20,4 @@ help/public/
 .DS_Store
 data.json
 main.js
-package-lock.json
 styles.css
