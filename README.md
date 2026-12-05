@@ -27,7 +27,7 @@
 - Toggle checkbox properties
 - Open URLs from a card button
 - Select card text
-- **Open random file from base** and **Shuffle base** ribbon buttons
+- **Open random file from base** and **Shuffle base** commands
 - Apply CSS snippets to individual views
 
 And numerous other quality‑of‑life improvements over the default Bases Cards view.
