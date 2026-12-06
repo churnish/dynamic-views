@@ -38,13 +38,13 @@ Plus many other improvements over the default Cards view.
 - Show [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) and [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images
 - Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator), and show its note icons and colors
 - Show note icons set in [Pretty Properties](https://community.obsidian.md/plugins/pretty-properties)
-- Display rich previews of notes created with [Web Clipper](https://obsidian.md/clipper)
+- Display rich previews of pages clipped with [Web Clipper](https://obsidian.md/clipper)
 - Open links from cards in [Web viewer](https://obsidian.md/help/plugins/web-viewer), next to the base
 - Show YouTube thumbnails
 
 ## Perfect for
 
-- Bookmarking
+- Web clippings
 - Media libraries
 - Image galleries
 - Mood boards
