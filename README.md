@@ -11,7 +11,7 @@
 - Preview note text
 - Wrap long titles
 - Scroll long properties sideways
-- Display note images as thumbnails, covers, posters, or backdrops
+- Display note images as thumbnails, covers, posters or backdrops
 - Flip through images
 - View images in full screen
 - Display note icons
@@ -30,15 +30,16 @@
 - **Open random file from base** and **Shuffle base** commands
 - Apply CSS snippets to individual views
 
-And numerous other quality‑of‑life improvements over the default Bases Cards view.
+Plus many other improvements over the default Cards view.
 
 ### Integrations
 
-- Show [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) or [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images
+- Show multiple links in one property with [Frontmatter Markdown Links](https://community.obsidian.md/plugins/frontmatter-markdown-links)
+- Show [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) and [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images
 - Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator), and show its note icons and colors
 - Show note icons set in [Pretty Properties](https://community.obsidian.md/plugins/pretty-properties)
-- Display rich previews of notes clipped with [Web Clipper](https://obsidian.md/clipper)
-- Open web links from cards in [Web viewer](https://obsidian.md/help/plugins/web-viewer), next to the base
+- Display rich previews of notes created with [Web Clipper](https://obsidian.md/clipper)
+- Open links from cards in [Web viewer](https://obsidian.md/help/plugins/web-viewer), next to the base
 - Show YouTube thumbnails
 
 ## Perfect for
