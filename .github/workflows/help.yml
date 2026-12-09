@@ -61,6 +61,9 @@ jobs:
       - run: node quartz/bootstrap-cli.mjs build -d ../dynamic-views/help/content -C ../dynamic-views/help/quartz.config.yaml
         working-directory: quartz
 
+      # Files that must be served at the site root under their exact names, such as Google Search Console's verification file; Quartz drops the .html extension from files in content/.
+      - run: cp -R dynamic-views/help/root/. quartz/public/
+
       - uses: actions/upload-pages-artifact@v5
         with:
           path: quartz/public

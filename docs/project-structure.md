@@ -16,6 +16,7 @@ dynamic-views/
 │   └── ...
 ├── help/                             # Dynamic Views Help site source, built by Quartz in CI (see help/AGENTS.md). The Quartz setup lives in the quartz-help-kit repository and is edited only there; custom.css, plugins/, both scripts, publish-theme.md and quartz.config.yaml exist here only for help.yml until it builds through the kit, never edited apart from the sidebar order list; previews go through the kit
 │   ├── content/                      # Help pages
+│   ├── root/                         # Files published at the site root under their exact names (Google Search Console's verification file); help.yml copies them into the built site, since Quartz drops the .html extension from files in content/
 │   ├── plugins/
 │   │   ├── code-blocks/              # Local Quartz transformer plugin: builds code blocks as Obsidian Help does, in place of Quartz's highlighter: colored by Prism, Help's highlighter, so custom.css can color each token as Help does, with Help's copy button
 │   │   ├── graph-neighbors/          # Local Quartz component plugin: marks pages with no links to or from other pages, whose graph the stylesheet hides

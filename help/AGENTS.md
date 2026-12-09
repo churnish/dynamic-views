@@ -3,6 +3,7 @@
 `help/` is the source of Dynamic Views Help, the plugin's user help site: pages in `content/`, site settings in `quartz.config.yaml`, styles matching Obsidian Help's look in `custom.css`, Quartz plugins of our own in `plugins/`. [help.yml](../.github/workflows/help.yml) builds it with a pinned Quartz release and publishes it to GitHub Pages; this repo never carries Quartz itself.
 
 - **Work in progress**: The help site is unfinished, and the user commits it when it is ready. NEVER commit or stage anything under `help/` or `.github/workflows/help.yml` unless the user says to, docs-only changes included, and NEVER suggest committing it or mention that it is uncommitted.
+- **Root files**: A file that must be served at the site root under its exact name, such as Google Search Console's HTML verification file, goes in `root/`, never in `content/`: Quartz publishes a `content/` file without its `.html` extension, which Google's check does not accept. `help.yml` copies `root/` into the built site.
 - **Setup lives in quartz-help-kit**: The site's Quartz setup lives in the `quartz-help-kit` repository, beside this one in `plugins/`, and is edited only there. Here, `custom.css`, `plugins/`, `prepare-quartz.sh`, `patch-quartz.sh`, `publish-theme.md` and `quartz.config.yaml` exist only for `help.yml` until it builds through the kit, and are never edited, apart from the sidebar order list in `quartz.config.yaml`. The site's own settings are in `site.yaml` and its own styles in `site.css`. Previews go through the kit (see Preview).
 
 ## Writing pages
