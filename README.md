@@ -34,7 +34,7 @@ Plus many other improvements over the default Cards view.
 
 ### Integrations
 
-- Show multiple links in one property with [Frontmatter Markdown Links](https://community.obsidian.md/plugins/frontmatter-markdown-links)
+- In a property, mix text and links, or show multiple links with [Frontmatter Markdown Links](https://community.obsidian.md/plugins/frontmatter-markdown-links)
 - Show [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) and [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images
 - Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator), and show its note icons and colors
 - Show note icons set in [Pretty Properties](https://community.obsidian.md/plugins/pretty-properties)
